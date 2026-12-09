@@ -662,6 +662,7 @@ def run_training(cfg: dict[str, Any]) -> None:
         "logging_steps": int(cfg.get("logging_steps", 10)),
         "save_strategy": "epoch",
         "save_total_limit": int(cfg.get("save_total_limit", 2)),
+        "save_only_model": bool(cfg.get("save_only_model", False)),
         "eval_strategy": "epoch" if eval_ds is not None else "no",
         "prediction_loss_only": True,
         "dataloader_num_workers": 0,
