@@ -438,9 +438,10 @@ def run_training(cfg: dict[str, Any]) -> None:
     token_lr_cfg = cfg.get("token_lr")
     token_lr = float(token_lr_cfg) if token_lr_cfg is not None else None
 
+    fsdp_enabled = bool(cfg.get("fsdp"))
     if use_gc:
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-    if use_qlora or use_gc:
+    if use_qlora or use_gc or fsdp_enabled:
         # Avoid `prepare_model_for_kbit_training`'s fp32 upcast of the 262k embedding table (+2 GB VRAM).
         model.enable_input_require_grads()
 
@@ -458,6 +459,9 @@ def run_training(cfg: dict[str, Any]) -> None:
         lora_kwargs["exclude_modules"] = excl if isinstance(excl, str) else list(excl)
     lora_cfg = LoraConfig(**lora_kwargs)
     model = get_peft_model(model, lora_cfg)
+    if fsdp_enabled and not use_qlora:
+        # FSDP1 FlatParamHandle requires uniform parameter dtype across wrapped modules.
+        model = model.to(torch.bfloat16)
     if int(os.environ.get("RANK", os.environ.get("LOCAL_RANK", "0"))) == 0:
         model.print_trainable_parameters()
         trainable_names = [n for n, p in model.named_parameters() if p.requires_grad]
