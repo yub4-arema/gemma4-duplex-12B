@@ -1,0 +1,35 @@
+# UEC gpu04: 8 x NVIDIA RTX A4000 (16GB) - Pilot v0.1 Multimodal QLoRA DDP (160 sessions)
+base_model: google/gemma-4-12B-it
+train_file: data/processed/train.jsonl
+val_file: data/processed/val.jsonl
+output_dir: outputs/duplex-gemma4-12b-v0.1
+
+use_audio: true
+audio_root: .
+use_qlora: true
+optim: paged_adamw_8bit
+attn_implementation: sdpa
+init_unused_with_mean: true
+
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.05
+target_modules: all-linear
+exclude_modules: ".*(?:embed_vision|vision_tower).*"
+
+max_length: 4096
+decision_loss_weight: 2.0
+epochs: 5
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 2
+learning_rate: 1.5e-4
+lr_scheduler_type: cosine
+warmup_ratio: 0.08
+weight_decay: 0.01
+gradient_checkpointing: true
+ddp_find_unused_parameters: true
+logging_steps: 5
+save_total_limit: 2
+load_best_model_at_end: false
+report_to: none

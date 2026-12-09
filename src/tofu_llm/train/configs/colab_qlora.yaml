@@ -1,0 +1,31 @@
+# Google Colab L4 (24GB) / A100 (40GB) - Multimodal Audio+Text QLoRA 4-bit
+base_model: google/gemma-4-12B-it
+train_file: data/processed/train.jsonl
+val_file: data/processed/val.jsonl
+output_dir: outputs/duplex-gemma4-12b-colab
+
+use_audio: true
+audio_root: .
+use_qlora: true
+optim: paged_adamw_8bit
+attn_implementation: sdpa
+init_unused_with_mean: true
+
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.05
+target_modules: all-linear
+
+max_length: 2560
+decision_loss_weight: 2.0
+epochs: 3
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+learning_rate: 1.5e-4
+lr_scheduler_type: cosine
+warmup_ratio: 0.05
+weight_decay: 0.01
+gradient_checkpointing: true
+logging_steps: 10
+report_to: none

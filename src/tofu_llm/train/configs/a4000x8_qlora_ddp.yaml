@@ -1,0 +1,31 @@
+# UEC Server A (A4000 16GB x 8) or Server B (RTX 3080 12GB x 8):
+# Fast 8-GPU Multimodal QLoRA DDP (lowest inter-GPU communication overhead; fits in 16GB/GPU easily)
+base_model: google/gemma-4-12B-it
+train_file: data/processed/train.jsonl
+val_file: data/processed/val.jsonl
+output_dir: outputs/duplex-gemma4-12b-qlora-v0.1
+
+use_audio: true
+audio_root: .
+use_qlora: true
+attn_implementation: sdpa
+init_unused_with_mean: true
+
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.05
+target_modules: all-linear
+
+max_length: 4096
+decision_loss_weight: 2.0
+epochs: 3
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4
+learning_rate: 1.5e-4
+lr_scheduler_type: cosine
+warmup_ratio: 0.05
+weight_decay: 0.01
+gradient_checkpointing: true
+logging_steps: 10
+report_to: none
