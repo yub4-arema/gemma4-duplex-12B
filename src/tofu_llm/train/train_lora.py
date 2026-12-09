@@ -668,7 +668,11 @@ def run_training(cfg: dict[str, Any]) -> None:
         ta_kwargs["warmup_steps"] = warmup_val
     elif "warmup_ratio" in ta_sig:
         ta_kwargs["warmup_ratio"] = warmup_val
-    if not cfg.get("deepspeed"):
+    if cfg.get("fsdp"):
+        ta_kwargs["fsdp"] = cfg["fsdp"]
+    if cfg.get("fsdp_config"):
+        ta_kwargs["fsdp_config"] = cfg["fsdp_config"]
+    if not cfg.get("deepspeed") and not cfg.get("fsdp"):
         ta_kwargs["ddp_find_unused_parameters"] = bool(cfg.get("ddp_find_unused_parameters", True))
     if eval_ds is not None and bool(cfg.get("load_best_model_at_end", False)):
         ta_kwargs["load_best_model_at_end"] = True

@@ -1,17 +1,25 @@
-# UEC gpu04: 6 x NVIDIA RTX A4000 (16GB) - Duplex v0.6 (Real-Voice Preserving BF16 LoRA + KL Anchor)
+# UEC gpu04: 8 x NVIDIA RTX A4000 (16GB, GPUs 0..7) - Duplex v0.6
+# Real-Voice Preserving BF16 LoRA (PyTorch FSDP) + Zero-VRAM Base KL Anchor
 # Key fixes over v0.5:
-# 1) BF16 LoRA + DeepSpeed ZeRO-3 (use_qlora: false — avoids NF4 audio degradation)
+# 1) BF16 LoRA via native PyTorch FSDP (use_qlora: false — avoids NF4 audio degradation)
 # 2) Freezes embed_audio + embed_vision + layers.0..15 (protects implicit audio encoder L0..L12)
 # 3) Lower rank & LR (r=16, alpha=16, lr=5e-5, 2 epochs) + Zero-VRAM KL anchor (kl_beta=0.01)
+# 4) ~41% real human speech replay (ReazonSpeech ASR + real-audio duplex slices)
 base_model: google/gemma-4-12B-it
 train_file: data/processed/train_v06.jsonl
-val_file: data/processed/val_v06.jsonl
+val_file: data/processed/val_v04.jsonl
 output_dir: outputs/duplex-gemma4-12b-v0.6
 
 use_audio: true
 audio_root: .
 use_qlora: false
-deepspeed: src/tofu_llm/train/configs/ds_zero3.json
+fsdp: "full_shard auto_wrap"
+fsdp_config:
+  transformer_layer_cls_to_wrap:
+    - Gemma4UnifiedTextDecoderLayer
+  backward_prefetch: backward_pre
+  forward_prefetch: false
+  use_orig_params: true
 optim: adamw_torch
 attn_implementation: sdpa
 init_protocol_tokens: semantic_anchor
@@ -34,7 +42,7 @@ action_class_weights:
 epochs: 2
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
-gradient_accumulation_steps: 4
+gradient_accumulation_steps: 2
 learning_rate: 5.0e-5
 token_lr: 3.0e-4
 max_grad_norm: 1.0
