@@ -20,6 +20,7 @@ from tofu_llm.data.personas import (
     EVAL_HELD_OUT_TOOLS,
     TRAIN_PERSONAS,
 )
+from tofu_llm.demo.lv1_session import Lv1DuplexSessionManager
 from tofu_llm.demo.session import DEFAULT_MEDIA_MARKER, DuplexSessionManager
 from tofu_llm.schema import ActionName, StreamEvent, StreamSession, TagSpec, ToolDeclaration, VoiceInput
 
@@ -65,9 +66,11 @@ def create_app(
     irodori_url: str = "http://127.0.0.1:8081",
     model_name: str = "duplex-gemma4-12b-v0.4",
     project_root: Path | None = None,
+    backend: str = "llama_server",
+    lv1_engine: Any | None = None,
 ) -> FastAPI:
     root = project_root or Path.cwd()
-    app = FastAPI(title="tofu-llm Duplex v2 Demo", version="0.2.0")
+    app = FastAPI(title="tofu-llm Duplex v2 Demo", version="0.3.0")
     all_personas = list(EVAL_HELD_OUT_PERSONAS) + list(TRAIN_PERSONAS)
     persona_map = {p.persona_id: p for p in all_personas}
 
@@ -83,6 +86,7 @@ def create_app(
     @app.get("/api/config")
     async def get_config() -> dict[str, Any]:
         return {
+            "backend": backend,
             "llama_url": llama_url,
             "irodori_url": irodori_url,
             "model_name": model_name,
@@ -105,22 +109,34 @@ def create_app(
         llama_ok = False
         media_marker = DEFAULT_MEDIA_MARKER
         llama_detail: dict[str, Any] = {}
-        try:
-            async with httpx.AsyncClient(timeout=2.5) as client:
-                r = await client.get(f"{llama_url.rstrip('/')}/health")
-                llama_ok = r.status_code == 200
-                pr = await client.get(f"{llama_url.rstrip('/')}/props")
-                if pr.status_code == 200:
-                    pdata = pr.json()
-                    if isinstance(pdata.get("media_marker"), str):
-                        media_marker = pdata["media_marker"]
-                    llama_detail = {
-                        "model_path": pdata.get("model_path"),
-                        "total_slots": pdata.get("total_slots"),
-                        "media_marker": media_marker,
-                    }
-        except Exception as exc:
-            llama_detail = {"error": str(exc)}
+        if backend == "lv1":
+            llama_ok = lv1_engine is not None
+            if lv1_engine is not None:
+                media_marker = getattr(lv1_engine, "media_marker", DEFAULT_MEDIA_MARKER)
+                cfg = getattr(lv1_engine, "cfg", None)
+                llama_detail = {
+                    "model_path": getattr(cfg, "model_path", None),
+                    "n_ctx": getattr(cfg, "n_ctx", None),
+                    "kv_pos": int(getattr(lv1_engine, "cur_pos", 0)),
+                    "media_marker": media_marker,
+                }
+        else:
+            try:
+                async with httpx.AsyncClient(timeout=2.5) as client:
+                    r = await client.get(f"{llama_url.rstrip('/')}/health")
+                    llama_ok = r.status_code == 200
+                    pr = await client.get(f"{llama_url.rstrip('/')}/props")
+                    if pr.status_code == 200:
+                        pdata = pr.json()
+                        if isinstance(pdata.get("media_marker"), str):
+                            media_marker = pdata["media_marker"]
+                        llama_detail = {
+                            "model_path": pdata.get("model_path"),
+                            "total_slots": pdata.get("total_slots"),
+                            "media_marker": media_marker,
+                        }
+            except Exception as exc:
+                llama_detail = {"error": str(exc)}
 
         irodori_ok = False
         try:
@@ -132,7 +148,8 @@ def create_app(
 
         return {
             "ok": llama_ok,
-            "llama": {"ok": llama_ok, "url": llama_url, **llama_detail},
+            "backend": backend,
+            "llama": {"ok": llama_ok, "url": llama_url if backend != "lv1" else "in-process:lv1", **llama_detail},
             "irodori": {"ok": irodori_ok, "url": irodori_url},
         }
 
@@ -150,15 +167,28 @@ def create_app(
     @app.websocket("/ws/duplex")
     async def ws_duplex(ws: WebSocket) -> None:
         await ws.accept()
-        manager = DuplexSessionManager(
-            llama_url=llama_url,
-            irodori_url=irodori_url,
-            model_name=model_name,
-        )
-        try:
-            await manager.refresh_llama_props()
-        except Exception:
-            pass
+        manager: DuplexSessionManager | Lv1DuplexSessionManager
+        if backend == "lv1":
+            if lv1_engine is None:
+                await ws.send_json({"type": "error", "message": "Lv.1 engine is not initialized"})
+                await ws.close()
+                return
+            manager = Lv1DuplexSessionManager(
+                engine=lv1_engine,
+                irodori_url=irodori_url,
+                model_name=model_name,
+            )
+            manager.reset()
+        else:
+            manager = DuplexSessionManager(
+                llama_url=llama_url,
+                irodori_url=irodori_url,
+                model_name=model_name,
+            )
+            try:
+                await manager.refresh_llama_props()
+            except Exception:
+                pass
 
         # One JSONL per connection; mic/sample audio is saved as WAV next to it.
         log_dir = root / "outputs" / "demo_logs"
@@ -185,12 +215,13 @@ def create_app(
                 log("out", msg)
             await ws.send_json(msg)
 
-        await emit({"type": "ready", "media_marker": manager.media_marker})
+        await emit({"type": "ready", "backend": backend, "media_marker": manager.media_marker})
 
         try:
             while True:
                 msg = await ws.receive_json()
-                log("in", msg)
+                if msg.get("type") != "audio_chunk":
+                    log("in", msg)
                 mtype = msg.get("type")
 
                 if mtype == "reset":
@@ -275,9 +306,59 @@ def create_app(
                     await manager.handle_event(event, emit=emit, next_audio_b64=None)
                     continue
 
+                if mtype == "audio_stream_start":
+                    if not isinstance(manager, Lv1DuplexSessionManager):
+                        await emit({"type": "error", "message": "audio_stream_start requires --backend lv1"})
+                        continue
+                    await manager.start_audio_stream(
+                        emit=emit,
+                        status=str(msg.get("status", "speaking")),
+                        speaker=str(msg.get("speaker") or "ゲスト"),
+                        playing_at=msg.get("playing_at") or None,
+                    )
+                    continue
+
+                if mtype == "audio_chunk":
+                    if not isinstance(manager, Lv1DuplexSessionManager):
+                        await emit({"type": "error", "message": "audio_chunk requires --backend lv1"})
+                        continue
+                    chunk_b64 = msg.get("pcm_b64") or msg.get("wav_b64") or ""
+                    if not chunk_b64:
+                        continue
+                    stats = await manager.push_audio_chunk(
+                        audio_b64=chunk_b64,
+                        sample_rate=int(msg.get("sample_rate", 16000)),
+                        is_wav=bool(msg.get("wav_b64")),
+                    )
+                    await ws.send_json({"type": "audio_chunk_ack", **stats})
+                    continue
+
+                if mtype == "audio_probe":
+                    if not isinstance(manager, Lv1DuplexSessionManager):
+                        await emit({"type": "error", "message": "audio_probe requires --backend lv1"})
+                        continue
+                    await manager.probe_audio_stream(
+                        emit=emit,
+                        max_tokens=int(msg.get("max_tokens", 48)),
+                    )
+                    continue
+
+                if mtype == "audio_stream_end":
+                    if not isinstance(manager, Lv1DuplexSessionManager):
+                        await emit({"type": "error", "message": "audio_stream_end requires --backend lv1"})
+                        continue
+                    await manager.end_audio_stream(
+                        emit=emit,
+                        auto_silence_followup=bool(msg.get("auto_silence_followup", True)),
+                    )
+                    continue
+
                 await emit({"type": "error", "message": f"Unknown message type: {mtype!r}"})
         except WebSocketDisconnect:
             return
+        finally:
+            if isinstance(manager, Lv1DuplexSessionManager):
+                manager.close()
 
     return app
 
@@ -286,19 +367,45 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run Audio-IN -> Text-OUT Duplex v2 web cockpit.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--backend", choices=("llama_server", "lv1"), default="llama_server")
     parser.add_argument("--llama-url", default="http://127.0.0.1:18082")
     parser.add_argument("--irodori-url", default="http://127.0.0.1:8081")
     parser.add_argument("--model-name", default="duplex-gemma4-12b-v0.4")
+    parser.add_argument("--model-path", type=str, default=None, help="GGUF model path for --backend lv1")
+    parser.add_argument("--mmproj-path", type=str, default=None, help="mmproj GGUF path for --backend lv1")
+    parser.add_argument("--ngl", type=int, default=99, help="GPU layers for --backend lv1")
+    parser.add_argument("--n-ctx", type=int, default=8192, help="KV cache context size for --backend lv1")
     parser.add_argument("--project-root", type=Path, default=Path.cwd())
     args = parser.parse_args()
+
+    lv1_engine = None
+    if args.backend == "lv1":
+        if not args.model_path or not args.mmproj_path:
+            parser.error("--backend lv1 requires --model-path and --mmproj-path")
+        from tofu_llm.runtime.llama_lv1 import Lv1Config, Lv1StreamingEngine
+
+        lv1_engine = Lv1StreamingEngine(
+            Lv1Config(
+                model_path=args.model_path,
+                mmproj_path=args.mmproj_path,
+                n_gpu_layers=args.ngl,
+                n_ctx=args.n_ctx,
+            )
+        )
 
     app = create_app(
         llama_url=args.llama_url,
         irodori_url=args.irodori_url,
         model_name=args.model_name,
         project_root=args.project_root,
+        backend=args.backend,
+        lv1_engine=lv1_engine,
     )
-    uvicorn.run(app, host=args.host, port=args.port)
+    try:
+        uvicorn.run(app, host=args.host, port=args.port)
+    finally:
+        if lv1_engine is not None:
+            lv1_engine.close()
     return 0
 
 

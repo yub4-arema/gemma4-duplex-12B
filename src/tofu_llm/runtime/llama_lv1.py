@@ -749,21 +749,71 @@ class Lv1StreamingEngine:
             raise RuntimeError("llama_get_logits_ith(-1) returned NULL")
         return np.array(np.ctypeslib.as_array(ptr, shape=(self.n_vocab,)), dtype=np.float32, copy=True)
 
+    def sample_next_token(
+        self,
+        logits: np.ndarray,
+        temperature: float = 0.0,
+        top_p: float = 0.9,
+        logit_bias: dict[int, float] | None = None,
+    ) -> int:
+        if logit_bias:
+            logits = logits.copy()
+            for tid, bias in logit_bias.items():
+                if 0 <= tid < logits.shape[0]:
+                    logits[tid] += float(bias)
+        if temperature <= 1e-6:
+            return int(np.argmax(logits))
+        scaled = logits / float(temperature)
+        scaled -= np.max(scaled)
+        probs = np.exp(scaled)
+        probs /= np.sum(probs)
+        if 0.0 < top_p < 1.0:
+            order = np.argsort(probs)[::-1]
+            sorted_p = probs[order]
+            cdf = np.cumsum(sorted_p)
+            cutoff = int(np.searchsorted(cdf, top_p)) + 1
+            keep = order[: max(1, cutoff)]
+            keep_p = probs[keep]
+            keep_p = keep_p / np.sum(keep_p)
+            return int(np.random.choice(keep, p=keep_p))
+        return int(np.random.choice(logits.shape[0], p=probs))
+
+    def generate_stream(
+        self,
+        max_new_tokens: int = 192,
+        stop_token_ids: set[int] | None = None,
+        temperature: float = 0.0,
+        top_p: float = 0.9,
+        logit_bias: dict[int, float] | None = None,
+    ):
+        """Yield `(token_id, piece)` one token at a time from the live KV cache."""
+        stops = set(stop_token_ids) if stop_token_ids is not None else {TURN_END_TOKEN_ID}
+        for _ in range(max_new_tokens):
+            logits = self.get_last_logits()
+            next_id = self.sample_next_token(
+                logits, temperature=temperature, top_p=top_p, logit_bias=logit_bias
+            )
+            if self.lib.llama.llama_vocab_is_eog(self.vocab, next_id) or next_id in stops:
+                break
+            piece = self.token_to_piece(next_id, special=True)
+            self.decode_tokens([next_id], compute_last_logits=True)
+            yield next_id, piece
+
     def generate_greedy(
         self,
         max_new_tokens: int = 128,
         stop_token_ids: set[int] | None = None,
     ) -> tuple[list[int], str]:
-        stops = set(stop_token_ids) if stop_token_ids is not None else {TURN_END_TOKEN_ID}
         out_ids: list[int] = []
-        for _ in range(max_new_tokens):
-            logits = self.get_last_logits()
-            next_id = int(np.argmax(logits))
-            if self.lib.llama.llama_vocab_is_eog(self.vocab, next_id) or next_id in stops:
-                break
-            out_ids.append(next_id)
-            self.decode_tokens([next_id], compute_last_logits=True)
-        return out_ids, self.detokenize(out_ids, special=True)
+        pieces: list[str] = []
+        for tid, piece in self.generate_stream(
+            max_new_tokens=max_new_tokens,
+            stop_token_ids=stop_token_ids,
+            temperature=0.0,
+        ):
+            out_ids.append(tid)
+            pieces.append(piece)
+        return out_ids, "".join(pieces)
 
     def speculative_probe(
         self,

@@ -124,3 +124,13 @@
   - **Turn 4（6.08s・途中プローブ @ 50%＋ネイティブツール）**: 途中プローブ `rollback 0.033 ms` 後、末尾で `[motion:think]`「ちょっと待ってくださいね、空の様子を確かめてみます。」＋ネイティブ **`get_weather(city="東京")`** を発火。
   - **Turn 5（話題切替＋ネイティブツール）**: `[motion:smile]`「時刻も一緒に確認しますね。」＋ **`get_current_time()`** を発火（Turn 4 の天気確認を踏まえた「一緒に」表現）。
 - **プロトコル実装上の発見**: `VOICE_SPEAKING` (`<unused0>`) で開いた音声スパンは、発話が物理的に終わってもモデル側では「発話継続中」と解釈して `ACT_LISTEN` を返し得る。VAD の無音確定時に `EVT_SILENCE` (`<unused5>`) を 1 ターン流すだけで音声を再プリフィルせず自然に `ACT_SPEAK` へ遷移できることを確認。
+
+
+### 5. `demo/server.py` Lv.1 組み込み・中期自動要約 KV リセット・割り込み/相槌実機検証
+- **`Lv1DuplexSessionManager` (`src/tofu_llm/demo/lv1_session.py`)** と **`demo/server.py --backend lv1`** を実装（`audio_stream_start` / `audio_chunk` / `audio_probe` / `audio_stream_end` の連続ストリーミング WS API ＋既存 `audio_event` / `text_event` 互換）。
+- **中期会話耐久性（自動要約＋KV リセット）**: 累積音声ターン数／音声秒数（50s）／`n_ctx` 75% 到達時に、ライブ KV キャッシュ上でそのまま 2〜3 行の会話メモを生成（制御トークン自動除去）→ `engine.reset()` → ペルソナ＋会話メモ＋直前ターンを再プリフィルする `_summarize_and_reset()` を実装。
+- **実機検証 (`scripts/test_lv1_duplex_dynamics.py`, `v0.5-Q4_K_M`, `ngl=16`)**:
+  - **割り込み (`EVT_PLAYING` + `VOICE_SPEAKING`)**: 即座に **`ACT_YIELD` (`<unused9>`)** を発火（思考トークンゼロで即停止）。
+  - **自動要約＋KV リセット**: 2 ターン後に自動発火し、`"ご学友はスーパーでイチゴを二パック買い、おすすめの食べ方を尋ねています。"` を抽出して `kv_pos` をリセット・圧縮、直後の Turn 3 応答も自然に継続。
+  - **相槌 (`VOICE_INCOMPLETE`)**: `v0.5` では `neutral` / `bc_bias=+1.5` ともに `ACT_LISTEN`（思考は `"ゼミ発表直前のPC故障。まずお茶目を言う"` と正確に聞き取り）を選択。相槌頻度は `v0.6` 完了後にも同条件で再検証予定。
+- `pytest` 全 **25/25** テスト通過（`tests/test_lv1_session.py` 追加）。
