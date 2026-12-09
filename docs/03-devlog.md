@@ -113,3 +113,14 @@
   1. **フレーム独立射影の完全一致**: 全長一括 vs 200ms チャンク分割の埋め込み差分 **`max_abs_diff = 0.000000e+00`**（ビット完全一致）。
   2. **発話途中スペキュラティブ判定 ＋ `llama_memory_seq_rm` KV ロールバックの完全一致**: 発話の 50% 地点で仮 `<audio|>` 閉じ → 判定トークン生成 → `rollback_to_audio_span(cp)` 後の続き音声投入で、ロールバック無しストリーミングと **`max_abs_diff = 0.000000e+00` / `cosine_sim = 1.000000` / テキスト完全一致**。
   3. **レイテンシ**: KV ロールバック **`0.05 ms`**、200ms チャンク処理 **`169.3 ms`**（`llama-server.exe` 共存で `ngl=16/49` のみ GPU 載せでの計測；全層 GPU 載せ `ngl=99` では実時間の 1/10 程度見込み）。
+
+
+### 4. Irodori-TTS 5ターン連続全二重会話テスト (`scripts/gen_irodori_conv_audio.py`, `scripts/run_lv1_conv_test.py`)
+- ローカル `Irodori-TTS-v5-Small-Quantized` (`int8-weight-only`) で 5 ターンの自然なユーザー音声 WAV（16kHz mono, 2.9s〜9.6s）を生成し、`Lv1StreamingEngine`（単一連続 KV キャッシュ, 200ms チャンク投入, `v0.5-Q4_K_M`, `ngl=16`）で E2E 会話検証を実施。
+- **検証結果（全 5 ターン KV キャッシュ連続維持、`kv_pos: 563 -> 1544`、再プリフィルゼロ）**:
+  - **Turn 1（挨拶）**: `[motion:smile]`「ちゃんと聞こえてますよ、ご学友。トウフの耳は受信感度バッチリです。」
+  - **Turn 2（9.64s 長文・途中プローブ @ 45%）**: 発話途中 TWL 思考 `"いちごの当たりネタ。種類を聞き出そう"` → `ACT_LISTEN` → **`rollback 0.030 ms`** → 続き音声を投入 → `VOICE_SPEAKING` のまま末尾到達で `ACT_LISTEN` → `EVT_SILENCE` 投入（音声再プリフィルゼロ, TTFT `292.6 ms`）で即座に `ACT_SPEAK` 遷移：`[motion:perform]`「二パックあるなら、半分は今すぐ、残り半分は明日の自分への仕送りです。」
+  - **Turn 3（文脈継続）**: `[motion:smile]`「そのままの味を覚えてるなら大成功です。明日の分は牛乳と合わせて、牛乳の味も覚えてみてください。」（Turn 2 の応答内容を正確に継承）。
+  - **Turn 4（6.08s・途中プローブ @ 50%＋ネイティブツール）**: 途中プローブ `rollback 0.033 ms` 後、末尾で `[motion:think]`「ちょっと待ってくださいね、空の様子を確かめてみます。」＋ネイティブ **`get_weather(city="東京")`** を発火。
+  - **Turn 5（話題切替＋ネイティブツール）**: `[motion:smile]`「時刻も一緒に確認しますね。」＋ **`get_current_time()`** を発火（Turn 4 の天気確認を踏まえた「一緒に」表現）。
+- **プロトコル実装上の発見**: `VOICE_SPEAKING` (`<unused0>`) で開いた音声スパンは、発話が物理的に終わってもモデル側では「発話継続中」と解釈して `ACT_LISTEN` を返し得る。VAD の無音確定時に `EVT_SILENCE` (`<unused5>`) を 1 ターン流すだけで音声を再プリフィルせず自然に `ACT_SPEAK` へ遷移できることを確認。
