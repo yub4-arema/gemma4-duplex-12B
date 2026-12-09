@@ -13,7 +13,7 @@ import wave
 import numpy as np
 
 from tofu_llm.data.personas import PersonaSeed
-from tofu_llm.demo.session import HistoryEntry, SessionConfig, synthesize_tts_wav
+from tofu_llm.demo.session import HistoryEntry, SentenceCutter, SessionConfig, synthesize_tts_wav
 from tofu_llm.demo.tools import DemoToolExecutor
 from tofu_llm.protocol import (
     MODEL_THOUGHT_PREFIX,
@@ -100,6 +100,11 @@ class Lv1DuplexSessionManager:
         self._stream_status: str = "speaking"
         self._active_audio_tokens: int = 0
         self._active_audio_turns: int = 0
+        self._speech_cancel_event: asyncio.Event = asyncio.Event()
+
+    def cancel_active_speech(self) -> None:
+        """Immediately cancel any in-flight streaming TTS clauses (e.g. on ACT_YIELD barge-in)."""
+        self._speech_cancel_event.set()
 
     def close(self) -> None:
         self._executor.shutdown(wait=False)
@@ -399,9 +404,67 @@ class Lv1DuplexSessionManager:
         t0 = time.perf_counter()
         first_token_ms: float | None = None
         decision_ms: float | None = None
+        first_audio_ms: float | None = None
         thought_chunks = 0
         raw_parts: list[str] = []
         logit_bias = self._build_logit_bias(event.playing_at)
+
+        stream_tts = bool(
+            self.config.stream_tts_clauses
+            and self.config.tts_backend not in {"off", "browser"}
+        )
+        cutter = SentenceCutter() if stream_tts else None
+        cancel_ev = asyncio.Event()
+        self._speech_cancel_event = cancel_ev
+        tts_queue: asyncio.Queue[tuple[int, str, str, list[str]] | None] = asyncio.Queue()
+        seen_action: str | None = None
+        seen_tags: list[str] = []
+        clause_idx = 0
+        emitted_tts_clauses = 0
+
+        async def _tts_worker() -> None:
+            nonlocal first_audio_ms, emitted_tts_clauses
+            while True:
+                item = await tts_queue.get()
+                if item is None:
+                    break
+                if cancel_ev.is_set():
+                    continue
+                c_idx, c_text, c_action, c_tags = item
+                t_c0 = time.perf_counter()
+                try:
+                    wav_bytes = await synthesize_tts_wav(
+                        text=c_text,
+                        tags=c_tags,
+                        backend=self.config.tts_backend,
+                        irodori_url=self.irodori_url,
+                        edge_voice=self.config.edge_voice,
+                        speed=self.config.tts_speed,
+                    )
+                except Exception as exc:
+                    await emit({"type": "protocol_warning", "message": f"Streaming TTS clause {c_idx} error: {exc}"})
+                    continue
+                if cancel_ev.is_set() or not wav_bytes:
+                    continue
+                tts_ms = (time.perf_counter() - t_c0) * 1000.0
+                if first_audio_ms is None:
+                    first_audio_ms = (time.perf_counter() - t0) * 1000.0
+                emitted_tts_clauses += 1
+                await emit(
+                    {
+                        "type": "tts_audio",
+                        "wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
+                        "text": c_text,
+                        "clause_index": c_idx,
+                        "is_streaming_clause": True,
+                        "tts_ms": round(tts_ms, 1),
+                        "first_audio_ms": round(first_audio_ms, 1),
+                        "action": c_action,
+                        "tags": c_tags,
+                    }
+                )
+
+        tts_worker_task = asyncio.create_task(_tts_worker()) if stream_tts else None
 
         loop = asyncio.get_running_loop()
         q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
@@ -427,6 +490,7 @@ class Lv1DuplexSessionManager:
                 if kind == "done":
                     break
                 if kind == "error":
+                    cancel_ev.set()
                     await emit({"type": "error", "message": f"lv1 engine error: {val}"})
                     return None, []
                 piece = str(val)
@@ -440,6 +504,7 @@ class Lv1DuplexSessionManager:
                         thought_chunks += 1
                         await emit({"type": "thought_delta", "text": pev.value})
                     elif pev.kind == "decision":
+                        seen_action = str(pev.value)
                         decision_ms = (time.perf_counter() - t0) * 1000.0
                         await emit(
                             {
@@ -450,9 +515,14 @@ class Lv1DuplexSessionManager:
                             }
                         )
                     elif pev.kind == "tag":
+                        seen_tags.append(str(pev.value))
                         await emit({"type": "tag", "value": pev.value})
                     elif pev.kind == "text":
                         await emit({"type": "text_delta", "text": pev.value})
+                        if cutter is not None and seen_action not in NO_SPEECH_ACTIONS:
+                            for clause in cutter.push(str(pev.value)):
+                                tts_queue.put_nowait((clause_idx, clause, seen_action or "speak", list(seen_tags)))
+                                clause_idx += 1
                     elif pev.kind == "tool_call":
                         await emit(
                             {
@@ -465,6 +535,13 @@ class Lv1DuplexSessionManager:
                         await emit({"type": "protocol_warning", "message": pev.value})
         finally:
             await fut
+            if cutter is not None and not cancel_ev.is_set() and seen_action not in NO_SPEECH_ACTIONS:
+                for clause in cutter.flush():
+                    tts_queue.put_nowait((clause_idx, clause, seen_action or "speak", list(seen_tags)))
+                    clause_idx += 1
+            if tts_worker_task is not None:
+                tts_queue.put_nowait(None)
+                await tts_worker_task
 
         for pev in parser.flush():
             if pev.kind == "error":
@@ -489,6 +566,8 @@ class Lv1DuplexSessionManager:
             t_start_ms=total_ms,
             first_token_ms=first_token_ms or total_ms,
             decision_ms=decision_ms or total_ms,
+            tts_already_streamed=emitted_tts_clauses > 0,
+            first_audio_ms=first_audio_ms,
         )
         return action, tool_resps
 
@@ -501,12 +580,14 @@ class Lv1DuplexSessionManager:
         t_start_ms: float,
         first_token_ms: float,
         decision_ms: float,
+        tts_already_streamed: bool = False,
+        first_audio_ms: float | None = None,
     ) -> list[ToolResponse]:
         if action is None:
             return []
         self.history.append(HistoryEntry(event=event, action=action, audio_b64=None))
 
-        if action.action not in NO_SPEECH_ACTIONS and action.plain_text.strip():
+        if not tts_already_streamed and action.action not in NO_SPEECH_ACTIONS and action.plain_text.strip():
             try:
                 wav_bytes = await synthesize_tts_wav(
                     text=action.plain_text,
@@ -514,6 +595,7 @@ class Lv1DuplexSessionManager:
                     backend=self.config.tts_backend,
                     irodori_url=self.irodori_url,
                     edge_voice=self.config.edge_voice,
+                    speed=self.config.tts_speed,
                 )
                 if wav_bytes:
                     await emit(
@@ -554,6 +636,7 @@ class Lv1DuplexSessionManager:
                 "tool_calls": [tc.model_dump() for tc in action.tool_calls],
                 "ttft_ms": round(first_token_ms, 1),
                 "decision_ms": round(decision_ms, 1),
+                "first_audio_ms": round(first_audio_ms, 1) if first_audio_ms is not None else None,
                 "total_ms": round(t_start_ms, 1),
                 "history_len": len(self.history),
                 "raw": raw,

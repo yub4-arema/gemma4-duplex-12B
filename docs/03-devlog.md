@@ -134,3 +134,20 @@
   - **自動要約＋KV リセット**: 2 ターン後に自動発火し、`"ご学友はスーパーでイチゴを二パック買い、おすすめの食べ方を尋ねています。"` を抽出して `kv_pos` をリセット・圧縮、直後の Turn 3 応答も自然に継続。
   - **相槌 (`VOICE_INCOMPLETE`)**: `v0.5` では `neutral` / `bc_bias=+1.5` ともに `ACT_LISTEN`（思考は `"ゼミ発表直前のPC故障。まずお茶目を言う"` と正確に聞き取り）を選択。相槌頻度は `v0.6` 完了後にも同条件で再検証予定。
 - `pytest` 全 **25/25** テスト通過（`tests/test_lv1_session.py` 追加）。
+
+
+### 6. Tofulive 準拠の初文節ストリーミング TTS (`SentenceCutter` + `speech.cpp`) と 1.0× 実時間ベンチ
+- **課題の特定**: 初期の 1.0× 実時間ベンチ（生 PyTorch `Irodori-TTS` 全文一括合成）では E2E が **2,601〜5,547 ms**（初回 JIT 11.5s）かかっていたが、Tofulive (`Tofu/apps/aituber`) は `lib/live/sentences.ts` の `createSentenceCutter()`（初文節を 11 文字以降の `、` または句読点で即切り出し並列 TTS 投入）と `speech.cpp`（`irodori-tts:q8_0`, `speed=1.2`）で低遅延化していた。
+- **本体実装 (`src/tofu_llm/demo/session.py`, `src/tofu_llm/demo/lv1_session.py`)**:
+  - `SentenceCutter` を追加（`えっと、` 等の冒頭短い読点は飛ばしつつ 11 文字以降の最初の `、` または `[。！？!?\n]` で即切り出し）。
+  - `Lv1DuplexSessionManager` に LLM トークン生成と並列で文節 TTS を合成・送出するワーカー、`speechcpp` バックエンド・`tts_speed: 1.2` 対応、および `ACT_YIELD` 時の `cancel_active_speech()` を実装。
+  - `pytest` 全 **27/27** テスト通過（`tests/test_lv1_session.py` 拡充）。
+- **1.0× 実時間ベンチ結果（RTX 5070 Ti 16GB, `v0.5-Q4_K_M` `ngl=99` + `speech.cpp` 共存 VRAM `14,037 / 16,303 MiB`）**:
+  - **YouTube 雑談配信 (50s, ウォーム後)**: 初文節 E2E **648〜862 ms（平均 733 ms）**、TTS **250〜319 ms**、後続文節並列 TTS **204〜255 ms**、実時間割り込み `ACT_YIELD` **4 回**発火。
+  - **大学入試模擬面接 (60s)**: 初文節 E2E **772〜1,186 ms（平均 1,048 ms）**、TTS **345〜571 ms**、後続文節並列 TTS **231〜383 ms**、実時間割り込み `ACT_YIELD` **2 回**発火。
+  - 全文一括比で **約 3.5〜5× 高速化** し、配信実用域のレスポンスを確認。一方 `v0.5` 特有の相槌ループ・聞き取りズレは `v0.6` 差し替えで検証する。
+
+### 7. Duplex v0.6 フル 2 エポック完了・GGUF ビルド & HF 自動アップロード
+- `gpu04` の 8-GPU FSDP1 BF16 学習が **168/168 step (2.00 epoch, 1:48:32)** で完了（`train_loss: 1.886`, 最終区間 loss `1.564`, `eval_loss: 1.80`, `checkpoint-168` 437 テンソル正常保存）。
+- 教訓: FSDP1 で `trainer.train()` 後に rank 0 のみで `unwrapped.save_pretrained()` を呼ぶと all-rank バリア待ちでハングするため、`checkpoint-168` に `AutoProcessor` を補完して次工程へ進行。
+- `gpu04` 上で **Gate 1 評価 (ep2)** と **BF16 マージ → BF16 GGUF (23.8 GB) → 日本語 2,000 行 `imatrix` → `Q5_K_M`（L0–12 `Q8_0` 保護 + F16 embed/output）→ `patch_gguf_tokens.py` → HF (`yub4-arema/duplex-gemma4-12b-v0.6-merged`) 自動アップロード** を稼働中。完了次第ローカルへ `scp` し、一般人ペルソナで模擬面接全尺（9 分 23 秒）の 1.0× 実時間検証を実施予定。

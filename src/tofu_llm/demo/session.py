@@ -63,11 +63,64 @@ class SessionConfig:
     top_p: float = 0.9
     max_tokens: int = 192
     thought_budget_cap: int = 64
-    tts_backend: str = "edge_tts"  # irodori | edge_tts | browser | off
+    tts_backend: str = "edge_tts"  # speechcpp | irodori | edge_tts | browser | off
+    tts_speed: float = 1.2
+    stream_tts_clauses: bool = True
     edge_voice: str = "ja-JP-NanamiNeural"
     logit_bias: dict[ActionName, float] = field(
         default_factory=lambda: {"speak": 0.0, "backchannel": 0.0, "listen": 0.0, "yield": 0.0}
     )
+
+
+class SentenceCutter:
+    """First-clause streaming sentence cutter matching Tofulive (`lib/live/sentences.ts`).
+
+    Cuts the very first clause early at `、` (index >= 11) or at sentence-ending punctuation
+    (`[。！？!?\\n]`) so TTS starts speaking while the LLM is still generating the rest.
+    """
+
+    _END_PUNCT = frozenset("。！？!?\n")
+    _EXCLAIM_Q = frozenset("！？!?")
+
+    def __init__(self, first_comma_min_index: int = 11) -> None:
+        self._pending: str = ""
+        self._first: bool = True
+        self._first_comma_min_index: int = first_comma_min_index
+
+    def push(self, text: str) -> list[str]:
+        if not text:
+            return []
+        self._pending += text
+        clauses: list[str] = []
+        while self._pending:
+            punct = -1
+            for i, ch in enumerate(self._pending):
+                if ch in self._END_PUNCT:
+                    punct = i
+                    break
+            comma = self._pending.find("、", self._first_comma_min_index)
+            early = (
+                self._first
+                and comma >= self._first_comma_min_index
+                and (punct < 0 or comma < punct)
+            )
+            end = comma if early else punct
+            if end < 0:
+                break
+            if not early and self._pending[end] in self._EXCLAIM_Q:
+                while end + 1 < len(self._pending) and self._pending[end + 1] in self._EXCLAIM_Q:
+                    end += 1
+            clause = self._pending[: end + 1].strip()
+            self._pending = self._pending[end + 1 :]
+            if clause:
+                clauses.append(clause)
+                self._first = False
+        return clauses
+
+    def flush(self) -> list[str]:
+        rest = self._pending.strip()
+        self._pending = ""
+        return [rest] if rest else []
 
 
 def _tags_to_irodori_instructions(tags: list[str]) -> str | None:
@@ -102,17 +155,20 @@ async def synthesize_tts_wav(
     backend: str,
     irodori_url: str,
     edge_voice: str = "ja-JP-NanamiNeural",
+    speed: float = 1.0,
 ) -> bytes | None:
     """Synthesize clean plain_text into WAV bytes using the selected backend."""
     clean = text.strip()
     if not clean or backend in {"off", "browser"}:
         return None
 
-    if backend == "irodori":
-        payload: dict[str, Any] = {"input": clean}
+    if backend in {"irodori", "speechcpp"}:
+        payload: dict[str, Any] = {"input": clean, "response_format": "wav"}
         instr = _tags_to_irodori_instructions(tags)
         if instr:
             payload["instructions"] = instr
+        if abs(speed - 1.0) > 1e-3:
+            payload["speed"] = float(speed)
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(f"{irodori_url.rstrip('/')}/v1/audio/speech", json=payload)
             resp.raise_for_status()

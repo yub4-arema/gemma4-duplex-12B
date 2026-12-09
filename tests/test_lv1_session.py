@@ -186,3 +186,63 @@ def test_server_lv1_health_and_ws_stream(tmp_path) -> None:
                 saw_turn_end = True
                 break
         assert saw_turn_end
+
+
+def test_sentence_cutter_tofulive_rules() -> None:
+    from tofu_llm.demo.session import SentenceCutter
+
+    cutter = SentenceCutter()
+    # Early comma before index 11 does NOT cut
+    assert cutter.push("えっと、") == []
+    # Reaching comma at index >= 11 cuts the first clause early
+    out1 = cutter.push("まず最初に言いたいことは、")
+    assert out1 == ["えっと、まず最初に言いたいことは、"]
+    # Second clause ignores commas and cuts on sentence-ending punctuation (keeping compound !?)
+    assert cutter.push("すごく楽しくて、本当に最高でした！？") == ["すごく楽しくて、本当に最高でした！？"]
+    assert cutter.push("次の文") == []
+    assert cutter.flush() == ["次の文"]
+
+
+def test_lv1_streaming_clause_tts(monkeypatch) -> None:
+    from tofu_llm.demo import lv1_session as lv1_mod
+
+    synthesized: list[tuple[str, float]] = []
+
+    async def fake_synth(text: str, tags: list[str], backend: str, irodori_url: str, edge_voice: str = "", speed: float = 1.0):
+        synthesized.append((text, speed))
+        return b"RIFFFAKEWAV"
+
+    monkeypatch.setattr(lv1_mod, "synthesize_tts_wav", fake_synth)
+
+    engine = FakeLv1Engine(
+        script=[
+            "答える\n<channel|><unused6><unused10>motion:smile<unused11>わたしがこの大学を志望した理由は、AIの研究がしたかったからです。ぜひよろしくお願いします！"
+        ]
+    )
+    mgr = Lv1DuplexSessionManager(engine=engine, irodori_url="http://127.0.0.1:18090")
+    mgr.config.tts_backend = "speechcpp"
+    mgr.config.tts_speed = 1.2
+    mgr.config.stream_tts_clauses = True
+    mgr.config.auto_summary_reset = False
+
+    events: list[dict] = []
+
+    async def emit(msg: dict) -> None:
+        events.append(msg)
+
+    async def run() -> None:
+        await mgr.start_audio_stream(emit=emit, status="complete")
+        await mgr.push_audio_chunk(_pcm16_b64(0.4))
+        await mgr.end_audio_stream(emit=emit)
+
+    asyncio.run(run())
+    mgr.close()
+
+    tts_events = [e for e in events if e["type"] == "tts_audio"]
+    assert [e["text"] for e in tts_events] == [
+        "わたしがこの大学を志望した理由は、",
+        "AIの研究がしたかったからです。",
+        "ぜひよろしくお願いします！",
+    ]
+    assert all(e["is_streaming_clause"] is True for e in tts_events)
+    assert all(spd == 1.2 for _, spd in synthesized)
