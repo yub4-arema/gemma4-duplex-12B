@@ -93,14 +93,21 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
-    from datasets import load_dataset
+    from datasets import Audio, load_dataset
+    import shutil
+    import subprocess
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("ffmpeg not found on PATH")
 
     root = args.project_root.resolve()
     audio_dir = root / "data/audio/reazon_v06"
     audio_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Loading {DATASET_ID} (streaming=True)...")
+    print(f"Loading {DATASET_ID} (streaming=True, decode=False)...")
     ds = load_dataset(DATASET_ID, split="test", streaming=True)
+    ds = ds.cast_column("audio", Audio(decode=False))
 
     collected: list[dict[str, object]] = []
     seen_texts: set[str] = set()
@@ -111,13 +118,33 @@ def main() -> int:
         if text in seen_texts or not _is_clean_transcript(text):
             continue
         audio = row.get("audio")
-        if not isinstance(audio, dict) or audio.get("array") is None:
+        if not isinstance(audio, dict) or not audio.get("bytes"):
             continue
-        arr = np.asarray(audio["array"], dtype=np.float32)
-        if arr.ndim > 1:
-            arr = arr.mean(axis=-1)
-        sr = int(audio.get("sampling_rate") or 16000)
-        wav16 = _resample_linear(arr, sr, 16000)
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-loglevel",
+                "error",
+                "-i",
+                "pipe:0",
+                "-f",
+                "s16le",
+                "-acodec",
+                "pcm_s16le",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "pipe:1",
+            ],
+            input=audio["bytes"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if proc.returncode != 0 or len(proc.stdout) < 3200:
+            continue
+        wav16 = np.frombuffer(proc.stdout, dtype="<i2").astype(np.float32) / 32768.0
         dur = len(wav16) / 16000.0
         if not (1.2 <= dur <= 12.0):
             continue
