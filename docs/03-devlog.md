@@ -151,3 +151,11 @@
 - `gpu04` の 8-GPU FSDP1 BF16 学習が **168/168 step (2.00 epoch, 1:48:32)** で完了（`train_loss: 1.886`, 最終区間 loss `1.564`, `eval_loss: 1.80`, `checkpoint-168` 437 テンソル正常保存）。
 - 教訓: FSDP1 で `trainer.train()` 後に rank 0 のみで `unwrapped.save_pretrained()` を呼ぶと all-rank バリア待ちでハングするため、`checkpoint-168` に `AutoProcessor` を補完して次工程へ進行。
 - `gpu04` 上で **Gate 1 評価 (ep2)** と **BF16 マージ → BF16 GGUF (23.8 GB) → 日本語 2,000 行 `imatrix` → `Q5_K_M`（L0–12 `Q8_0` 保護 + F16 embed/output）→ `patch_gguf_tokens.py` → HF (`yub4-arema/duplex-gemma4-12b-v0.6-merged`) 自動アップロード** を稼働中。完了次第ローカルへ `scp` し、一般人ペルソナで模擬面接全尺（9 分 23 秒）の 1.0× 実時間検証を実施予定。
+
+- **v0.6 Gate 1 実肉声・ReazonSpeech 評価結果 (`checkpoint-168`, 8-bit)**:
+  - 実マイク (`live_mic_064/068/070`): `live_avg_cer = 0.4271`, **`live_hallucinations = 0`**（v0.5 の `0.6818 / 1` から幻覚ゼロを維持。なお ep1 は `0.2367` で `live_mic_068` が完全一致だったのに対し ep2 は後半省略で `0.5714`）。
+  - ReazonSpeech held-out (5 件): `heldout_avg_cer = 0.5872`（ep1 `0.6072` から改善、幻覚 2 → 1）。
+- **v0.6 GGUF ビルド & Hugging Face アップロード完了**:
+  - `duplex-gemma4-12b-v0.6-Q5_K_M-L0_12_Q8.gguf`（10.8 GB、L0–12 `Q8_0` 保護 + F16 embed/output + 日本語 2,000 行 `imatrix` + `patch_gguf_tokens.py` 適用済み）。
+  - プライベートリポジトリ `yub4-arema/duplex-gemma4-12b-v0.6-merged` へ BF16 マージ済みモデル / LoRA `checkpoint-168` / GGUF / `imatrix` / Gate 1 評価 JSON を全件アップロード完了（`HF_UPLOAD_V06_DONE`）。
+  - ローカル PC への GGUF ダウンロード（回線実測 ~4.5 MB/s, 完了見込み ~04:20 JST）完了後、`scripts/run_v06_after_dl.ps1` により自動で `speech.cpp` 起動 → 一般人ペルソナ全尺模擬面接（562.8 秒, 1.0× 実時間）を実行し、`speech.exe` 終了まで自動完了する構成を起動済み。
