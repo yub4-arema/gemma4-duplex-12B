@@ -94,18 +94,14 @@ def main() -> int:
     args = parser.parse_args()
 
     from datasets import Audio, load_dataset
-    import shutil
-    import subprocess
-
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        raise RuntimeError("ffmpeg not found on PATH")
+    import io
+    import soundfile as sf
 
     root = args.project_root.resolve()
     audio_dir = root / "data/audio/reazon_v06"
     audio_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Loading {DATASET_ID} (streaming=True, decode=False)...")
+    print(f"Loading {DATASET_ID} (streaming=True, decode=False, soundfile)...")
     ds = load_dataset(DATASET_ID, split="test", streaming=True)
     ds = ds.cast_column("audio", Audio(decode=False))
 
@@ -120,31 +116,13 @@ def main() -> int:
         audio = row.get("audio")
         if not isinstance(audio, dict) or not audio.get("bytes"):
             continue
-        proc = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-loglevel",
-                "error",
-                "-i",
-                "pipe:0",
-                "-f",
-                "s16le",
-                "-acodec",
-                "pcm_s16le",
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                "pipe:1",
-            ],
-            input=audio["bytes"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        if proc.returncode != 0 or len(proc.stdout) < 3200:
+        try:
+            arr, sr = sf.read(io.BytesIO(audio["bytes"]), dtype="float32", always_2d=False)
+        except Exception:
             continue
-        wav16 = np.frombuffer(proc.stdout, dtype="<i2").astype(np.float32) / 32768.0
+        if arr.ndim > 1:
+            arr = arr.mean(axis=-1)
+        wav16 = _resample_linear(arr, int(sr), 16000)
         dur = len(wav16) / 16000.0
         if not (1.2 <= dur <= 12.0):
             continue
