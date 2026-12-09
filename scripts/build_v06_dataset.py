@@ -21,14 +21,16 @@ import wave
 
 import numpy as np
 
-from tofu_llm.data.personas import DEFAULT_PERSONA
+from tofu_llm.data.personas import TRAIN_PERSONAS
 from tofu_llm.schema import (
-    DuplexTurn,
     ModelAction,
+    OutputSegment,
     ReplaySession,
     ReplayTurn,
+    StreamEvent,
     StreamSession,
-    UserEvent,
+    StreamTurn,
+    VoiceInput,
 )
 
 DATASET_ID = "japanese-asr/ja_asr.reazonspeech_test"
@@ -227,44 +229,49 @@ def main() -> int:
     duplex_replay_path = root / "data/raw/reazon_v06_duplex_replay.jsonl"
     duplex_sessions: list[StreamSession] = []
     for k, clip in enumerate(collected[500:650]):
+        persona = TRAIN_PERSONAS[k % len(TRAIN_PERSONAS)]
         text = str(clip["transcription"])
         reply = REAL_DUPLEX_REACTIONS[k % len(REAL_DUPLEX_REACTIONS)].format(text=text)
-        turns: list[DuplexTurn] = []
+        turns: list[StreamTurn] = []
         if clip.get("prefix_path"):
             turns.append(
-                DuplexTurn(
-                    user_event=UserEvent(
-                        kind="speaking",
-                        text="",
-                        audio_path=str(clip["prefix_path"]),
+                StreamTurn(
+                    event=StreamEvent(
+                        voice=VoiceInput(
+                            status="speaking",
+                            text=text[: max(3, len(text) // 2)],
+                            audio_path=str(clip["prefix_path"]),
+                        ),
                     ),
-                    model_action=ModelAction(
+                    response=ModelAction(
                         thought="",
                         action="listen",
-                        text="",
+                        segments=[],
                     ),
                 )
             )
         turns.append(
-            DuplexTurn(
-                user_event=UserEvent(
-                    kind="complete",
-                    text="",
-                    audio_path=str(clip["audio_path"]),
+            StreamTurn(
+                event=StreamEvent(
+                    voice=VoiceInput(
+                        status="complete",
+                        text=text,
+                        audio_path=str(clip["audio_path"]),
+                    ),
                 ),
-                model_action=ModelAction(
+                response=ModelAction(
                     thought="",
                     action="speak",
-                    text=reply,
+                    segments=[OutputSegment(kind="text", value=reply)],
                 ),
             )
         )
         duplex_sessions.append(
             StreamSession(
                 session_id=f"reazon-v06-duplex-{k:03d}",
-                persona_id=DEFAULT_PERSONA.persona_id,
-                persona_prompt=DEFAULT_PERSONA.system_prompt,
-                available_tags=[t.name for t in DEFAULT_PERSONA.tags],
+                persona_id=persona.persona_id,
+                persona_prompt=persona.prompt,
+                available_tags=list(persona.tags),
                 available_tools=[],
                 scenario_category="real_speech_duplex",
                 turns=turns,
