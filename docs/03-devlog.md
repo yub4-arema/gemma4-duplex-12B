@@ -62,3 +62,28 @@
 2. **モデル改善（`v0.6`）**:
    - ReazonSpeech 等の実肉声リプレイ比率を大幅に増やし、LoRA 学習率/正則化を抑えて Base Gemma 4 の肉声聴解力を維持。
    - 学習ゲートに **実肉声 ASR・聴解評価** を組み込み、GGUF ビルドスクリプトに `check_patch_gguf_tokens.py` を必須化。量子化は `Q5_K_M` または `Q6_K` を検討。
+
+---
+
+## 2026-12-09 (夜): v0.6 実肉声リプレイデータ構築・FSDP1 学習開始
+
+### 1. Gate 1 実肉声カナリアベースライン計測 (`v0.5-Q4_K_M`)
+- `src/tofu_llm/eval/real_mic_gate.py`（`pytest` 22/22 pass）をローカル `v0.5-Q4_K_M` (`127.0.0.1:18082`) へ実行（`outputs/gate1_v05_local_q4km.json`）。
+- 結果: **`passed: false`, `avg_cer: 0.6818`, `hallucinations: 1`**（`live_mic_064` CER `0.5455`, `live_mic_068` CER `0.7857` 幻覚あり, `live_mic_070` CER `0.7143`）。これが `v0.6` で明確に超えるべきベースライン。
+
+### 2. `v0.6` 実肉声データセット構築 (`train_v06.jsonl`, 計 1,334 セッション)
+- `scripts/build_v06_dataset.py` で `reazon-research/reazonspeech` (`test`, streaming, `soundfile` 16kHz mono PCM) から 650 クリップを取得・変換（`data/audio/reazon_v06/`、2.4s 以上は 55% 地点の `*_prefix.wav` も生成）。
+  - 50 クリップ: `data/eval/reazon_heldout_v06.jsonl`（Gate 1 評価用・学習非使用）
+  - 450 クリップ → 400 セッション: `data/raw/reazon_v06_asr_replay.jsonl`（1-turn 350 + 2-turn 50）
+  - 150 クリップ → 150 セッション: `data/raw/reazon_v06_duplex_replay.jsonl`
+    - 機械テンプレートによるオウム返しを廃し、5 並列サブエージェントで全 150 件にペルソナ忠実な自然発話・相づち・TWL 思考メモを執筆、`scripts/patch_v06_duplex_replies.py` で `StreamSession` 厳密バリデーション 150/150 通過（`speak` 126 / `backchannel` 24、prefix 思考 65% / 0トークン思考 35%、タグ付与 69%）。
+- 既存の `train_v05.jsonl` (784) と結合・シャッフルし、`data/processed/train_v06.jsonl`（1,334 セッション、実肉声比率 41.2%）を `gpu04` に配置完了。
+
+### 3. `gpu04` 8× RTX A4000 BF16 LoRA + FSDP1 + Base KL 学習起動
+- 学習設定 (`src/tofu_llm/train/configs/uec_gpu04_v06.yaml`): BF16 LoRA (`use_qlora: false`, `r=16`, `alpha=16`, `lr=5e-5`, `token_lr=3e-4`, 2 epoch / 168 steps)、`embed_audio` + `layers.0..15` 凍結、Zero-VRAM Base KL アンカー (`kl_beta=0.01`, プロトコルトークン ID 6..17 除外)。
+- FSDP1 起動時のハマりポイントと修正（すべてコードへ反映済み）:
+  1. **NCCL PCIe P2P デッドロック**: `gpu04` の PCIe RTX A4000 環境ではデフォルト NCCL で `all_reduce` がハング → **`NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1`** で 0.67s で完走を確認。
+  2. **FSDP1 `FlatParamHandle` dtype 不一致**: PEFT LoRA / `trainable_token_indices` が fp32 初期化されるため `ValueError: uniform dtype` → FSDP 有効時に `model.to(torch.bfloat16)`＋`enable_input_require_grads()` を適用（`b5cddb0`）。
+  3. **`transformers 5.27` `create_optimizer(model)` 引数**: FSDP ラップ後モデルを受け取る `create_optimizer(self, model=None)` へ修正（`1fc4d7f`）。
+  4. **FSDP1 `activation_checkpointing` autocast 不一致**: `fsdp_config.activation_checkpointing: false`＋HF `gradient_checkpointing: true` へ切替。
+- 起動確認 (`PID 1946`, GPUs 0..7, `nice -n 10`, GPUs 8/9 非使用): **Step 1/168 通過（約 40 s/it, VRAM 15.0/16.4 GB × 8, GPU 100%, 完了見込み約 1.8 時間 / 25:00 JST 頃）**。

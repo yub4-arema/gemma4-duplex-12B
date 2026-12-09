@@ -21,7 +21,7 @@ fsdp_config:
   backward_prefetch: backward_pre
   forward_prefetch: false
   use_orig_params: true
-  activation_checkpointing: true
+  activation_checkpointing: false
   cpu_ram_efficient_loading: true
   sync_module_states: true
 optim: adamw_torch
@@ -53,7 +53,7 @@ max_grad_norm: 1.0
 lr_scheduler_type: cosine
 warmup_steps: 0.05
 weight_decay: 0.01
-gradient_checkpointing: false
+gradient_checkpointing: true
 logging_steps: 10
 save_total_limit: 4
 load_best_model_at_end: true
