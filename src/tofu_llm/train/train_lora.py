@@ -540,15 +540,16 @@ def run_training(cfg: dict[str, Any]) -> None:
             super().__init__(*args, **kwargs)
             self.model_accepts_loss_kwargs = False
 
-        def create_optimizer(self):
+        def create_optimizer(self, model=None):
+            opt_model = model if model is not None else self.model
             if token_lr is None:
-                return super().create_optimizer()
+                return super().create_optimizer() if model is None else super().create_optimizer(model)
             if self.optimizer is not None:
                 return self.optimizer
 
-            decay_names = set(self.get_decay_parameter_names(self.model))
+            decay_names = set(self.get_decay_parameter_names(opt_model))
             token_params, decay_params, nodecay_params = [], [], []
-            for name, param in self.model.named_parameters():
+            for name, param in opt_model.named_parameters():
                 if not param.requires_grad:
                     continue
                 if "trainable_tokens" in name:
@@ -578,7 +579,7 @@ def run_training(cfg: dict[str, Any]) -> None:
                     }
                 )
 
-            optimizer_cls, optimizer_kwargs = self.get_optimizer_cls_and_kwargs(self.args, self.model)
+            optimizer_cls, optimizer_kwargs = self.get_optimizer_cls_and_kwargs(self.args, opt_model)
             self.optimizer = optimizer_cls(groups, **optimizer_kwargs)
             return self.optimizer
 
