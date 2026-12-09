@@ -610,6 +610,31 @@ def run_training(cfg: dict[str, Any]) -> None:
                         dec_mult = torch.where(valid_targets == tid, dec_mult * cls_w, dec_mult)
                     weights = torch.where(valid_dec, dec_mult, weights)
             loss = (loss_per_tok * weights).sum() / weights.sum().clamp_min(1.0)
+            kl_beta = float(cfg.get("kl_beta", 0.0))
+            if kl_beta > 0.0 and model.training and valid_mask.any():
+                # Zero-extra-VRAM KL anchor against frozen base Gemma 4 logits (arXiv:2512.22337).
+                base_holder = getattr(model, "module", model)
+                if hasattr(base_holder, "disable_adapter"):
+                    with torch.no_grad(), base_holder.disable_adapter():
+                        if not return_outputs:
+                            ref_out = model(**inputs, logits_to_keep=keep_mask)
+                            ref_raw = ref_out.logits
+                            ref_logits = (
+                                ref_raw[keep_mask].float() if ref_raw.ndim == 3 else ref_raw.float()
+                            )
+                        else:
+                            ref_out = model(**inputs)
+                            ref_logits = ref_out.logits[:, :-1, :][valid_mask].float()
+                    # Exclude the 12 newly trained protocol tokens (IDs 6..17) from base-KL anchoring.
+                    non_proto = ~torch.isin(
+                        valid_targets,
+                        torch.tensor(ALL_PROTOCOL_TOKEN_IDS, device=valid_targets.device),
+                    )
+                    if non_proto.any():
+                        log_p = F.log_softmax(valid_logits[non_proto], dim=-1)
+                        p_ref = F.softmax(ref_logits[non_proto], dim=-1)
+                        kl_loss = F.kl_div(log_p, p_ref, reduction="batchmean")
+                        loss = loss + kl_beta * kl_loss
             return (loss, outputs) if return_outputs else loss
 
     default_optim = "paged_adamw_8bit" if use_qlora else "adamw_torch"
