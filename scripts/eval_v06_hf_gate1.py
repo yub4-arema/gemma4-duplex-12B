@@ -11,29 +11,27 @@ import torch
 from peft import PeftModel
 from transformers import AutoModelForMultimodalLM, AutoProcessor
 
-from tofu_llm.eval.real_mic_gate import char_error_rate, is_hallucination
-from tofu_llm.protocol import ALL_PROTOCOL_TOKEN_IDS
+from tofu_llm.eval.real_mic_gate import char_error_rate
+from tofu_llm.protocol import AUDIO_PLACEHOLDER, BOS_TOKEN
+from tofu_llm.train.train_lora import load_wav_16k_float32
 
 
-def transcribe(model, processor, wav_path: str, instruction: str = "次の音声を日本語で正確に文字起こししてください。文字起こしのみを出力してください。") -> str:
-    audio, sr = sf.read(wav_path, dtype="float32")
-    if audio.ndim > 1:
-        audio = audio.mean(axis=-1)
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": instruction},
-                {"type": "audio", "audio": audio},
-            ],
-        }
-    ]
-    prompt = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    inputs = processor(text=prompt, audio=[audio], sampling_rate=sr, return_tensors="pt")
-    inputs = {k: v.to(model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
-    if "input_features" in inputs:
-        inputs["input_features"] = inputs["input_features"].to(torch.bfloat16)
-    with torch.no_grad():
+def is_hallucination(ref: str, hyp: str) -> bool:
+    return char_error_rate(ref, hyp) >= 0.75
+
+
+def transcribe(model, processor, wav_path: str, instruction: str = "以下の音声を日本語でそのまま正確に書き起こしてください。書き起こしのみ出力してください。") -> str:
+    audio = load_wav_16k_float32(Path(wav_path))
+    prompt = (
+        f"{BOS_TOKEN}<|turn>user\n"
+        f"{instruction}\n"
+        f"{AUDIO_PLACEHOLDER}<turn|>\n"
+        "<|turn>model\n"
+        "<|channel>thought\n<channel|>"
+    )
+    inputs = processor(text=prompt, audio=[audio], return_tensors="pt")
+    inputs = {k: v.to(model.device) if torch.is_tensor(v) else v for k, v in inputs.items()}
+    with torch.inference_mode():
         out = model.generate(**inputs, max_new_tokens=96, do_sample=False)
     gen = out[0][inputs["input_ids"].shape[1]:]
     return processor.tokenizer.decode(gen, skip_special_tokens=True).strip()
@@ -49,9 +47,13 @@ def main() -> None:
     ap.add_argument("--out", default="outputs/gate1_v06_ep1_bf16.json")
     args = ap.parse_args()
 
+    from transformers import BitsAndBytesConfig
     processor = AutoProcessor.from_pretrained(args.base_model)
     base = AutoModelForMultimodalLM.from_pretrained(
-        args.base_model, dtype=torch.bfloat16, device_map="auto"
+        args.base_model,
+        quantization_config=BitsAndBytesConfig(load_in_8bit=True),
+        device_map={"": 0},
+        attn_implementation="sdpa",
     )
     model = PeftModel.from_pretrained(base, args.adapter)
     model.eval()

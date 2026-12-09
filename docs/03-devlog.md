@@ -87,3 +87,29 @@
   3. **`transformers 5.27` `create_optimizer(model)` 引数**: FSDP ラップ後モデルを受け取る `create_optimizer(self, model=None)` へ修正（`1fc4d7f`）。
   4. **FSDP1 `activation_checkpointing` autocast 不一致**: `fsdp_config.activation_checkpointing: false`＋HF `gradient_checkpointing: true` へ切替。
 - 起動確認 (`PID 1946`, GPUs 0..7, `nice -n 10`, GPUs 8/9 非使用): **Step 1/168 通過（約 40 s/it, VRAM 15.0/16.4 GB × 8, GPU 100%, 完了見込み約 1.8 時間 / 25:00 JST 頃）**。
+
+
+---
+
+## 2026-12-10 (深夜): v0.6-ep1 Gate 1 大幅改善・2エポック再投入・Lv.1 連続ストリーミング基盤実装
+
+### 1. `v0.6-ep1` Gate 1 実肉声評価（8-bit HF 評価, `outputs/gate1_v06_ep1_int8.json`）
+- Epoch 1 完了時点（84/168 step, `eval_loss: 1.862`, アダプタ `outputs/duplex-gemma4-12b-v0.6-ep1` に保全済み）で実肉声 Gate 1 評価を実行。
+- **ローカル実マイク（`064/068/070.wav`）**:
+  - `v0.5-Q4_K_M` ベースライン: `avg_cer: 0.6818`, `hallucinations: 1`
+  - **`v0.6-ep1` (8-bit)**: **`avg_cer: 0.2367`, `hallucinations: 0`**（大幅改善！）
+    - `live_mic_064`: `"私の会話が聞こえますか？"`（CER `0.0909`、Whisper参照 `"私の会話で聞こえますか?"` より自然）
+    - `live_mic_068`: `"大丈夫ですか？どうされましたか？"`（**CER `0.0000` 完全一致** — v0.5 では 0.7857 幻覚だった）
+    - `live_mic_070`: `"聞こえていますか？"`（CER `0.6190`、幻覚ゼロ）
+- **教訓（`gpu04` 環境）**: `gpu04` の PCIe P2P 不具合により `device_map="auto"` のマルチ GPU 推論では GPU 間転送で `input_features_mask` が破損する。HF 推論評価は単一 GPU (`device_map={"": 0}`, `load_in_8bit=True`) で実施すること（`scripts/eval_v06_hf_gate1.py` に反映済み）。
+
+### 2. フル 2 エポック `v0.6` 再投入 (`save_only_model: true`)
+- Epoch 1 保存直後に発生した FSDP1 `_save_optimizer_and_scheduler` の `KeyError`（PEFT `trainable_tokens_delta`）を `save_only_model: true` / `load_best_model_at_end: false` で修正（`87f68ba`）。
+- GPUs 0..7 でフル 2 エポック（168 steps, `PID 19312`）を再投入済み。約 38.5 s/step・VRAM 14.38/16.38 GB × 8（完了見込み 03:00 JST 頃、03:05 JST に自動確認予約済み）。
+
+### 3. Lv.1 連続ストリーミング音声ランタイム実装・実機検証 (`src/tofu_llm/runtime/llama_lv1.py`)
+- ローカル `llama.dll` + `mtmd.dll`（build 12207 / commit `998200491`, CUDA 13）を `ctypes` で直接駆動する **`Lv1StreamingEngine`** を実装（`swa_full=True`, FlashAttention, KV `Q8_0`, 640サンプル=40ms 自動フレーム整列, 30s ループ対策ガード）。
+- 実マイク WAV（`064.wav`, 2.68s = 67 音声フレーム）で `scripts/test_lv1_streaming.py` を実行し、全 3 不変条件を確認:
+  1. **フレーム独立射影の完全一致**: 全長一括 vs 200ms チャンク分割の埋め込み差分 **`max_abs_diff = 0.000000e+00`**（ビット完全一致）。
+  2. **発話途中スペキュラティブ判定 ＋ `llama_memory_seq_rm` KV ロールバックの完全一致**: 発話の 50% 地点で仮 `<audio|>` 閉じ → 判定トークン生成 → `rollback_to_audio_span(cp)` 後の続き音声投入で、ロールバック無しストリーミングと **`max_abs_diff = 0.000000e+00` / `cosine_sim = 1.000000` / テキスト完全一致**。
+  3. **レイテンシ**: KV ロールバック **`0.05 ms`**、200ms チャンク処理 **`169.3 ms`**（`llama-server.exe` 共存で `ngl=16/49` のみ GPU 載せでの計測；全層 GPU 載せ `ngl=99` では実時間の 1/10 程度見込み）。

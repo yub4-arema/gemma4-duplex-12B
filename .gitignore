@@ -17,3 +17,5 @@ release/
 *.tar
 train_*.log
 wandb/
+
+.cache/
