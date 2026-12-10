@@ -66,6 +66,11 @@ def main() -> int:
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for gen_v07_replies_worker")
+    if torch.cuda.device_count() > 1:
+        if float(torch.ones(64, device="cuda:0").to("cuda:1").sum().item()) != 64.0:
+            raise RuntimeError(
+                "Broken GPU P2P between visible GPUs; pick a cross-NUMA pair such as 0,5 / 1,6 / 2,7 / 3,8 / 4,9"
+            )
 
     rows = [
         json.loads(line)
