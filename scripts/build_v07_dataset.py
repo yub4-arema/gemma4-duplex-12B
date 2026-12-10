@@ -409,8 +409,11 @@ def _upgrade_legacy_sessions(
     np_rng: np.random.Generator,
     py_rng: random.Random,
     out_audio_dir: Path,
+    max_total_sessions: int = 700,
 ) -> list[StreamSession]:
-    upgraded: list[StreamSession] = []
+    main_sessions: list[StreamSession] = []
+    listen_branch_pool: list[tuple[StreamSession, int, np.ndarray, StreamTurn, str | None, list[StreamTurn]]] = []
+    yield_branch_pool: list[tuple[StreamSession, int, np.ndarray | None, StreamTurn, list[StreamTurn]]] = []
     wav_counter = 0
 
     def _save_upg_wav(arr: np.ndarray, prefix: str) -> str:
@@ -471,6 +474,8 @@ def _upgrade_legacy_sessions(
             pending_listen_texts: list[str] = []
             just_yielded_watermark: str | None = None
             pending_yield_wavs: list[np.ndarray] = []
+            session_listen_cands: list[tuple[int, np.ndarray, StreamTurn, str | None, list[StreamTurn]]] = []
+            session_yield_cands: list[tuple[int, np.ndarray | None, StreamTurn, list[StreamTurn]]] = []
 
             for ti, turn in enumerate(rec.turns):
                 ev = turn.event
@@ -481,7 +486,7 @@ def _upgrade_legacy_sessions(
                     continue
 
                 if resp.action == "listen":
-                    # Emit an independent branching ACT_LISTEN session from current `main_turns`
+                    # Record candidate independent branching ACT_LISTEN from current `main_turns`
                     if ev.voice and ev.voice.audio_path and (root / ev.voice.audio_path).exists():
                         cur_wav = _read_wav_16k(root / ev.voice.audio_path)
                         comb_wav = (
@@ -489,27 +494,11 @@ def _upgrade_legacy_sessions(
                             if pending_listen_wavs
                             else cur_wav
                         )
-                        if py_rng.random() < 0.45:
-                            comb_wav = _mic_augment_light(comb_wav, np_rng)
-                        branch_rel = _save_upg_wav(comb_wav, "listen")
                         comb_txt = " ".join(
                             [x for x in pending_listen_texts + [ev.voice.text or ""] if x]
                         ).strip()
-                        branch_turn = _make_clean_turn(
-                            turn,
-                            audio_override=branch_rel,
-                            text_override=comb_txt or ev.voice.text,
-                        )
-                        upgraded.append(
-                            StreamSession(
-                                session_id=f"{rec.session_id}_v3_br_{ti}",
-                                persona_id=rec.persona_id,
-                                persona_prompt=rec.persona_prompt,
-                                available_tags=list(rec.available_tags),
-                                available_tools=list(rec.available_tools),
-                                scenario_category="upgraded_branch_listen",
-                                turns=list(main_turns) + [branch_turn],
-                            )
+                        session_listen_cands.append(
+                            (ti, comb_wav, turn, comb_txt or ev.voice.text, list(main_turns))
                         )
                         pending_listen_wavs.append(cur_wav)
                         if ev.voice.text:
@@ -519,27 +508,13 @@ def _upgrade_legacy_sessions(
                     continue
 
                 if resp.action == "yield" and ev.playing_at:
-                    # Emit independent branch for ACT_YIELD at interruption time
-                    branch_ev_wav = None
+                    # Record candidate independent branch for ACT_YIELD at interruption time
+                    yw: np.ndarray | None = None
                     if ev.voice and ev.voice.audio_path and (root / ev.voice.audio_path).exists():
                         yw = _read_wav_16k(root / ev.voice.audio_path)
-                        if py_rng.random() < 0.45:
-                            yw = _mic_augment_light(yw, np_rng)
-                        branch_ev_wav = _save_upg_wav(yw, "yield")
                         pending_yield_wavs.append(yw)
-                    y_turn = _make_clean_turn(turn, audio_override=branch_ev_wav)
                     if main_turns:
-                        upgraded.append(
-                            StreamSession(
-                                session_id=f"{rec.session_id}_v3_yd_{ti}",
-                                persona_id=rec.persona_id,
-                                persona_prompt=rec.persona_prompt,
-                                available_tags=list(rec.available_tags),
-                                available_tools=list(rec.available_tools),
-                                scenario_category="upgraded_yield",
-                                turns=list(main_turns) + [y_turn],
-                            )
-                        )
+                        session_yield_cands.append((ti, yw, turn, list(main_turns)))
                     # Rewind last assistant message in main trajectory to played_watermark + "……"
                     if main_turns and main_turns[-1].response.action in {"speak", "backchannel"}:
                         wm = _extract_played_watermark(ev.playing_at)
@@ -549,7 +524,7 @@ def _upgrade_legacy_sessions(
                             response=ModelAction(
                                 action=prev.response.action,
                                 thought="",
-                                segments=[OutputSegment(text=wm)],
+                                segments=[OutputSegment(kind="text", value=wm)],
                                 tool_calls=[],
                             ),
                         )
@@ -589,7 +564,7 @@ def _upgrade_legacy_sessions(
                 just_yielded_watermark = None
 
             if main_turns:
-                upgraded.append(
+                main_sessions.append(
                     StreamSession(
                         session_id=f"{rec.session_id}_v3",
                         persona_id=rec.persona_id,
@@ -600,7 +575,62 @@ def _upgrade_legacy_sessions(
                         turns=main_turns,
                     )
                 )
-    return upgraded
+
+            # Deterministically keep at most 1 intermediate branch candidate per legacy session
+            if session_yield_cands:
+                ti, yw, turn, prefix_turns = py_rng.choice(session_yield_cands)
+                yield_branch_pool.append((rec, ti, yw, turn, prefix_turns))
+            elif session_listen_cands:
+                ti, comb_wav, turn, txt_ov, prefix_turns = py_rng.choice(session_listen_cands)
+                listen_branch_pool.append((rec, ti, comb_wav, turn, txt_ov, prefix_turns))
+
+    # Cap total upgraded legacy sessions to `max_total_sessions` while preserving all main trajectories
+    branch_budget = max(0, max_total_sessions - len(main_sessions))
+    py_rng.shuffle(yield_branch_pool)
+    py_rng.shuffle(listen_branch_pool)
+
+    n_yield = min(len(yield_branch_pool), branch_budget // 2 + (branch_budget % 2))
+    n_listen = min(len(listen_branch_pool), branch_budget - n_yield)
+    if n_yield + n_listen < branch_budget:
+        extra_y = min(len(yield_branch_pool) - n_yield, branch_budget - n_yield - n_listen)
+        n_yield += extra_y
+
+    selected_branches: list[StreamSession] = []
+    for rec, ti, yw, turn, prefix_turns in yield_branch_pool[:n_yield]:
+        branch_ev_wav = None
+        if yw is not None:
+            yw_out = _mic_augment_light(yw, np_rng) if py_rng.random() < 0.45 else yw
+            branch_ev_wav = _save_upg_wav(yw_out, "yield")
+        y_turn = _make_clean_turn(turn, audio_override=branch_ev_wav)
+        selected_branches.append(
+            StreamSession(
+                session_id=f"{rec.session_id}_v3_yd_{ti}",
+                persona_id=rec.persona_id,
+                persona_prompt=rec.persona_prompt,
+                available_tags=list(rec.available_tags),
+                available_tools=list(rec.available_tools),
+                scenario_category="upgraded_yield",
+                turns=prefix_turns + [y_turn],
+            )
+        )
+
+    for rec, ti, comb_wav, turn, txt_ov, prefix_turns in listen_branch_pool[:n_listen]:
+        lw_out = _mic_augment_light(comb_wav, np_rng) if py_rng.random() < 0.45 else comb_wav
+        branch_rel = _save_upg_wav(lw_out, "listen")
+        branch_turn = _make_clean_turn(turn, audio_override=branch_rel, text_override=txt_ov)
+        selected_branches.append(
+            StreamSession(
+                session_id=f"{rec.session_id}_v3_br_{ti}",
+                persona_id=rec.persona_id,
+                persona_prompt=rec.persona_prompt,
+                available_tags=list(rec.available_tags),
+                available_tools=list(rec.available_tools),
+                scenario_category="upgraded_branch_listen",
+                turns=prefix_turns + [branch_turn],
+            )
+        )
+
+    return main_sessions + selected_branches
 
 
 def stage_assemble(root: Path, seed: int) -> None:
@@ -637,11 +667,11 @@ def stage_assemble(root: Path, seed: int) -> None:
         return rel
 
     # ------------------------------------------------------------------
-    # 1. ASR ReplaySessions (from unreplied ReazonSpeech clips, ~800)
+    # 1. ASR ReplaySessions (from unreplied ReazonSpeech clips, ~645)
     # ------------------------------------------------------------------
     replay_records: list[ReplaySession] = []
-    asr_clips = unreplied_clips[:900]
-    remaining_real = unreplied_clips[900:]
+    asr_clips = unreplied_clips[:750]
+    remaining_real = unreplied_clips[750:]
     ci = 0
     while ci < len(asr_clips):
         is_two_turn = (ci + 1 < len(asr_clips)) and (py_rng.random() < 0.28)
@@ -719,7 +749,7 @@ def stage_assemble(root: Path, seed: int) -> None:
             response=ModelAction(
                 action="speak",
                 thought="",
-                segments=[OutputSegment(text=str(item["reply"]))],
+                segments=[OutputSegment(kind="text", value=str(item["reply"]))],
             ),
         )
         prepared_real_turns.append((item, st, core))
@@ -799,8 +829,8 @@ def stage_assemble(root: Path, seed: int) -> None:
     def _rand_ambient_rel() -> str:
         return py_rng.choice(ambient_train_paths)
 
-    # 3a. Standalone Turn-0 ACT_IDLE (220)
-    for k in range(220):
+    # 3a. Standalone Turn-0 ACT_IDLE (580)
+    for k in range(580):
         persona = _pick_persona(py_rng, neutral_prob=0.50)
         amb_rel = _rand_ambient_rel()
         t_amb = StreamTurn(
@@ -809,7 +839,7 @@ def stage_assemble(root: Path, seed: int) -> None:
         )
         # Some 2-turn consecutive ambient idle transitions
         turns_idle = [t_amb]
-        if k % 3 == 0:
+        if k % 2 == 0:
             turns_idle.append(
                 StreamTurn(
                     event=StreamEvent(voice=VoiceInput(text="", audio_path=_rand_ambient_rel(), speaker="環境音")),
@@ -828,8 +858,8 @@ def stage_assemble(root: Path, seed: int) -> None:
             )
         )
 
-    # 3b. Post-reply quiet gap ACT_IDLE (200)
-    for k in range(min(200, len(prepared_real_turns))):
+    # 3b. Post-reply quiet gap ACT_IDLE (300)
+    for k in range(min(300, len(prepared_real_turns))):
         item, spk_turn, _ = prepared_real_turns[k]
         persona = persona_map[str(item["persona_id"])]
         idle_turn = StreamTurn(
@@ -848,8 +878,8 @@ def stage_assemble(root: Path, seed: int) -> None:
             )
         )
 
-    # 3c. EVT_PLAYING + ambient noise -> ACT_IDLE (160)
-    for k in range(160):
+    # 3c. EVT_PLAYING + ambient noise -> ACT_IDLE (280)
+    for k in range(280):
         persona = _pick_persona(py_rng, neutral_prob=0.50)
         entry_idx = (k * 3) % len(prepared_real_turns)
         _, first_turn, _ = prepared_real_turns[entry_idx]
@@ -925,7 +955,7 @@ def stage_assemble(root: Path, seed: int) -> None:
                 response=ModelAction(
                     action="speak",
                     thought="",
-                    segments=[OutputSegment(text=played_prefix + "……")],
+                    segments=[OutputSegment(kind="text", value=played_prefix + "……")],
                 ),
             )
             duplex_records.append(
@@ -1055,7 +1085,7 @@ def stage_assemble(root: Path, seed: int) -> None:
             turns_g = [
                 StreamTurn(
                     event=StreamEvent(voice=VoiceInput(text=str(ctx["text"]), audio_path=str(ctx["audio_path"]), speaker="話者")),
-                    response=ModelAction(action="speak", thought="", segments=[OutputSegment(text="承知いたしました。ありがとうございます。")]),
+                    response=ModelAction(action="speak", thought="", segments=[OutputSegment(kind="text", value="承知いたしました。ありがとうございます。")]),
                 ),
                 StreamTurn(
                     event=StreamEvent(voice=VoiceInput(text="", audio_path=amb_eval_rel, speaker="環境音")),
@@ -1140,7 +1170,7 @@ def stage_assemble(root: Path, seed: int) -> None:
                 turns=[
                     StreamTurn(
                         event=StreamEvent(voice=VoiceInput(text="", audio_path=spk_rel, speaker="話者")),
-                        response=ModelAction(action="speak", thought="", segments=[OutputSegment(text="はい、承知いたしました。")]),
+                        response=ModelAction(action="speak", thought="", segments=[OutputSegment(kind="text", value="はい、承知いたしました。")]),
                     )
                 ],
             )
@@ -1153,7 +1183,7 @@ def stage_assemble(root: Path, seed: int) -> None:
             tgt = r.turns[ti]
             g2_turns = [
                 StreamTurn(
-                    event=StreamEvent(playing_at=x.event.playing_at, voice=VoiceInput(text="", audio_path=x.event.voice.audio_path, speaker=x.event.voice.speaker) if x.event.voice else None, tool_responses=list(x.event.tool_responses)),
+                    event=StreamEvent(playing_at=x.event.playing_at, voice=VoiceInput(text="" if x.event.voice.audio_path else x.event.voice.text, audio_path=x.event.voice.audio_path, speaker=x.event.voice.speaker) if x.event.voice else None, tool_responses=list(x.event.tool_responses)),
                     response=ModelAction(action=x.response.action, thought="", segments=list(x.response.segments), tool_calls=list(x.response.tool_calls)),
                 )
                 for x in r.turns[: ti + 1]
@@ -1222,7 +1252,7 @@ def stage_assemble(root: Path, seed: int) -> None:
 
         gate2_cases.append(
             StreamSession(
-                session_id=f"gate2_tool_{len(gate2_cases):02d}",
+                session_id=f"gate2_tool_{i:02d}",
                 persona_id=persona.persona_id,
                 persona_prompt=persona.prompt,
                 available_tags=list(persona.tags),
@@ -1234,7 +1264,7 @@ def stage_assemble(root: Path, seed: int) -> None:
                         response=ModelAction(
                             action="speak",
                             thought="",
-                            segments=[OutputSegment(text="確認しますね。")],
+                            segments=[OutputSegment(kind="text", value="確認しますね。")],
                             tool_calls=[ToolCall(name=tool_name, arguments={})],
                         ),
                     )
@@ -1251,7 +1281,7 @@ def stage_assemble(root: Path, seed: int) -> None:
             StreamTurn(
                 event=StreamEvent(
                     playing_at=x.event.playing_at,
-                    voice=VoiceInput(text="", audio_path=x.event.voice.audio_path, speaker=x.event.voice.speaker) if x.event.voice else None,
+                    voice=VoiceInput(text="" if x.event.voice.audio_path else x.event.voice.text, audio_path=x.event.voice.audio_path, speaker=x.event.voice.speaker) if x.event.voice else None,
                     tool_responses=list(x.event.tool_responses),
                 ),
                 response=ModelAction(

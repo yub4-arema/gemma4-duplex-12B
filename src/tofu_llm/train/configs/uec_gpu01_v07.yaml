@@ -27,7 +27,7 @@ lora_r: 16
 lora_alpha: 16
 lora_dropout: 0.05
 target_modules: all-linear
-exclude_modules: '.*(?:embed_vision|vision_tower|embed_audio|language_model\.layers\.(?:[0-9]|1[0-5])\.).*'
+exclude_modules: '.*(?:embed_vision|vision_tower|embed_audio|audio_tower|language_model\.layers\.(?:[0-9]|1[0-5])\.).*'
 
 max_length: 4096
 decision_loss_weight: 2.5

@@ -242,7 +242,10 @@ def main() -> int:
             seen_ids.add(rep.session_id)
             valid_replays.append(rep)
             replay_task_counts[rep.task_type] += 1
-            if any(t.audio_path and "reazon" in t.audio_path for t in rep.turns):
+            if "reazon" in rep.session_id.lower() or any(
+                t.audio_path and ("reazon" in t.audio_path.lower() or Path(t.audio_path).name.startswith("asr_"))
+                for t in rep.turns
+            ):
                 real_speech_sessions += 1
 
     rng = random.Random(args.seed)

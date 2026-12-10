@@ -333,7 +333,7 @@ def run_gate1(
                 if not wav_p.exists():
                     continue
                 hyp, ms = runner.generate(
-                    _parts_for_asr(wav_p, turn.user_text or instr),
+                    _parts_for_asr(wav_p, instr),
                     max_tokens=128,
                     thought_budget_cap=None,
                 )
