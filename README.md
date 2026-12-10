@@ -1,76 +1,60 @@
-# tofu-llm (Text-Only / Audio-IN Duplex Gemma 4)
+# tofu-llm (`gemma4-duplex-12B`)
 
-**Gemma 4 12B**（`Gemma4ForConditionalGeneration`）をベースに、Shizuku-Duplex のフルデュプレックス対話思想を **Audio-IN → Text-OUT** へ移植した、モジュラー・低遅延音声対話 LLM プロジェクト。
+> **最終更新**: 2026-12-10  
+> **ステータス**: `v0.7` 再設計・ランタイム修正フェーズ（`v0.6` は未完成のため不採用・HF 削除済み）
 
-- **ASR レス直接音声入力（Audio-IN）**: Gemma 4 ネイティブ `<|audio|>` で相手の声・言い淀み・相づちを直接受け取り、誤変換を排除（完了ターンはテキストへ畳んで 120〜150ms を維持）。
-- **TTS・アバター完全自由（Text-OUT）**: 1 トークン行動判断（`ACT_SPEAK` / `ACT_BACKCHANNEL` / `ACT_LISTEN` / `ACT_YIELD`）と、TTS 本文に絶対混入しない演出タグ `<unused10>...<unused11>` を分離出力。`Irodori-TTS` 等を自由に組み込める。
-- **Think-While-Listening（聴きながら思考）**: 相手が話している `ACT_LISTEN` の裏で `<|channel>thought` に 1 行メモや先読みツールを済ませ、相手が話し終わった瞬間は 0 トークン思考で即発話する。
-- **非同期 Tool Use**: Gemma 4 ネイティブ `<|tool_call>` / `<|tool_response>` を「喋りながら」および「聴きながら先読み」で発火。
-- **デュアル出力**: 正本は PEFT LoRA アダプタ（12 トークン `trainable_token_indices` 付き）。マージ＋`--token-embedding-type f16` 量子化で自宅 PC（`llama-server` / RTX 5070 Ti 16GB）向け GGUF も出力。
+**Gemma 4 12B（`gemma4_unified`）** の Encoder-Free 40ms 生波形入力と完全 causal 構造を活かし、**Tofulive 配信システム向け Audio-IN → Text/Tag-OUT 全二重対話モデル＋推論ランタイム**を構築するプロジェクト。
 
-## ドキュメント
+## プロジェクトのゴール
 
-- [プロトコル仕様 (Audio-IN → Text-OUT Duplex Protocol v2)](docs/01-protocol.md)
-- [学習・データ・量子化プラン](docs/02-training-plan.md)
-- [開発履歴・実験ログ](docs/03-devlog.md)
-- [Gemma 4 12B 深掘り設計書 & v0.6 / Lv.1 ロードマップ](docs/04-architecture-v06-lv1.md)
+1. **VAD 依存の半二重にしない（Lv.1 連続音声流し込み）**: `<|audio>` を閉じずに 40ms 単位で連続 KV 流し込みを行い、`ACT_LISTEN` 時の KV ロールバックによって単語ぶつ切りゼロ・相槌・割り込み停止（`ACT_YIELD`）・非同期ツール・中期会話耐久（自動要約）を RTX 5070 Ti 16GB 上で 1.0× 実時間動作させる。
+2. **Tofulive ストリーミング TTS 前提**: 初文節ストリーミング（`SentenceCutter`）＋ `speech.cpp` 連携＋割り込み時の即時キャンセルを標準構成とする。
+3. **ペルソナ汎用性**: システムプロンプトを差し替えれば「調咲トウフ」以外の一般人・任意キャラとしても破綻なく会話できること。
+4. **コード正本・事実ベース**: 設計（Spec）・実装（Impl）・実音声検証（Verified）を厳密に分離し、すべての必須ゲートを通過するまで「完成」「実戦レベル」と判定しない。
 
-## ディレクトリ構成
+## 現在地（2026-12-10 時点）
+
+- **HF 保管モデル**: `yub4-arema/duplex-gemma4-12b-v0.5-merged` のみ（`v0.6` は未完成・不採用のため削除済み）
+- **計算環境**: `gpu04` は退却・全解放済み（評価 JSON・ログ 31 件は `outputs/gpu04_archive/` にローカル退避済み）
+- **ローカル推論基盤**: `src/tofu_llm/runtime/llama_lv1.py`（`llama.dll` + `mtmd.dll` build 12207）＋ `src/tofu_llm/demo/lv1_session.py` ＋ `speech.cpp` 連携まで実装済み。ただし VAD レス連続プローブ・`repeat_penalty`・割り込み時 KV 巻き戻し・スパン自動分割などは未実装（詳細は `docs/02-architecture.md`）。
+
+## ドキュメント（責務別 SSOT）
+
+古い方針（`llama-server` 主力前提・VAD チャンク切り出し前提）は廃止済み。各ファイルの責務は重複させない。
+
+- [01-protocol.md](docs/01-protocol.md) — 入出力トークン契約、KV Commit/Rollback 規約、汎用プロンプト分離規約
+- [02-architecture.md](docs/02-architecture.md) — Gemma 4 12B 仕様、Lv.1 推論ランタイム設計、Shadow VAD 禁止規定、3 列実装ステータス表
+- [03-training-and-eval.md](docs/03-training-and-eval.md) — v0.7 データ設計、学習レシピ、量子化方針、必須リリースゲート（Gate 0〜4）
+- [04-devlog.md](docs/04-devlog.md) — 時系列の実験ログ、v0.6 崩壊ポストモーテム、環境変更記録
+
+## 主要コード構成
 
 ```text
 tofu-llm/
-├── docs/                         # プロトコル・学習仕様書
+├── docs/                          # 責務別 SSOT ドキュメント（01〜04）
 ├── src/tofu_llm/
-│   ├── protocol.py               # 12制御トークン + Gemma 4思考/ツール/音声レンダラ・ストリーミングパーサ
-│   ├── schema.py                 # セッション/イベント/音声入力/ツール/アクション型定義
-│   ├── data/                     # ペルソナ・ツール定義、台本合成、TTS音声レンダリング、Tofuログ抽出
-│   ├── eval/                     # エッジケース評価セット・llama-server自動評価
-│   └── train/                    # SFTデータ統計/分割、Audio+Text LoRA学習、マージ/GGUF変換、設定
-├── scripts/                      # GGUFトークナイザ検証・A4000x8学習ランチャー
-└── tests/                        # プロトコル・パーサ・音声レンダラ・マスク構築単体テスト
+│   ├── protocol.py                # 制御トークン定義・ストリーミングパーサ（※現行 v2、v3 移行待ち）
+│   ├── schema.py                  # セッション・イベント・アクション型定義
+│   ├── runtime/llama_lv1.py       # Lv.1 連続 KV 流し込み＋KV ロールバックエンジン (ctypes)
+│   ├── demo/
+│   │   ├── lv1_session.py         # Lv.1 セッション管理・文節ストリーミング TTS・自動要約リセット
+│   │   ├── session.py             # SentenceCutter・speech.cpp/Irodori TTS クライアント・互換層
+│   │   └── server.py              # WebSocket デモサーバー (`--backend lv1`)
+│   ├── eval/                      # 実マイク Gate 1 ハーネス (`real_mic_gate.py`) 等
+│   └── train/                     # BF16 LoRA + Base KL 学習スクリプト・設定
+└── tests/                         # 単体テスト (`pytest` 27/27)
 ```
 
-## クイックスタート（自宅 Windows PC）
+## ローカル基本コマンド（Windows / RTX 5070 Ti）
 
 ```powershell
-# 依存同期（開発・評価・データ処理用の軽量環境）
-uv sync --extra dev
-
 # 単体テスト
-uv run pytest -v
+.\.venv\Scripts\python.exe -m pytest -v
 
-# ローカルの Gemma 4 12B GGUF と 12制御トークン + 13ネイティブトークンの整合性チェック
-uv run python scripts/verify_gguf_tokenizer.py
-
-# 起動中の llama-server (127.0.0.1:8082) に対して v2 評価を実行
-uv run python -m tofu_llm.eval.run_eval --base-url http://127.0.0.1:8082 --model gemma4-12b
-```
-
-## データ作成・学習パイプライン（Colab / UEC A4000×8）
-
-```bash
-# 学習用依存をインストール
-uv sync --extra train
-
-# 1) 台本セッション合成（OpenAI互換APIまたはローカル推論サーバー）
-uv run python -m tofu_llm.data.synthesize --count 100 --out data/raw/synth_text.jsonl
-
-# 2) 発話チャンクを 16kHz WAV へ音声レンダリング（例: Irodori-TTS /v1/audio/speech）
-uv run python -m tofu_llm.data.render_audio \
-  --input data/raw/synth_text.jsonl \
-  --out data/raw/synth_audio.jsonl \
-  --audio-dir data/audio \
-  --tts-url http://127.0.0.1:8081/v1/audio/speech
-
-# 3) 学習用フォーマット検証・統計確認・train/val 分割
-uv run python -m tofu_llm.train.format_dataset --input data/raw/synth_audio.jsonl
-
-# 4) Colab QLoRA / A4000x8 でマルチモーダル Audio+Text LoRA 学習
-uv run python -m tofu_llm.train.train_lora --config src/tofu_llm/train/configs/colab_qlora.yaml
-
-# 5) マージして HF 保存 + GGUF 量子化コマンド出力（--token-embedding-type f16 付き）
-uv run python -m tofu_llm.train.merge_and_export \
-  --base-model google/gemma-4-12B-it \
-  --adapter-dir outputs/duplex-gemma4-12b-colab \
-  --out-dir outputs/merged-duplex-v0.1
+# Lv.1 デモサーバー起動例
+.\.venv\Scripts\python.exe -m tofu_llm.demo.server `
+  --backend lv1 `
+  --model-path C:\Users\tsuch\models\duplex-gemma4-12b-v0.5-Q4_K_M.gguf `
+  --mmproj-path C:\Users\tsuch\models\mmproj-gemma-4-12B-it-BF16.gguf `
+  --ngl 99
 ```
