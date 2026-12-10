@@ -113,6 +113,7 @@ class HfRunner:
         prompt_parts: list[tuple[str, np.ndarray | None]],
         max_tokens: int = 128,
         logit_bias: dict[int, float] | None = None,
+        thought_budget_cap: int | None = None,
     ) -> tuple[str, float]:
         import torch
         from transformers import LogitsProcessor, LogitsProcessorList
@@ -140,6 +141,18 @@ class HfRunner:
         pad_id = self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else self.eos_ids[0]
 
         processors = LogitsProcessorList()
+        if thought_budget_cap is not None:
+            cap = int(thought_budget_cap)
+
+            class _ThoughtBudgetProcessor(LogitsProcessor):
+                def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
+                    gen_ids = input_ids[0, prompt_len:].tolist()
+                    if len(gen_ids) >= cap and 101 not in gen_ids:
+                        scores.fill_(-float("inf"))
+                        scores[:, 101] = 0.0
+                    return scores
+
+            processors.append(_ThoughtBudgetProcessor())
         if logit_bias:
             class _DecisionBiasProcessor(LogitsProcessor):
                 def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
@@ -192,6 +205,7 @@ class Lv1Runner:
         prompt_parts: list[tuple[str, np.ndarray | None]],
         max_tokens: int = 128,
         logit_bias: dict[int, float] | None = None,
+        thought_budget_cap: int | None = None,
     ) -> tuple[str, float]:
         self.engine.reset()
         n_parts = len(prompt_parts)
@@ -223,7 +237,7 @@ class Lv1Runner:
                 logit_bias=logit_bias,
                 repeat_penalty=1.0,
                 stop_on_repetition=False,
-                thought_budget_cap=16,
+                thought_budget_cap=thought_budget_cap,
             )
         ]
         ms = (time.perf_counter() - t0) * 1000.0
@@ -285,10 +299,18 @@ def run_gate1(
         wav_p = audio_root / case.wav_path
         if not wav_p.exists():
             continue
-        hyp, ms = runner.generate(_parts_for_asr(wav_p, instr), max_tokens=96)
+        hyp, ms = runner.generate(
+            _parts_for_asr(wav_p, instr),
+            max_tokens=96,
+            thought_budget_cap=None,
+        )
         row = evaluate_case(case, hyp, ms)
         live_rows.append(row)
         print(f"[G1 LIVE] {case.case_id}: CER={row['cer']:.4f} hal={row['hallucinated']} hyp={hyp!r}", flush=True)
+    if len(live_rows) < 3:
+        raise FileNotFoundError(
+            f"Expected 3 live canary WAVs under {audio_root}, loaded only {len(live_rows)}"
+        )
 
     heldout_rows: list[dict[str, Any]] = []
     if heldout_path.exists():
@@ -302,7 +324,11 @@ def run_gate1(
                 wav_p = audio_root / turn.audio_path
                 if not wav_p.exists():
                     continue
-                hyp, ms = runner.generate(_parts_for_asr(wav_p, turn.user_text or instr), max_tokens=128)
+                hyp, ms = runner.generate(
+                    _parts_for_asr(wav_p, turn.user_text or instr),
+                    max_tokens=128,
+                    thought_budget_cap=None,
+                )
                 cer = char_error_rate(turn.assistant_text, hyp)
                 hal = cer >= 0.75 or ("<unused" in hyp)
                 heldout_rows.append(
@@ -315,6 +341,10 @@ def run_gate1(
                         "latency_ms": round(ms, 1),
                     }
                 )
+        if len(heldout_rows) == 0:
+            raise FileNotFoundError(
+                f"Held-out file {heldout_path} yielded 0 valid audio turns under audio_root={audio_root}"
+            )
         if heldout_rows:
             avg_ho = sum(r["cer"] for r in heldout_rows) / len(heldout_rows)
             ho_hal = sum(1 for r in heldout_rows if r["hallucinated"])
@@ -342,6 +372,7 @@ def run_gate1(
                     [(sys_str + ev_str + MODEL_THOUGHT_PREFIX, None)],
                     max_tokens=128,
                     logit_bias=_two_state_bias(is_playing=False),
+                    thought_budget_cap=16,
                 )
                 act, errs = parse_model_output(raw + TURN_END)
                 txt = act.plain_text if act else raw
@@ -390,6 +421,7 @@ def run_gate2(runner: Any, gate2_path: Path, audio_root: Path) -> dict[str, Any]
             parts,
             max_tokens=128,
             logit_bias=_two_state_bias(is_playing=is_playing),
+            thought_budget_cap=16,
         )
         act, errs = parse_model_output(raw_out + TURN_END)
         pred_action = act.action if act else None
