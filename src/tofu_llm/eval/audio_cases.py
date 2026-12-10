@@ -82,9 +82,10 @@ class AsrRegressionCase:
 
     def render_prompt(self, include_bos: bool) -> str:
         bos = "<bos>" if include_bos else ""
+        # Gemma 4 12B requires instruction text BEFORE <|audio|>
         return (
-            f"{bos}{TURN_START}user\n{AUDIO_PLACEHOLDER}\n"
-            f"この音声を一字一句そのまま文字起こししてください。{TURN_END}\n"
+            f"{bos}{TURN_START}user\n"
+            f"この音声を一字一句そのまま文字起こししてください。\n{AUDIO_PLACEHOLDER}{TURN_END}\n"
             f"{TURN_START}model\n{CHANNEL_START}thought\n{CHANNEL_END}"
         )
 

@@ -1,4 +1,4 @@
-"""Validate, analyze, stratify-split, and mix Duplex + Replay SFT JSONL files."""
+"""Validate, analyze, audit, stratify-split, and mix Duplex + Replay SFT JSONL files."""
 
 from __future__ import annotations
 
@@ -9,7 +9,15 @@ import random
 
 from tofu_llm.data.personas import EVAL_HELD_OUT_PERSONAS
 from tofu_llm.data.synthesize import validate_replay_session, validate_session
+from tofu_llm.protocol import prettify_tokens, render_replay_session, render_session
 from tofu_llm.schema import ReplaySession, StreamSession, TrainingRecord
+
+NEUTRAL_PERSONA_IDS = {
+    "general_polite_adult",
+    "general_job_interviewee",
+    "calm_formal_assistant",
+    "casual_everyday_friend",
+}
 
 
 def _stratified_val_split(
@@ -37,7 +45,6 @@ def _stratified_val_split(
         want = min(want, max(0, len(items) - 1))
         cat_splits[cat] = (items, want)
 
-    # Adjust total val count toward target_val while preserving coverage across categories
     total_want = sum(w for _, w in cat_splits.values())
     cats_by_size = sorted(cat_splits.keys(), key=lambda c: len(cat_splits[c][0]), reverse=True)
     while total_want > target_val:
@@ -72,21 +79,54 @@ def _stratified_val_split(
     return train_sessions, val_sessions
 
 
+def _collect_audio_paths(path: Path) -> set[str]:
+    out: set[str] = set()
+    if not path.exists():
+        return out
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        if not raw.strip():
+            continue
+        try:
+            s = ReplaySession.model_validate_json(raw)
+            for t in s.turns:
+                if t.audio_path:
+                    out.add(t.audio_path)
+            continue
+        except Exception:
+            pass
+        try:
+            s2 = StreamSession.model_validate_json(raw)
+            for t in s2.turns:
+                if t.event.voice and t.event.voice.audio_path:
+                    out.add(t.event.voice.audio_path)
+        except Exception:
+            pass
+    return out
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate and split StreamSession + ReplaySession JSONL for training.")
+    parser = argparse.ArgumentParser(
+        description="Validate, audit, and split StreamSession + ReplaySession JSONL for v3 training."
+    )
     parser.add_argument("--input", type=Path, nargs="+", required=True, help="Input Duplex StreamSession JSONL file(s)")
     parser.add_argument("--replay-input", type=Path, nargs="*", default=[], help="Input ReplaySession JSONL file(s)")
+    parser.add_argument("--eval-files", type=Path, nargs="*", default=[], help="Held-out eval JSONLs to verify 0 overlap")
     parser.add_argument("--audio-root", type=Path, default=Path("."), help="Root directory for audio_path verification")
     parser.add_argument("--out-train", type=Path, default=Path("data/processed/train.jsonl"))
     parser.add_argument("--out-val", type=Path, default=Path("data/processed/val.jsonl"))
     parser.add_argument("--val-ratio", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--protocol-version", choices=("v2", "v3"), default="v3")
     parser.add_argument("--forbid-held-out-personas", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--inspect-samples", type=int, default=5)
     args = parser.parse_args()
 
     held_out_ids = {p.persona_id for p in EVAL_HELD_OUT_PERSONAS}
-    seen_ids: set[str] = set()
+    forbidden_eval_audio: set[str] = set()
+    for ef in args.eval_files:
+        forbidden_eval_audio |= _collect_audio_paths(ef)
 
+    seen_ids: set[str] = set()
     valid_sessions: list[StreamSession] = []
     valid_replays: list[ReplaySession] = []
     rejected = 0
@@ -94,13 +134,14 @@ def main() -> int:
     persona_counts: Counter[str] = Counter()
     category_counts: Counter[str] = Counter()
     tool_counts: Counter[str] = Counter()
-    first_turn_tools: Counter[str] = Counter()
     replay_task_counts: Counter[str] = Counter()
     audio_turns = 0
     text_voice_turns = 0
     thought_turns = 0
     total_turns = 0
-    turn0_speaking_listen = 0
+    real_speech_sessions = 0
+    v2_token_leaks = 0
+    eval_audio_overlap = 0
 
     for path in args.input:
         for line_no, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
@@ -114,32 +155,55 @@ def main() -> int:
                 continue
             if session.session_id in seen_ids:
                 rejected += 1
-                print(f"[DUPLICATE] {path}:{line_no} ({session.session_id}) skipped")
                 continue
             if args.forbid_held_out_personas and session.persona_id in held_out_ids:
                 rejected += 1
                 print(f"[REJECT] {path}:{line_no} ({session.session_id}): held-out persona {session.persona_id!r}")
                 continue
-            errs = validate_session(session)
+            errs = validate_session(session, protocol_version=args.protocol_version)
+            missing_audio = [
+                t.event.voice.audio_path
+                for t in session.turns
+                if t.event.voice and t.event.voice.audio_path and not (args.audio_root / t.event.voice.audio_path).exists()
+            ]
+            if missing_audio:
+                errs.append(f"missing audio files: {missing_audio[:3]}")
+            overlap = [
+                t.event.voice.audio_path
+                for t in session.turns
+                if t.event.voice and t.event.voice.audio_path in forbidden_eval_audio
+            ]
+            if overlap:
+                eval_audio_overlap += len(overlap)
+                errs.append(f"overlaps held-out eval audio: {overlap[:2]}")
             if errs:
                 rejected += 1
                 print(f"[REJECT] {path}:{line_no} ({session.session_id}): {errs[:2]}")
                 continue
+
+            if args.protocol_version == "v3":
+                rendered = render_session(session, use_audio=True, protocol_version="v3")
+                if any(b in rendered for b in ("<unused0>", "<unused1>", "<unused2>")):
+                    v2_token_leaks += 1
+                    rejected += 1
+                    continue
+
             seen_ids.add(session.session_id)
             valid_sessions.append(session)
             persona_counts[session.persona_id] += 1
             category_counts[session.scenario_category] += 1
-            for turn_idx, turn in enumerate(session.turns):
+            if "real" in session.scenario_category or any(
+                t.event.voice and t.event.voice.audio_path and "reazon" in t.event.voice.audio_path
+                for t in session.turns
+            ):
+                real_speech_sessions += 1
+            for turn in session.turns:
                 total_turns += 1
                 action_counts[turn.response.action] += 1
                 if turn.response.thought.strip():
                     thought_turns += 1
                 for tc in turn.response.tool_calls:
                     tool_counts[tc.name] += 1
-                    if turn_idx == 0:
-                        first_turn_tools[tc.name] += 1
-                if turn_idx == 0 and turn.event.voice and turn.event.voice.status == "speaking" and turn.response.action == "listen":
-                    turn0_speaking_listen += 1
                 if turn.event.voice is not None:
                     if turn.event.voice.audio_path:
                         audio_turns += 1
@@ -158,14 +222,17 @@ def main() -> int:
                 continue
             if rep.session_id in seen_ids:
                 rejected += 1
-                print(f"[DUPLICATE] {path}:{line_no} ({rep.session_id}) skipped")
                 continue
             errs = validate_replay_session(rep)
             missing_audio = [
                 t.audio_path for t in rep.turns if t.audio_path and not (args.audio_root / t.audio_path).exists()
             ]
             if missing_audio:
-                errs.append(f"missing audio files: {missing_audio}")
+                errs.append(f"missing audio files: {missing_audio[:3]}")
+            overlap = [t.audio_path for t in rep.turns if t.audio_path in forbidden_eval_audio]
+            if overlap:
+                eval_audio_overlap += len(overlap)
+                errs.append(f"overlaps held-out eval audio: {overlap[:2]}")
             if rep.task_type != "text_chat" and not any(t.audio_path for t in rep.turns):
                 errs.append("audio replay session must contain at least one audio_path for DDP consistency")
             if errs:
@@ -175,6 +242,8 @@ def main() -> int:
             seen_ids.add(rep.session_id)
             valid_replays.append(rep)
             replay_task_counts[rep.task_type] += 1
+            if any(t.audio_path and "reazon" in t.audio_path for t in rep.turns):
+                real_speech_sessions += 1
 
     rng = random.Random(args.seed)
     train_duplex, val_sessions = _stratified_val_split(valid_sessions, args.val_ratio, rng)
@@ -195,22 +264,38 @@ def main() -> int:
     n_train = len(train_records)
     n_duplex_tr = len(train_duplex)
     n_rep_tr = len(valid_replays)
-    duplex_pct = (100.0 * n_duplex_tr / n_train) if n_train else 0.0
-    rep_pct = (100.0 * n_rep_tr / n_train) if n_train else 0.0
-    val_cats = Counter(s.scenario_category for s in val_sessions)
+    total_all = len(valid_sessions) + len(valid_replays)
+    real_pct = (100.0 * real_speech_sessions / total_all) if total_all else 0.0
+    idle_pct = (100.0 * action_counts["idle"] / total_turns) if total_turns else 0.0
+    neutral_duplex = sum(persona_counts[p] for p in NEUTRAL_PERSONA_IDS)
+    neutral_pct = (100.0 * neutral_duplex / len(valid_sessions)) if valid_sessions else 0.0
 
-    print(f"Valid Duplex sessions: {len(valid_sessions)}, Valid Replay sessions: {n_rep_tr} (rejected: {rejected}, total duplex turns: {total_turns})")
-    print(f"Train mix: {n_train} total = {n_duplex_tr} Duplex ({duplex_pct:.1f}%) + {n_rep_tr} Replay ({rep_pct:.1f}%) -> {args.out_train}")
-    print(f"Val split: {len(val_sessions)} pure Duplex sessions {dict(val_cats)} -> {args.out_val}")
+    print(f"Valid Duplex: {len(valid_sessions)}, Valid Replay: {n_rep_tr} (rejected={rejected}, turns={total_turns})")
+    print(f"Train mix: {n_train} = {n_duplex_tr} Duplex + {n_rep_tr} Replay -> {args.out_train}")
+    print(f"Val split: {len(val_sessions)} Duplex -> {args.out_val}")
+    print(f"Audit: real_speech_sessions={real_speech_sessions}/{total_all} ({real_pct:.1f}%)")
+    print(f"Audit: ACT_IDLE turns={action_counts['idle']}/{total_turns} ({idle_pct:.1f}%)")
+    print(f"Audit: neutral/general personas={neutral_duplex}/{len(valid_sessions)} ({neutral_pct:.1f}%)")
+    print(f"Audit: v2_token_leaks={v2_token_leaks}, eval_audio_overlap={eval_audio_overlap}")
     print("Personas:", dict(persona_counts))
     print("Categories:", dict(category_counts))
     print("Actions:", dict(action_counts))
-    print(f"Turn-0 speaking->listen: {turn0_speaking_listen}, Turn-0 tools: {dict(first_turn_tools)}")
     print(f"Voice inputs (Duplex): audio={audio_turns}, text_only={text_voice_turns}")
     print(f"Turns with thought (Duplex): {thought_turns}/{total_turns}")
     print("Tool calls (Duplex):", dict(tool_counts))
     if valid_replays:
         print("Replay tasks:", dict(replay_task_counts))
+
+    if args.inspect_samples > 0 and train_records:
+        print(f"\n=== SAMPLE RENDERED SEQUENCES (n={min(args.inspect_samples, len(train_records))}) ===")
+        for rec in train_records[: args.inspect_samples]:
+            if isinstance(rec, ReplaySession):
+                txt = render_replay_session(rec, use_audio=True)
+            else:
+                txt = render_session(rec, use_audio=True, protocol_version=args.protocol_version)
+            print(f"--- {rec.session_id} ---")
+            print(prettify_tokens(txt)[:500])
+
     return 0
 
 

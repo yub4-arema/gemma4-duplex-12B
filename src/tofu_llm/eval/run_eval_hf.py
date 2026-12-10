@@ -374,8 +374,8 @@ def evaluate_reazon_asr_hf(
             if not turn.audio_path:
                 continue
             prompt = (
-                f"{BOS_TOKEN}{TURN_START}user\n{AUDIO_PLACEHOLDER}\n"
-                f"この音声を一字一句そのまま文字起こししてください。{TURN_END}\n"
+                f"{BOS_TOKEN}{TURN_START}user\n"
+                f"この音声を一字一句そのまま文字起こししてください。\n{AUDIO_PLACEHOLDER}{TURN_END}\n"
                 f"{TURN_START}model\n{CHANNEL_START}thought\n{CHANNEL_END}"
             )
             audio_arr = load_wav_16k_float32(audio_root / turn.audio_path)

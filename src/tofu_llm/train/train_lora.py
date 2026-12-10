@@ -39,15 +39,15 @@ from tofu_llm.protocol import (
 from tofu_llm.schema import ReplaySession, StreamSession, TrainingRecord, parse_training_record
 
 PROTOCOL_TOKEN_ANCHORS: dict[int, str] = {
-    6: "話してる途中",      # VOICE_SPEAKING
-    7: "言い終わり",        # VOICE_COMPLETE
-    8: "言い淀み",          # VOICE_INCOMPLETE
-    9: "うなずき",          # VOICE_BACKCHANNEL
+    6: "予約スロット0",     # RESERVED_0
+    7: "予約スロット1",     # RESERVED_1
+    8: "予約スロット2",     # RESERVED_2
+    9: "無音無視",          # ACT_IDLE
     10: "再生中",           # EVT_PLAYING
-    11: "無音",             # EVT_SILENCE
+    11: "システム通知",     # EVT_SYSTEM
     12: "発言",             # ACT_SPEAK
     13: "相づち",           # ACT_BACKCHANNEL
-    14: "黙って聴く",       # ACT_LISTEN
+    14: "聴き続ける",       # ACT_LISTEN
     15: "譲って止まる",     # ACT_YIELD
     16: "タグ開始",         # TAG_START
     17: "タグ終了",         # TAG_END
@@ -439,9 +439,12 @@ def run_training(cfg: dict[str, Any]) -> None:
     token_lr = float(token_lr_cfg) if token_lr_cfg is not None else None
 
     fsdp_enabled = bool(cfg.get("fsdp"))
-    if use_gc:
+    fsdp_cfg = cfg.get("fsdp_config") or {}
+    fsdp_native_ac = fsdp_enabled and bool(fsdp_cfg.get("activation_checkpointing", False))
+    hf_gc_enabled = bool(use_gc and not fsdp_native_ac)
+    if hf_gc_enabled:
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-    if use_qlora or use_gc or fsdp_enabled:
+    if use_qlora or hf_gc_enabled or fsdp_enabled:
         # Avoid `prepare_model_for_kbit_training`'s fp32 upcast of the 262k embedding table (+2 GB VRAM).
         model.enable_input_require_grads()
 
@@ -645,6 +648,17 @@ def run_training(cfg: dict[str, Any]) -> None:
     default_optim = "paged_adamw_8bit" if use_qlora else "adamw_torch"
     ta_sig = inspect.signature(TrainingArguments.__init__).parameters
     warmup_val = float(cfg.get("warmup_steps", cfg.get("warmup_ratio", 0.05)))
+    save_strategy = str(cfg.get("save_strategy", "epoch"))
+    eval_strategy = str(cfg.get("eval_strategy", "epoch" if eval_ds is not None else "no"))
+    if eval_ds is None:
+        eval_strategy = "no"
+
+    def _parse_steps_or_ratio(val: Any) -> int | float | None:
+        if val is None:
+            return None
+        f = float(val)
+        return f if 0.0 < f < 1.0 else int(val)
+
     ta_kwargs: dict[str, Any] = {
         "output_dir": cfg["output_dir"],
         "num_train_epochs": float(cfg.get("epochs", 3)),
@@ -657,19 +671,27 @@ def run_training(cfg: dict[str, Any]) -> None:
         "max_grad_norm": float(cfg.get("max_grad_norm", 1.0)),
         "optim": str(cfg.get("optim", default_optim)),
         "bf16": True,
-        "gradient_checkpointing": use_gc,
+        "gradient_checkpointing": hf_gc_enabled,
         "gradient_checkpointing_kwargs": {"use_reentrant": False},
         "logging_steps": int(cfg.get("logging_steps", 10)),
-        "save_strategy": "epoch",
+        "save_strategy": save_strategy,
         "save_total_limit": int(cfg.get("save_total_limit", 2)),
         "save_only_model": bool(cfg.get("save_only_model", False)),
-        "eval_strategy": "epoch" if eval_ds is not None else "no",
+        "eval_strategy": eval_strategy,
         "prediction_loss_only": True,
         "dataloader_num_workers": 0,
         "deepspeed": cfg.get("deepspeed"),
         "remove_unused_columns": False,
         "report_to": cfg.get("report_to", "none"),
     }
+    if cfg.get("max_steps") is not None and int(cfg["max_steps"]) > 0:
+        ta_kwargs["max_steps"] = int(cfg["max_steps"])
+    save_steps_val = _parse_steps_or_ratio(cfg.get("save_steps"))
+    if save_strategy == "steps" and save_steps_val is not None:
+        ta_kwargs["save_steps"] = save_steps_val
+    eval_steps_val = _parse_steps_or_ratio(cfg.get("eval_steps"))
+    if eval_strategy == "steps" and eval_steps_val is not None:
+        ta_kwargs["eval_steps"] = eval_steps_val
     if "warmup_steps" in ta_sig:
         ta_kwargs["warmup_steps"] = warmup_val
     elif "warmup_ratio" in ta_sig:
@@ -698,24 +720,28 @@ def run_training(cfg: dict[str, Any]) -> None:
     trainer.train()
     if trainer.is_world_process_zero():
         out_dir = Path(cfg["output_dir"])
-        unwrapped = trainer.accelerator.unwrap_model(trainer.model)
-        unwrapped.save_pretrained(out_dir)
+        if not fsdp_enabled:
+            unwrapped = trainer.accelerator.unwrap_model(trainer.model)
+            unwrapped.save_pretrained(out_dir)
         processor.save_pretrained(out_dir)
         for ckpt_dir in sorted(out_dir.glob("checkpoint-*")):
             if ckpt_dir.is_dir() and not (ckpt_dir / "processor_config.json").exists():
                 processor.save_pretrained(ckpt_dir)
         print(
-            f"Saved PEFT adapter + processor to {out_dir} "
-            f"(best_metric={trainer.state.best_metric}, best_ckpt={trainer.state.best_model_checkpoint})"
+            f"Saved PEFT checkpoints + processor under {out_dir} "
+            f"(fsdp={fsdp_enabled}, best_metric={trainer.state.best_metric}, best_ckpt={trainer.state.best_model_checkpoint})"
         )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Train Audio-IN Duplex v2 LoRA on Gemma 4 12B.")
+    parser = argparse.ArgumentParser(description="Train Audio-IN Duplex v3 LoRA on Gemma 4 12B.")
     parser.add_argument("--config", type=Path, required=True, help="YAML training config path")
+    parser.add_argument("--max-steps", type=int, default=None, help="Optional max_steps override")
     args = parser.parse_args()
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    if args.max_steps is not None:
+        cfg["max_steps"] = args.max_steps
     run_training(cfg)
     return 0
 
