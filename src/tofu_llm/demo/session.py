@@ -61,14 +61,28 @@ class SessionConfig:
     auto_summary_reset: bool = True
     temperature: float = 0.6
     top_p: float = 0.9
+    repeat_penalty: float = 1.15
+    repeat_last_n: int = 64
+    stop_on_repetition: bool = True
     max_tokens: int = 192
-    thought_budget_cap: int = 64
+    thought_budget_cap: int = 16
     tts_backend: str = "edge_tts"  # speechcpp | irodori | edge_tts | browser | off
-    tts_speed: float = 1.2
+    tts_speed: float = 1.0
+    tts_seed: int = 1
     stream_tts_clauses: bool = True
+    max_clause_chars: int = 38
+    probe_interval_s: float = 0.6
+    idle_evict_seconds: float = 2.0
+    lookback_seconds: float = 0.4
     edge_voice: str = "ja-JP-NanamiNeural"
     logit_bias: dict[ActionName, float] = field(
-        default_factory=lambda: {"speak": 0.0, "backchannel": 0.0, "listen": 0.0, "yield": 0.0}
+        default_factory=lambda: {
+            "idle": 0.0,
+            "speak": 0.0,
+            "backchannel": 0.0,
+            "listen": 0.0,
+            "yield": 0.0,
+        }
     )
 
 
@@ -76,16 +90,17 @@ class SentenceCutter:
     """First-clause streaming sentence cutter matching Tofulive (`lib/live/sentences.ts`).
 
     Cuts the very first clause early at `、` (index >= 11) or at sentence-ending punctuation
-    (`[。！？!?\\n]`) so TTS starts speaking while the LLM is still generating the rest.
+    (`[。！？!?\\n]`), and bounds all clauses to `max_clause_chars` so TTS stays stable.
     """
 
     _END_PUNCT = frozenset("。！？!?\n")
     _EXCLAIM_Q = frozenset("！？!?")
 
-    def __init__(self, first_comma_min_index: int = 11) -> None:
+    def __init__(self, first_comma_min_index: int = 11, max_clause_chars: int = 38) -> None:
         self._pending: str = ""
         self._first: bool = True
         self._first_comma_min_index: int = first_comma_min_index
+        self._max_clause_chars: int = max_clause_chars
 
     def push(self, text: str) -> list[str]:
         if not text:
@@ -105,8 +120,14 @@ class SentenceCutter:
                 and (punct < 0 or comma < punct)
             )
             end = comma if early else punct
-            if end < 0:
-                break
+            if end < 0 or (self._max_clause_chars > 0 and end >= self._max_clause_chars):
+                if self._max_clause_chars > 0 and len(self._pending) > self._max_clause_chars:
+                    sub = self._pending[: self._max_clause_chars]
+                    c_pos = sub.rfind("、")
+                    end = c_pos if c_pos >= 8 else (self._max_clause_chars - 1)
+                    early = True
+                elif end < 0:
+                    break
             if not early and self._pending[end] in self._EXCLAIM_Q:
                 while end + 1 < len(self._pending) and self._pending[end + 1] in self._EXCLAIM_Q:
                     end += 1
@@ -156,6 +177,7 @@ async def synthesize_tts_wav(
     irodori_url: str,
     edge_voice: str = "ja-JP-NanamiNeural",
     speed: float = 1.0,
+    seed: int | None = 1,
 ) -> bytes | None:
     """Synthesize clean plain_text into WAV bytes using the selected backend."""
     clean = text.strip()
@@ -169,6 +191,8 @@ async def synthesize_tts_wav(
             payload["instructions"] = instr
         if abs(speed - 1.0) > 1e-3:
             payload["speed"] = float(speed)
+        if seed is not None:
+            payload["seed"] = int(seed)
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(f"{irodori_url.rstrip('/')}/v1/audio/speech", json=payload)
             resp.raise_for_status()
@@ -348,7 +372,7 @@ class DuplexSessionManager:
             "cache_prompt": True,
             "stream": True,
         }
-        action_to_id: dict[str, int] = {"speak": 12, "backchannel": 13, "listen": 14, "yield": 15}
+        action_to_id: dict[str, int] = {"idle": 9, "speak": 12, "backchannel": 13, "listen": 14, "yield": 15}
         biases: list[list[Any]] = []
         yield_bias_explicit = False
         for action_name, bias_val in self.config.logit_bias.items():

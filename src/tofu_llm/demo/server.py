@@ -20,7 +20,7 @@ from tofu_llm.data.personas import (
     EVAL_HELD_OUT_TOOLS,
     TRAIN_PERSONAS,
 )
-from tofu_llm.demo.lv1_session import Lv1DuplexSessionManager
+from tofu_llm.demo.lv1_session import Lv1DuplexSessionManager, decode_audio_b64_to_16k_f32
 from tofu_llm.demo.session import DEFAULT_MEDIA_MARKER, DuplexSessionManager
 from tofu_llm.schema import ActionName, StreamEvent, StreamSession, TagSpec, ToolDeclaration, VoiceInput
 
@@ -220,7 +220,7 @@ def create_app(
         try:
             while True:
                 msg = await ws.receive_json()
-                if msg.get("type") != "audio_chunk":
+                if msg.get("type") not in {"audio_chunk", "continuous_pcm_chunk"}:
                     log("in", msg)
                 mtype = msg.get("type")
 
@@ -253,10 +253,14 @@ def create_app(
                         manager.config.thought_budget_cap = int(msg["thought_budget_cap"])
                     if isinstance(msg.get("tts_backend"), str):
                         manager.config.tts_backend = msg["tts_backend"]
+                    if "tts_speed" in msg:
+                        manager.config.tts_speed = float(msg["tts_speed"])
+                    if "tts_seed" in msg and hasattr(manager.config, "tts_seed"):
+                        manager.config.tts_seed = int(msg["tts_seed"])
                     if isinstance(msg.get("edge_voice"), str):
                         manager.config.edge_voice = msg["edge_voice"]
                     if isinstance(msg.get("logit_bias"), dict):
-                        for act in ("speak", "backchannel", "listen", "yield"):
+                        for act in ("idle", "speak", "backchannel", "listen", "yield"):
                             if act in msg["logit_bias"]:
                                 manager.config.logit_bias[act] = float(msg["logit_bias"][act])  # type: ignore[index]
                     await emit(
@@ -351,6 +355,29 @@ def create_app(
                         emit=emit,
                         auto_silence_followup=bool(msg.get("auto_silence_followup", True)),
                     )
+                    continue
+
+                if mtype == "continuous_pcm_chunk":
+                    if not isinstance(manager, Lv1DuplexSessionManager):
+                        await emit({"type": "error", "message": "continuous_pcm_chunk requires --backend lv1"})
+                        continue
+                    chunk_b64 = msg.get("pcm_b64") or msg.get("wav_b64") or ""
+                    if not chunk_b64:
+                        continue
+                    pcm = decode_audio_b64_to_16k_f32(
+                        chunk_b64,
+                        sample_rate=int(msg.get("sample_rate", 16000)),
+                        is_wav=bool(msg.get("wav_b64")),
+                    )
+                    res = await manager.feed_continuous_pcm(
+                        pcm,
+                        emit=emit,
+                        playing_at=msg.get("playing_at") or None,
+                        speaker=str(msg.get("speaker") or "ゲスト"),
+                        system_event=msg.get("system_event") or None,
+                    )
+                    if res.get("type") == "audio_chunk_ack":
+                        await ws.send_json(res)
                     continue
 
                 await emit({"type": "error", "message": f"Unknown message type: {mtype!r}"})

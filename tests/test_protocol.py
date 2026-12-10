@@ -75,7 +75,7 @@ def test_token_specs_are_12_contiguous_and_unique():
     assert len(set(ALL_PROTOCOL_TOKENS)) == 12
     assert ALL_PROTOCOL_TOKENS[0] == "<unused0>"
     assert ALL_PROTOCOL_TOKENS[-1] == "<unused11>"
-    assert ACTION_TOKEN_IDS == [12, 13, 14, 15]
+    assert ACTION_TOKEN_IDS == [9, 12, 13, 14, 15]
 
 
 def test_gemma4_tool_formatting_and_roundtrip_parsing():
@@ -198,6 +198,14 @@ def test_yield_and_backchannel_constraints():
     assert bad_bc is not None
     assert errs_bc
 
+    ok_idle, errs_idle = parse_model_output(f"{CHANNEL_END}{Tokens.ACT_IDLE}{TURN_END}")
+    assert errs_idle == []
+    assert ok_idle == ModelAction(action="idle")
+
+    bad_idle, errs_idle_bad = parse_model_output(f"{CHANNEL_END}{Tokens.ACT_IDLE}あ{TURN_END}")
+    assert bad_idle is not None
+    assert errs_idle_bad
+
 
 def test_bracket_segment_conversion():
     segs = segments_from_bracket_text("[style:happy]こんばんは！[sfx:laugh]今日もよろしく！")
@@ -264,10 +272,12 @@ def test_audio_in_vs_compacted_text_rendering_and_validation(tmp_path: Path):
             assert w.getnchannels() == 1
             assert w.getsampwidth() == 2
 
-    # Active Audio-IN vs compacted text rendering
+    # Active Audio-IN vs compacted text rendering (Protocol v3: zero VOICE_* tags)
     rendered_hybrid = render_session(sess_audio, use_audio=True, audio_turn_mask=[False, True])
-    assert f"{Tokens.VOICE_SPEAKING}ゲスト: 昨日さ、秋葉原で" in rendered_hybrid
-    assert f"{Tokens.VOICE_COMPLETE}{AUDIO_PLACEHOLDER}" in rendered_hybrid
+    assert "ゲスト: 昨日さ、秋葉原で" in rendered_hybrid
+    assert AUDIO_PLACEHOLDER in rendered_hybrid
+    assert "<unused0>" not in rendered_hybrid
+    assert "<unused1>" not in rendered_hybrid
     assert "<|ACT_SPEAK|>" in prettify_tokens(rendered_hybrid)
 
 
@@ -588,7 +598,7 @@ def test_replay_session_render_validation_and_training_mask(tmp_path: Path, monk
     rendered_with_sys = render_replay_session(rep, include_bos=True, use_audio=True)
     assert "<unused" not in rendered_with_sys
     assert "<|think|>" not in rendered_with_sys
-    assert AUDIO_PLACEHOLDER in rendered_with_sys
+    assert f"この音声を一字一句そのまま文字起こししてください。\n{AUDIO_PLACEHOLDER}" in rendered_with_sys
     assert "<|turn>system\n正確な日本語書き起こしのみ返してください。<turn|>" in rendered_with_sys
     assert extract_replay_audio_paths(rep, use_audio=True) == [wav_rel]
     assert extract_replay_audio_paths(rep, use_audio=False) == []

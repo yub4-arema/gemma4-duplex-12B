@@ -1,22 +1,24 @@
 # tofu-llm (`gemma4-duplex-12B`)
 
 > **最終更新**: 2026-12-10  
-> **ステータス**: `v0.7` 再設計・ランタイム修正フェーズ（`v0.6` は未完成のため不採用・HF 削除済み）
+> **ステータス**: `v0.7` 実装・データ再構築・学習フェーズ（`v0.6` は未完成のため不採用・HF 削除済み）
 
 **Gemma 4 12B（`gemma4_unified`）** の Encoder-Free 40ms 生波形入力と完全 causal 構造を活かし、**Tofulive 配信システム向け Audio-IN → Text/Tag-OUT 全二重対話モデル＋推論ランタイム**を構築するプロジェクト。
 
 ## プロジェクトのゴール
 
-1. **VAD 依存の半二重にしない（Lv.1 連続音声流し込み）**: `<|audio>` を閉じずに 40ms 単位で連続 KV 流し込みを行い、`ACT_LISTEN` 時の KV ロールバックによって単語ぶつ切りゼロ・相槌・割り込み停止（`ACT_YIELD`）・非同期ツール・中期会話耐久（自動要約）を RTX 5070 Ti 16GB 上で 1.0× 実時間動作させる。
-2. **Tofulive ストリーミング TTS 前提**: 初文節ストリーミング（`SentenceCutter`）＋ `speech.cpp` 連携＋割り込み時の即時キャンセルを標準構成とする。
+1. **VAD 依存の半二重にしない（Lv.1 連続音声流し込み + 2 状態機械）**: `<|audio>` を閉じずに 40ms 単位で連続 KV 流し込みを行い、`ACT_IDLE` 時のスパン破棄（0.4s ルックバック維持）・`ACT_LISTEN` 時のプローブ部分ロールバック・割り込み停止（`ACT_YIELD` 文節ウォーターマーク巻き戻し＋割り込み PCM 再投入）・非同期ツール・中期会話耐久（自動要約）を RTX 5070 Ti 16GB 上で 1.0× 実時間動作させる。
+2. **Tofulive ストリーミング TTS 前提**: 初文節ストリーミング（`SentenceCutter` 上限分割）＋ `speech.cpp` / `Irodori-TTS` 連携＋割り込み時の即時キャンセルを標準構成とする。
 3. **ペルソナ汎用性**: システムプロンプトを差し替えれば「調咲トウフ」以外の一般人・任意キャラとしても破綻なく会話できること。
 4. **コード正本・事実ベース**: 設計（Spec）・実装（Impl）・実音声検証（Verified）を厳密に分離し、すべての必須ゲートを通過するまで「完成」「実戦レベル」と判定しない。
 
 ## 現在地（2026-12-10 時点）
 
 - **HF 保管モデル**: `yub4-arema/duplex-gemma4-12b-v0.5-merged` のみ（`v0.6` は未完成・不採用のため削除済み）
-- **計算環境**: `gpu04` は退却・全解放済み（評価 JSON・ログ 31 件は `outputs/gpu04_archive/` にローカル退避済み）
-- **ローカル推論基盤**: `src/tofu_llm/runtime/llama_lv1.py`（`llama.dll` + `mtmd.dll` build 12207）＋ `src/tofu_llm/demo/lv1_session.py` ＋ `speech.cpp` 連携まで実装済み。ただし VAD レス連続プローブ・`repeat_penalty`・割り込み時 KV 巻き戻し・スパン自動分割などは未実装（詳細は `docs/02-architecture.md`）。
+- **計算環境**:
+  - ローカル PC: Windows / RTX 5070 Ti (16,303 MiB VRAM) / `llama.cpp` build `12207` / `speech.cpp` & `Irodori-TTS v5`
+  - 学習ノード: UEC `gpu01` (`10× RTX A4000`, `gpu03/gpu04` は他ユーザー利用中のため不使用)
+- **v0.7 設計刷新**: Protocol v3（`ACT_IDLE` 追加・`VOICE_*` 入力撤廃・テキスト先行 ASR）、2 状態連続プローブ（再生中の `ACT_SPEAK`/`ACT_BACKCHANNEL` 禁止）、0 トークン思考プローブ＋分岐マルチプレフィックス学習へ移行中（詳細は `docs/01〜04`）。
 
 ## ドキュメント（責務別 SSOT）
 

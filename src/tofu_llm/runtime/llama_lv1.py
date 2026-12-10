@@ -16,6 +16,7 @@ ABI target: llama.cpp build 12207 (commit 998200491).
 
 from __future__ import annotations
 
+from collections import Counter
 import ctypes
 from ctypes import (
     POINTER,
@@ -35,18 +36,140 @@ from ctypes import (
 from dataclasses import dataclass
 import os
 from pathlib import Path
-from typing import Iterable
+import re
+from typing import Iterable, Sequence
 
 import numpy as np
 
-# Gemma 4 audio span boundary token IDs (verified against google/gemma-4-12B-it)
+# Gemma 4 audio span & channel boundary token IDs (verified against google/gemma-4-12B-it)
 AUDIO_START_TOKEN_ID = 256000  # <|audio>
 AUDIO_END_TOKEN_ID = 258883  # <audio|>
+CHANNEL_END_TOKEN_ID = 101  # <channel|>
 TURN_END_TOKEN_ID = 106  # <turn|>
 
 # 16 kHz * 0.04 s = 640 PCM samples per Gemma 4 audio token (25 tok/s)
 GEMMA4_AUDIO_SAMPLE_RATE = 16000
 GEMMA4_AUDIO_FRAME_SAMPLES = 640
+
+# Protocol & Gemma 4 native special token IDs that must never be suppressed by repeat_penalty
+PROTECTED_REPEAT_TOKEN_IDS: frozenset[int] = frozenset(
+    list(range(18))  # BOS/EOS/PAD + <unused0>..<unused11> (IDs 6..17)
+    + [
+        46, 47, 48, 49, 50, 51, 52,  # <|tool>, <tool|>, <|tool_call>, <tool_call|>, <|tool_response>, <tool_response|>, <|"|>
+        98, 100, 101, 105, 106,  # <|think|>, <|channel>, <channel|>, <|turn>, <turn|>
+        256000, 258881, 258883,  # <|audio>, <|audio|>, <audio|>
+    ]
+)
+
+_CONTROL_TAG_RE = re.compile(r"<(?:unused\d+|channel\||\|channel|turn\||\|turn|tool_call\||\|tool_call)>")
+_SENTENCE_SPLIT_RE = re.compile(r"[。！？!?\n]+")
+_WHITESPACE_PUNCT_RE = re.compile(r"[\s、,・…「」『』（）()\"'’]+")
+
+
+def apply_repetition_penalty(
+    logits: np.ndarray,
+    recent_token_ids: Sequence[int],
+    repeat_penalty: float = 1.15,
+    repeat_last_n: int = 64,
+    presence_penalty: float = 0.0,
+    frequency_penalty: float = 0.0,
+    protected_ids: frozenset[int] = PROTECTED_REPEAT_TOKEN_IDS,
+) -> np.ndarray:
+    """Apply standard llama.cpp repetition/presence/frequency penalties while protecting control tokens."""
+    if not recent_token_ids or repeat_last_n == 0:
+        return logits
+    has_rep = abs(float(repeat_penalty) - 1.0) > 1e-6
+    has_pres = abs(float(presence_penalty)) > 1e-6
+    has_freq = abs(float(frequency_penalty)) > 1e-6
+    if not (has_rep or has_pres or has_freq):
+        return logits
+
+    window = recent_token_ids[-repeat_last_n:] if repeat_last_n > 0 else recent_token_ids
+    counts = Counter(tid for tid in window if tid not in protected_ids and 0 <= tid < logits.shape[0])
+    if not counts:
+        return logits
+
+    out = logits.copy()
+    rp = float(repeat_penalty)
+    pp = float(presence_penalty)
+    fp = float(frequency_penalty)
+    for tid, cnt in counts.items():
+        val = float(out[tid])
+        if has_rep:
+            val = val * rp if val <= 0.0 else val / rp
+        if has_pres:
+            val -= pp
+        if has_freq:
+            val -= fp * float(cnt)
+        out[tid] = val
+    return out
+
+
+def has_token_ngram_loop(
+    token_ids: Sequence[int],
+    min_n: int = 4,
+    max_n: int = 24,
+    min_repeats: int = 3,
+) -> bool:
+    """Return True if the tail of `token_ids` consists of `min_repeats` identical consecutive n-grams."""
+    total = len(token_ids)
+    if total < min_n * min_repeats:
+        return False
+    upper = min(max_n, total // min_repeats)
+    for n in range(min_n, upper + 1):
+        tail = token_ids[total - n :]
+        matched = True
+        for r in range(2, min_repeats + 1):
+            start = total - r * n
+            if token_ids[start : start + n] != tail:
+                matched = False
+                break
+        if matched:
+            return True
+    return False
+
+
+def has_sentence_repetition_loop(
+    text: str,
+    min_chars: int = 5,
+    max_consecutive: int = 2,
+    max_total: int = 3,
+) -> bool:
+    """Return True if the same normalized sentence repeats consecutively or excessively in one turn."""
+    if not text:
+        return False
+    # Strip <channel>thought ... <channel|> prefix if present so we only inspect spoken body
+    if "<channel|>" in text:
+        text = text.split("<channel|>", 1)[1]
+    cleaned = _CONTROL_TAG_RE.sub("", text)
+    raw_parts = _SENTENCE_SPLIT_RE.split(cleaned)
+    # Only evaluate completed sentences (drop trailing incomplete fragment if no trailing terminator)
+    if cleaned and not _SENTENCE_SPLIT_RE.search(cleaned[-1]):
+        raw_parts = raw_parts[:-1]
+
+    sentences: list[str] = []
+    for part in raw_parts:
+        norm = _WHITESPACE_PUNCT_RE.sub("", part).strip()
+        if len(norm) >= min_chars:
+            sentences.append(norm)
+    if not sentences:
+        return False
+
+    counts: Counter[str] = Counter()
+    prev = ""
+    run = 0
+    for s in sentences:
+        counts[s] += 1
+        if counts[s] >= max_total:
+            return True
+        if s == prev:
+            run += 1
+            if run >= max_consecutive:
+                return True
+        else:
+            prev = s
+            run = 1
+    return False
 
 # Enums from llama.h / ggml.h / mtmd.h (commit 998200491)
 LLAMA_FLASH_ATTN_TYPE_AUTO = -1
@@ -372,7 +495,7 @@ class Lv1Config:
     kv_q8_0: bool = True
     swa_full: bool = True
     mtmd_use_gpu: bool = True
-    max_audio_span_tokens: int = 700  # stay safely below 30s (750 tok) loop limit
+    max_audio_span_tokens: int = 500  # 20.0s; stay safely below 30s (750 tok) loop cliff
     quiet: bool = True
 
 
@@ -468,6 +591,7 @@ class Lv1StreamingEngine:
         self.in_audio_span: bool = False
         self.audio_span_tokens: int = 0
         self._pcm_tail = np.zeros(0, dtype=np.float32)
+        self._recent_generated_tokens: list[tuple[int, int]] = []
 
     def close(self) -> None:
         if getattr(self, "mtmd_ctx", None):
@@ -528,6 +652,7 @@ class Lv1StreamingEngine:
         self.in_audio_span = False
         self.audio_span_tokens = 0
         self._pcm_tail = np.zeros(0, dtype=np.float32)
+        self._recent_generated_tokens.clear()
 
     def checkpoint(self) -> int:
         return self.cur_pos
@@ -544,6 +669,10 @@ class Lv1StreamingEngine:
                 "Ensure swa_full=True is enabled."
             )
         self.cur_pos = pos
+        if self._recent_generated_tokens:
+            self._recent_generated_tokens = [
+                (p, tid) for p, tid in self._recent_generated_tokens if p < pos
+            ]
 
     def kv_pos_max(self) -> int:
         return int(self.lib.llama.llama_memory_seq_pos_max(self.mem, 0))
@@ -725,6 +854,46 @@ class Lv1StreamingEngine:
         self.audio_span_tokens += n
         return n
 
+    def split_audio_span_if_needed(self) -> bool:
+        """Split an overly long open `<|audio>` span before Gemma 4's 30s (750 tok) cliff."""
+        if not self.in_audio_span or self.audio_span_tokens < self.cfg.max_audio_span_tokens:
+            return False
+        self.decode_tokens([AUDIO_END_TOKEN_ID, AUDIO_START_TOKEN_ID], compute_last_logits=False)
+        self.audio_span_tokens = 0
+        return True
+
+    def reset_audio_span_with_lookback(
+        self,
+        span_start_pos: int,
+        prefix_text: str,
+        lookback_pcm: np.ndarray | None = None,
+    ) -> int:
+        """Evict an idle audio span from KV and reopen with optional lookback PCM tail."""
+        self.rollback(span_start_pos)
+        self.in_audio_span = False
+        self.audio_span_tokens = 0
+        self._pcm_tail = np.zeros(0, dtype=np.float32)
+        n = self.begin_audio_span(prefix_text)
+        if lookback_pcm is not None and lookback_pcm.size >= GEMMA4_AUDIO_FRAME_SAMPLES:
+            n_frames = (lookback_pcm.size // GEMMA4_AUDIO_FRAME_SAMPLES) * GEMMA4_AUDIO_FRAME_SAMPLES
+            n += self.push_audio_pcm(lookback_pcm[-n_frames:], flush_pad=False)
+        return n
+
+    def rewind_and_recommit_turn(self, turn_start_pos: int, replacement_text: str) -> int:
+        """Rewind KV to `turn_start_pos` and re-prefill only the played prefix turn."""
+        self.rollback(turn_start_pos)
+        self.in_audio_span = False
+        self.audio_span_tokens = 0
+        self._pcm_tail = np.zeros(0, dtype=np.float32)
+        if not replacement_text:
+            return 0
+        return self.decode_text(
+            replacement_text,
+            add_special=False,
+            parse_special=True,
+            compute_last_logits=False,
+        )
+
     def end_audio_span(self, suffix_text: str = "", compute_last_logits: bool = True) -> int:
         """Close the open `<|audio>` span with `<audio|>` + optional suffix text."""
         if not self.in_audio_span:
@@ -755,7 +924,21 @@ class Lv1StreamingEngine:
         temperature: float = 0.0,
         top_p: float = 0.9,
         logit_bias: dict[int, float] | None = None,
+        recent_token_ids: Sequence[int] | None = None,
+        repeat_penalty: float = 1.0,
+        repeat_last_n: int = 64,
+        presence_penalty: float = 0.0,
+        frequency_penalty: float = 0.0,
     ) -> int:
+        if recent_token_ids:
+            logits = apply_repetition_penalty(
+                logits,
+                recent_token_ids=recent_token_ids,
+                repeat_penalty=repeat_penalty,
+                repeat_last_n=repeat_last_n,
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
+            )
         if logit_bias:
             logits = logits.copy()
             for tid, bias in logit_bias.items():
@@ -785,19 +968,64 @@ class Lv1StreamingEngine:
         temperature: float = 0.0,
         top_p: float = 0.9,
         logit_bias: dict[int, float] | None = None,
+        repeat_penalty: float = 1.15,
+        repeat_last_n: int = 64,
+        presence_penalty: float = 0.0,
+        frequency_penalty: float = 0.0,
+        stop_on_repetition: bool = True,
+        thought_budget_cap: int | None = None,
     ):
         """Yield `(token_id, piece)` one token at a time from the live KV cache."""
         stops = set(stop_token_ids) if stop_token_ids is not None else {TURN_END_TOKEN_ID}
+        turn_token_ids: list[int] = []
+        turn_pieces: list[str] = []
+        history_cap = max(256, int(repeat_last_n) * 2) if repeat_last_n > 0 else 256
+        seen_channel_end = False
+        thought_tokens = 0
+
         for _ in range(max_new_tokens):
-            logits = self.get_last_logits()
-            next_id = self.sample_next_token(
-                logits, temperature=temperature, top_p=top_p, logit_bias=logit_bias
-            )
-            if self.lib.llama.llama_vocab_is_eog(self.vocab, next_id) or next_id in stops:
-                break
-            piece = self.token_to_piece(next_id, special=True)
+            if (
+                thought_budget_cap is not None
+                and not seen_channel_end
+                and thought_tokens >= int(thought_budget_cap)
+            ):
+                next_id = CHANNEL_END_TOKEN_ID
+                piece = "<channel|>"
+                seen_channel_end = True
+            else:
+                logits = self.get_last_logits()
+                recent_ids = [tid for _, tid in self._recent_generated_tokens]
+                next_id = self.sample_next_token(
+                    logits,
+                    temperature=temperature,
+                    top_p=top_p,
+                    logit_bias=logit_bias,
+                    recent_token_ids=recent_ids,
+                    repeat_penalty=repeat_penalty,
+                    repeat_last_n=repeat_last_n,
+                    presence_penalty=presence_penalty,
+                    frequency_penalty=frequency_penalty,
+                )
+                if self.lib.llama.llama_vocab_is_eog(self.vocab, next_id) or next_id in stops:
+                    break
+                if stop_on_repetition and has_token_ngram_loop(turn_token_ids + [next_id]):
+                    break
+                piece = self.token_to_piece(next_id, special=True)
+                if next_id == CHANNEL_END_TOKEN_ID or piece == "<channel|>":
+                    seen_channel_end = True
+                elif not seen_channel_end:
+                    thought_tokens += 1
+
+            pos_before = self.cur_pos
             self.decode_tokens([next_id], compute_last_logits=True)
+            turn_token_ids.append(next_id)
+            turn_pieces.append(piece)
+            self._recent_generated_tokens.append((pos_before, next_id))
+            if len(self._recent_generated_tokens) > history_cap:
+                self._recent_generated_tokens = self._recent_generated_tokens[-history_cap:]
             yield next_id, piece
+            if stop_on_repetition and has_sentence_repetition_loop("".join(turn_pieces)):
+                break
 
     def generate_greedy(
         self,
@@ -810,6 +1038,8 @@ class Lv1StreamingEngine:
             max_new_tokens=max_new_tokens,
             stop_token_ids=stop_token_ids,
             temperature=0.0,
+            repeat_penalty=1.0,
+            stop_on_repetition=False,
         ):
             out_ids.append(tid)
             pieces.append(piece)
@@ -820,12 +1050,18 @@ class Lv1StreamingEngine:
         suffix_text: str,
         max_new_tokens: int = 48,
         stop_token_ids: set[int] | None = None,
+        temperature: float = 0.0,
+        top_p: float = 0.9,
+        logit_bias: dict[int, float] | None = None,
+        repeat_penalty: float = 1.15,
+        repeat_last_n: int = 64,
+        stop_on_repetition: bool = True,
+        thought_budget_cap: int | None = 16,
     ) -> tuple[list[int], str, int]:
         """Temporarily close `<audio|>` + suffix_text to probe turn-taking without losing stream state.
 
         Returns `(token_ids, text, rollback_pos)`.
-        If the model outputs `ACT_LISTEN`, call `rollback_to_audio_span(rollback_pos)` to
-        erase the speculative probe from KV cache and continue streaming audio frames!
+        If the model outputs `ACT_LISTEN` or `ACT_IDLE`, roll back to erase the speculative probe.
         """
         if not self.in_audio_span:
             raise RuntimeError("speculative_probe requires an open audio span")
@@ -839,10 +1075,22 @@ class Lv1StreamingEngine:
             if suffix_text:
                 suffix_tokens.extend(self.tokenize(suffix_text, add_special=False, parse_special=True))
             self.decode_tokens(suffix_tokens, compute_last_logits=True)
-            toks, text = self.generate_greedy(
-                max_new_tokens=max_new_tokens, stop_token_ids=stop_token_ids
-            )
-            return toks, text, cp
+            toks: list[int] = []
+            pieces: list[str] = []
+            for tid, piece in self.generate_stream(
+                max_new_tokens=max_new_tokens,
+                stop_token_ids=stop_token_ids,
+                temperature=temperature,
+                top_p=top_p,
+                logit_bias=logit_bias,
+                repeat_penalty=repeat_penalty,
+                repeat_last_n=repeat_last_n,
+                stop_on_repetition=stop_on_repetition,
+                thought_budget_cap=thought_budget_cap,
+            ):
+                toks.append(tid)
+                pieces.append(piece)
+            return toks, "".join(pieces), cp
         finally:
             self._pcm_tail = saved_tail
             self.audio_span_tokens = saved_audio_tokens

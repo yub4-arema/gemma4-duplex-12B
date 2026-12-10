@@ -21,6 +21,8 @@ class FakeLv1Engine:
         self.media_marker = "<__media__>"
         self.cur_pos = 0
         self.in_audio_span = False
+        self.audio_span_tokens = 0
+        self._pcm_tail = np.zeros(0, dtype=np.float32)
         self._script = list(script)
         self.decoded_texts: list[str] = []
         self.rollbacks: list[int] = []
@@ -29,7 +31,16 @@ class FakeLv1Engine:
     def reset(self) -> None:
         self.cur_pos = 0
         self.in_audio_span = False
+        self.audio_span_tokens = 0
+        self._pcm_tail = np.zeros(0, dtype=np.float32)
         self.reset_count += 1
+
+    def checkpoint(self) -> int:
+        return self.cur_pos
+
+    def rollback(self, pos: int) -> None:
+        self.rollbacks.append(pos)
+        self.cur_pos = pos
 
     def decode_text(
         self, text: str, add_special: bool = False, parse_special: bool = True, compute_last_logits: bool = False
@@ -41,18 +52,20 @@ class FakeLv1Engine:
 
     def begin_audio_span(self, prefix_text: str) -> int:
         self.in_audio_span = True
+        self.audio_span_tokens = 0
         return self.decode_text(prefix_text)
 
     def push_audio_pcm(self, pcm_f32: np.ndarray, flush_pad: bool = False) -> int:
         n = max(1, int(pcm_f32.size // 640))
         self.cur_pos += n
+        self.audio_span_tokens += n
         return n
 
     def end_audio_span(self, suffix_text: str = "", compute_last_logits: bool = True) -> int:
         self.in_audio_span = False
         return self.decode_text(suffix_text)
 
-    def speculative_probe(self, suffix_text: str, max_new_tokens: int = 48):
+    def speculative_probe(self, suffix_text: str, max_new_tokens: int = 48, **kwargs):
         cp = self.cur_pos
         self.cur_pos += 10
         raw = self._script.pop(0)
@@ -62,6 +75,19 @@ class FakeLv1Engine:
         self.rollbacks.append(pos)
         self.cur_pos = pos
         self.in_audio_span = True
+
+    def reset_audio_span_with_lookback(self, span_start_pos: int, prefix_text: str, lookback_pcm=None) -> int:
+        self.rollback(span_start_pos)
+        self.in_audio_span = False
+        n = self.begin_audio_span(prefix_text)
+        if lookback_pcm is not None and len(lookback_pcm) >= 640:
+            n += self.push_audio_pcm(lookback_pcm, flush_pad=False)
+        return n
+
+    def rewind_and_recommit_turn(self, turn_start_pos: int, replacement_text: str) -> int:
+        self.rollback(turn_start_pos)
+        self.in_audio_span = False
+        return self.decode_text(replacement_text)
 
     def generate_stream(self, max_new_tokens: int = 192, **kwargs):
         raw = self._script.pop(0)
@@ -206,10 +232,18 @@ def test_sentence_cutter_tofulive_rules() -> None:
 def test_lv1_streaming_clause_tts(monkeypatch) -> None:
     from tofu_llm.demo import lv1_session as lv1_mod
 
-    synthesized: list[tuple[str, float]] = []
+    synthesized: list[tuple[str, float, int | None]] = []
 
-    async def fake_synth(text: str, tags: list[str], backend: str, irodori_url: str, edge_voice: str = "", speed: float = 1.0):
-        synthesized.append((text, speed))
+    async def fake_synth(
+        text: str,
+        tags: list[str],
+        backend: str,
+        irodori_url: str,
+        edge_voice: str = "",
+        speed: float = 1.0,
+        seed: int | None = 1,
+    ):
+        synthesized.append((text, speed, seed))
         return b"RIFFFAKEWAV"
 
     monkeypatch.setattr(lv1_mod, "synthesize_tts_wav", fake_synth)
@@ -221,7 +255,8 @@ def test_lv1_streaming_clause_tts(monkeypatch) -> None:
     )
     mgr = Lv1DuplexSessionManager(engine=engine, irodori_url="http://127.0.0.1:18090")
     mgr.config.tts_backend = "speechcpp"
-    mgr.config.tts_speed = 1.2
+    mgr.config.tts_speed = 1.0
+    mgr.config.tts_seed = 1
     mgr.config.stream_tts_clauses = True
     mgr.config.auto_summary_reset = False
 
@@ -245,4 +280,4 @@ def test_lv1_streaming_clause_tts(monkeypatch) -> None:
         "ぜひよろしくお願いします！",
     ]
     assert all(e["is_streaming_clause"] is True for e in tts_events)
-    assert all(spd == 1.2 for _, spd in synthesized)
+    assert all(spd == 1.0 and sd == 1 for _, spd, sd in synthesized)

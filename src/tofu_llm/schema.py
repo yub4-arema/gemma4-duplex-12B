@@ -1,4 +1,4 @@
-"""Pydantic schemas for Audio-IN -> Text-OUT Duplex Protocol v2."""
+"""Pydantic schemas for Audio-IN -> Text-OUT Duplex Protocol v3 (backward-compatible with v2)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 VoiceStatus = Literal["speaking", "complete", "incomplete", "backchannel"]
-ActionName = Literal["speak", "backchannel", "listen", "yield"]
+ActionName = Literal["speak", "backchannel", "listen", "yield", "idle"]
 
 
 class TagSpec(BaseModel):
@@ -40,9 +40,9 @@ class ToolResponse(BaseModel):
 
 
 class VoiceInput(BaseModel):
-    """Partner speech chunk arriving from VAD/audio chunker or compacted text history."""
+    """Partner audio stream span or compacted text history (status is optional/omitted in v3)."""
 
-    status: VoiceStatus
+    status: VoiceStatus | None = None
     text: str | None = Field(
         default=None,
         description="Transcript or compacted text fallback (kept alongside audio_path for compaction)",
@@ -66,6 +66,10 @@ class StreamEvent(BaseModel):
     playing_at: str | None = Field(
         default=None,
         description="Prefix of the model's ongoing TTS utterance still playing / heard before interruption",
+    )
+    system_event: str | None = Field(
+        default=None,
+        description="Deterministic external discrete event (e.g. comment, timer) mapped to EVT_SYSTEM",
     )
     voice: VoiceInput | None = None
     silence_seconds: int | None = None

@@ -66,7 +66,7 @@ def test_duplex_session_manager_audio_window_compaction_and_logit_bias():
     assert len(prompt_obj["multimodal_data"]) == 2
     assert prompt_obj["prompt_string"].count("<__media__>") == 2
     assert AUDIO_PLACEHOLDER not in prompt_obj["prompt_string"]
-    assert "(発話音声)" in prompt_obj["prompt_string"]
+    assert "ゲスト: (発話音声)" in prompt_obj["prompt_string"]
     assert [12, -0.5] in payload["logit_bias"]
     assert [14, 1.2] in payload["logit_bias"]
     assert [15, 2.0] in payload["logit_bias"]
