@@ -75,6 +75,9 @@ class HfRunner:
         from peft import PeftModel
         from transformers import AutoProcessor, BitsAndBytesConfig
 
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is required for HfRunner")
+
         proc_src = (
             str(adapter_dir)
             if adapter_dir and (adapter_dir / "processor_config.json").exists()
