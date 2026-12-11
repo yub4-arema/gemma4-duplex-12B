@@ -7,8 +7,12 @@ build/
 *.egg-info/
 .env
 .env.*
-data/
+/data/
+v08/data/*
+!v08/data/llm_corpus/
+v08/data/llm_corpus/_*.json
 outputs/
+*.wav
 checkpoints/
 backup-gpu04/
 release/

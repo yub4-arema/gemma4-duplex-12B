@@ -1,0 +1,160 @@
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_001", "user_text": "玉ねぎ炒めるとき、最初から塩ふっておくと早くしんなりするってほんと？", "ai_text": "ほんとだよ。塩を振ると浸透圧で水分が抜けるから、普通に炒めるよりずっと早く飴色になりやすいんだよね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_002", "user_text": "電子レンジの庫内がちょっと焦げ臭いんですけど、重曹水チンして拭いても大丈夫ですか？", "ai_text": "はい、大丈夫です。重曹水を温めて蒸気を立てると焦げ付きや油汚れが浮きやすくなるので、冷めてから拭き取るときれいに落ちますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_003", "user_text": "ブラウザのタブ開きすぎてパソコンめっちゃ重くなってるんだけど、一旦ブックマークにまとめて閉じたほうがいいかな。", "ai_text": "うん、そのほうがいいね。タブを何十個も開いたままだとメモリをかなり食うから、あとで見るやつだけフォルダに保存して閉じると一気に軽くなるよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_004", "user_text": "乗り換え検索で徒歩三分って出てるんですけど、初めて行く駅だとやっぱり迷いますかね。", "ai_text": "大きなターミナル駅だと出口やホーム間の移動に時間がかかるので、五分から十分くらい余裕を見ておいたほうが安心ですね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_005", "user_text": "夜遅くにラーメン食べちゃったんですけど、すぐ寝るのはやっぱりまずいですよね？", "ai_text": "そうですね、食べてすぐ横になると胃酸が逆流しやすくなるので避けたほうがいいです。少なくとも二時間くらいは起きていて、白湯を少し飲むと落ち着きますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_006", "user_text": "ネットで買おうとしてるスニーカー、レビューでちょっと小さめって書いてあるんだけどワンサイズ上げたほうがいいかな。", "ai_text": "迷うならワンサイズ上げておいたほうがいいと思うよ。きついと履かなくなっちゃうけど、少し大きいくらいなら中敷きや靴紐で調整できるからね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_007", "user_text": "取引先に送るお礼メール、件名って「本日の打ち合わせのお礼」で堅すぎませんか？", "ai_text": "いえ、ちょうどいいと思いますよ。要件がひと目で伝わりますし、社外向けのビジネスメールとして自然な丁寧さです。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_008", "user_text": "英単語が全然覚えられなくてさ、書いて覚えるのと声に出すのってどっちが効率いいんだろう。", "ai_text": "声に出しながら意味をイメージするほうが効率いいよ。書くのは時間がかかるわりに作業になりやすいから、短い間隔で何度も音読して見返すほうが定着しやすいんだよね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_009", "user_text": "観葉植物の葉っぱの先がちょっと茶色くなってきたんだけど、水やり足りないのかな。", "ai_text": "水不足のときもあるけど、エアコンの風が直接当たって乾燥してたり、逆に根腐れしてたりすることもあるよ。土の表面が乾いてるか指で触って確かめてみて。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_010", "user_text": "余ったカレーを鍋のまま一晩室温に置いておいても大丈夫ですか？", "ai_text": "いえ、室温に放置するのは避けたほうがいいです。ウェルシュ菌という食中毒菌が増えやすいので、粗熱が取れたら小分けにして冷蔵庫に入れるのが安全ですよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_011", "user_text": "エクセルの表を印刷しようとしたら、最後の列だけ二ページ目にはみ出しちゃうんですよね。", "ai_text": "印刷設定の拡大縮小オプションで「すべての列を印刷ページに収める」を選ぶと一ページに収まりますよ。文字が小さくなりすぎるときは余白を狭くするのも手です。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_012", "user_text": "雨の日って部屋干しするとどうしても生乾き臭が気になっちゃうんだよね。", "ai_text": "わかる、あれ嫌だよね。洗濯物同士の間隔を少し空けて、扇風機やサーキュレーターで下から風を当てて早く乾かすとにおいにくくなるよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_013", "user_text": "新幹線の中でオンライン会議に出るのって、やっぱりやめたほうがいいよね？", "ai_text": "うん、客席での通話はマナー違反になるし通信も切れやすいからやめたほうがいいよ。どうしてもならデッキに出るか、メッセージだけでやり取りするほうが無難だね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_014", "user_text": "フライパンを買い替えたいんですけど、テフロン加工と鉄製って普段使いならどっちが扱いやすいですか？", "ai_text": "手軽さを優先するならフッ素樹脂加工のほうがおすすめです。焦げ付きにくくて洗うのも楽なので、毎日の料理でストレスが少なくて済みますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_015", "user_text": "デスクワーク続いて肩がガチガチなんだけど、お風呂で温めるのと冷やすのってどっちがいいんだっけ。", "ai_text": "慢性的な肩こりなら温めるほうがいいよ。血流が良くなって筋肉の緊張がほぐれるから、湯船にゆっくり浸かるのが一番効くんだよね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_016", "user_text": "会議の議事録って、発言を全部そのまま書き起こしたほうがいいんでしょうか？", "ai_text": "いいえ、決まったことと誰がいつまでに何をやるかを中心にまとめるほうが読みやすいです。議論の背景は要点だけ二、三行添えておけば十分伝わりますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_017", "user_text": "冷凍したお肉、急いでるときは電子レンジの解凍機能使っても大丈夫？", "ai_text": "大丈夫だよ、ただ端っこだけ煮えちゃうことがあるから途中で一度裏返すといいよ。半解凍くらいで取り出すと包丁も入れやすくてちょうどいいんだよね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_018", "user_text": "週末に初めてキャンプに行くんですけど、夜って思ってる以上に冷え込みますか？", "ai_text": "はい、市街地より気温が下がりやすく地面からの底冷えもあるので、一枚多めに上着を持っていくと安心です。特に首元や足首を温められる小物があると快適ですよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_019", "user_text": "ギットでまだコミットしてない変更を一旦退避させたいとき、スタッシュ使えばいいんだっけ。", "ai_text": "そうそう、スタッシュを使えば作業途中の変更をきれいに避けておけるよ。別のブランチに切り替えたいときにもそのまま使えるから便利だよね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_020", "user_text": "資格の試験勉強をしてるんですけど、過去問って一通りテキストを読み終えてから解くべきですか？", "ai_text": "最初にざっと一回過去問を見てからテキストに入るのがおすすめです。どんな形式で問われるか先に知っておくと、読むときに大事なポイントが頭に入りやすくなりますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_021", "user_text": "エアコンのフィルター掃除、めんどくさくて半年くらいサボってるんだけどまずいかな。", "ai_text": "電気代が余計にかかったり効きが悪くなったりするから、そろそろ掃除したほうがいいよ。掃除機でホコリを吸うだけでもぜんぜん違うから五分くらいで済むよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_022", "user_text": "革靴が雨で濡れちゃったんですけど、ドライヤーの温風で一気に乾かしても大丈夫ですか？", "ai_text": "いえ、温風で急激に乾かすと革が縮んだりひび割れたりするので避けたほうがいいです。中に新聞紙を詰めて風通しのいい日陰でゆっくり乾かすのが一番ですよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_023", "user_text": "スーパーで売ってるカット野菜って、洗わずにそのまま食べていいやつと洗うやつがあるよね？", "ai_text": "あるある、袋の裏に「そのままお召し上がりいただけます」って書いてあるやつは洗浄済みだから大丈夫だよ。逆に炒め物用とかは念のためさっと洗うように書いてあることもあるね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_024", "user_text": "最近寝つきが悪いんですけど、寝る直前にスマホを見るのはやっぱり影響ありますか？", "ai_text": "はい、画面の強い光や情報による刺激で脳が覚醒しやすくなるので影響があります。寝る三十分前くらいから手元から離して、照明を少し落とすだけでも眠りやすくなりますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_025", "user_text": "プレゼンのスライド、文字ばっかりになっちゃって見づらいって言われたんだよね。", "ai_text": "スライドは読む資料じゃなくて見せる資料だからね。一スライドにつき伝えたいことは一つに絞って、細かい補足は口頭で話すようにするとスッキリするよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_026", "user_text": "ゆで卵を作るとき、水から茹でるのと沸騰してから入れるのって仕上がりに違いが出ますか？", "ai_text": "はい、沸騰したお湯から入れるほうが時間の調整がしやすく、殻もつるんと剥けやすくなりますよ。お好みの半熟具合を安定させたいならお湯からがおすすめです。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_027", "user_text": "飛行機に乗るとき、モバイルバッテリーって預け荷物に入れちゃダメなんですよね？", "ai_text": "はい、発火の危険があるため預け荷物には入れられません。必ず機内持ち込みの手荷物に入れて、容量制限も確認しておくと安心ですね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_028", "user_text": "フィルムカメラ始めたばっかりなんだけど、室内だとすぐブレちゃうんだよね。", "ai_text": "室内は見た目以上に暗いからシャッタースピードが遅くなりがちなんだよね。壁に寄りかかって脇を締めたり、感度の高いフィルムを使ったりするとブレにくくなるよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_029", "user_text": "パスワードを使い回すのが危ないのはわかるんですけど、全部違うのにすると覚えられなくて困ります。", "ai_text": "無理に自分で覚えようとせず、パスワード管理アプリに任せるのが安全で楽ですよ。マスターパスワード一つだけ覚えておけば、あとは自動で入力してくれます。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_030", "user_text": "アルミホイルって電子レンジに入れちゃダメなんだっけ？オーブントースターなら平気だよね。", "ai_text": "そう、電子レンジはマイクロ波に反応して火花が出ちゃうから絶対ダメだよ。トースターや魚焼きグリルなら熱で温める仕組みだから問題なく使えるね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_031", "user_text": "加湿器のタンクの水って、毎日入れ替えたほうがいいんですよね？", "ai_text": "はい、毎日新しい水道水に入れ替えるのがおすすめです。残った水を継ぎ足し続けると雑菌やカビが繁殖しやすくなってしまいます。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_032", "user_text": "明日の朝イチで出す見積書、細かい端数って切り捨てと四捨五入どっちが普通なの？", "ai_text": "業界や取引先との取り決めによるけど、迷ったら過去の同じ案件の見積書を確認するのが一番確実だよ。自社ルールで切り捨てにしてる会社も多いからね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_033", "user_text": "パスタ茹でるとき、お湯にオリーブオイル入れると麺がくっつかないって聞くけど意味ある？", "ai_text": "茹でてる最中に油を入れても浮いちゃうだけであまり意味はないかな。それよりお湯の量をたっぷりにして、茹で上がったあとにオイルを絡めるほうが効果的だよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_034", "user_text": "大事なデータを外付けハードディスクにバックアップしたんですけど、これでもう安心ですか？", "ai_text": "一台だけだと故障や紛失のリスクが残るので、できればクラウドストレージにもう一箇所コピーを置いておくとより安心ですね。異なる場所に二つ持っておくのが基本です。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_035", "user_text": "ウォーキングって、食前と食後ならどっちのタイミングが体にいいんだろう。", "ai_text": "血糖値の急上昇を抑えたいなら食後三十分から一時間くらいに軽く歩くのがいいよ。逆に脂肪燃焼を狙うなら朝ごはん前の軽い運動が向いてるね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_036", "user_text": "中古のノートパソコンを買うとき、バッテリーの持ちってどうやって見極めればいいですか？", "ai_text": "販売ページにバッテリーの充電回数や最大容量の劣化具合が書かれているかをまず確認するのが大事です。記載がない場合は消耗品と割り切って、交換費用も含めて検討するといいですね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_037", "user_text": "ロードバイクの空気圧、乗るたびにチェックしたほうがいいってほんと？", "ai_text": "ほんとだよ、ママチャリよりタイヤが細くて高圧だから数日でも結構抜けるんだよね。乗る前に毎回入れておくとパンク防止にもなるし走りも軽くなるよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_038", "user_text": "長文の英語記事を読むとき、わからない単語が出るたびに辞書を引くのはよくないですか？", "ai_text": "はい、毎回止めると全体の流れを見失いやすいので、まずは文脈から推測して最後まで読み切るのがおすすめです。何度か出てくる重要な単語だけあとで調べると効率よく頭に入りますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_039", "user_text": "高速道路で後ろからすごい煽られたら、ハザード焚いて譲ったほうがいいのかな。", "ai_text": "無理に対抗せず、安全なタイミングで左車線に移って先に行かせるのが一番だよ。危険を感じたらサービスエリアに入ってやり過ごすのが安心だね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_040", "user_text": "シンクの排水口に、塩素系の漂白剤とクエン酸を混ぜて使っても大丈夫ですか？", "ai_text": "絶対に混ぜないでください。塩素系と酸性が混ざると有毒なガスが発生して大変危険なので、必ず別々の日に分けて使うようにしてくださいね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_041", "user_text": "生姜焼きのお肉がいつも硬くなっちゃうんだけど、どうやったら柔らかく焼けるの？", "ai_text": "焼く前に軽く片栗粉をまぶしておくと水分が逃げなくてしっとり仕上がるよ。あと強火で長く焼きすぎないのもコツだね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_042", "user_text": "オンライン商談で相手が画面共有を始めたんですけど、こちらのカメラはオンのままにしておくべきですか？", "ai_text": "はい、オンのままにしておくのが自然です。うなずいたり表情でリアクションを返したりできると、相手も話しやすくなりますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_043", "user_text": "ノートパソコンのファンが急にブォーって唸りだしたんだけど、壊れかけなのかな。", "ai_text": "重い処理をして一時的に熱くなってるだけかもしれないよ。通気口にホコリが詰まってると冷えにくくなるから、まずはエアダスターとかで掃除してみて。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_044", "user_text": "花粉症の薬って、症状が出てから飲み始めても効きますか？", "ai_text": "効果はありますが、鼻水やくしゃみがひどくなる前から飲み始めるほうが症状を軽く抑えやすいですね。花粉が飛び始める二週間ほど前から服用する人も多いですよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_045", "user_text": "ふるさと納税って、年末ギリギリに申し込んでも今年の控除に間に合うんだっけ？", "ai_text": "年内に決済が完了すれば間に合うけど、ワンストップ特例を使うなら申請書の提出期限が一月上旬だからそこだけ気をつけてね。年末はサイトも混み合うから早めが安心だよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_046", "user_text": "珈琲豆を挽かずに粉で買った場合、常温と冷凍ならどちらで保存するのがいいですか？", "ai_text": "一週間程度で飲み切るなら密閉容器に入れて冷暗所で大丈夫ですが、それ以上かかるなら小分けにして冷凍保存がおすすめです。粉は香りが飛びやすいので空気と湿気を避けるのが大事ですね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_047", "user_text": "お風呂の鏡のウロコ汚れって、普通のスポンジでこすっても全然落ちないよね。", "ai_text": "あれは水道水のミネラルが固まったものだから、普通の中性洗剤じゃ落ちないんだよね。クエン酸パックをしてからラップを丸めたやつでこすると結構きれいになるよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_048", "user_text": "テスト前になると急に部屋の片付け始めたくなっちゃうの、あれなんなんだろうね。", "ai_text": "あるあるだよね、心理学でセルフハンディキャッピングとか言ったりするらしいよ。まずは机の上だけ五分で片付けて、タイマーかけて問題集開いちゃおう。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_049", "user_text": "都内でレンタカーを借りたいんですけど、駅前の営業所と少し離れた場所ならどっちが空いてますか？", "ai_text": "主要駅のすぐ近くは予約が埋まりやすいので、一、二駅離れた住宅街寄りの営業所のほうが希望の車種を押さえやすいですね。料金も少し安くなることがありますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_050", "user_text": "ドラム式洗濯機の乾燥機能、毎回使ってたら電気代すごいことになる？", "ai_text": "ヒートポンプ式なら一回あたり数十円くらいだから、コインランドリーや浴室乾燥よりずっと安いよ。ただ乾燥フィルターのホコリを毎回取らないと時間が長くなって電気代も上がっちゃうね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_051", "user_text": "部下から相談を受けたとき、つい自分の経験を長々と話しちゃうんですよね。", "ai_text": "お気持ちはわかりますが、まずは相手の話を最後まで遮らずに聴き切るのが一番です。一通り受け止めたうえで「自分の場合はこうだったよ」と短く添えると相手も素直に聞きやすくなりますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_052", "user_text": "アボカドを買ってきたんですけど、まだ少し硬いときはどうやって追熟させればいいですか？", "ai_text": "紙袋に入れて室温に置いておくと二、三日で柔らかくなりますよ。早く熟させたいときは、りんごやバナナを一緒に入れておくとエチレンガスの効果で早まります。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_053", "user_text": "ショートカットキー覚えたほうが早いのはわかるんだけど、ついマウスに手が伸びちゃうんだよね。", "ai_text": "最初はコピーと貼り付けと元に戻すの三つだけ使えれば十分だよ。一週間くらい意識して使ってると指が勝手に動くようになるから楽になるよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_054", "user_text": "夜中に足がつって目が覚めることがあるんだけど、水分不足とか関係あるのかな。", "ai_text": "うん、水分やミネラルが不足してたり、足元が冷えて血行が悪くなってたりすると起きやすいよ。寝る前にコップ一杯のお水を飲んで、ふくらはぎを軽く伸ばしておくと予防になるね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_055", "user_text": "防災用の非常食って、やっぱりカンパンみたいな乾いたもののほうがいいんでしょうか？", "ai_text": "最近は水なしでも食べやすいレトルトのおかゆや、普段食べている缶詰を多めに備蓄するローリングストックが人気ですね。いざというとき口に合うものだと安心感も違いますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_056", "user_text": "小説書き始めたんだけど、最初から完璧な文章にしようとして全然進まないんだよね。", "ai_text": "初稿はとにかく最後まで書き切るのが大事だよ。あとでいくらでも直せるから、まずは思いついた場面をメモ書きみたいに繋げてみるといいよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_057", "user_text": "冷蔵庫の卵って、ドアポケットの専用ケースに並べるよりパックのまま奥に入れたほうがいいって本当ですか？", "ai_text": "はい、本当です。ドアポケットは開け閉めのたびに温度変化や振動を受けやすいので、パックのまま冷気が安定した棚の奥に置くほうが鮮度が保てますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_058", "user_text": "自転車でイヤホンしながら走るのって、片耳だけなら法律的にセーフだっけ？", "ai_text": "自治体によって基準が違うし、片耳でも周囲の音が聞こえない状態だと違反になることがあるよ。安全のためにも乗るときは外しておくのが一番確実だね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_059", "user_text": "パソコンのモニターを長時間見ていると目が疲れるんですけど、画面の明るさってどれくらいにすればいいですか？", "ai_text": "白い背景を見たときにまぶしさを感じない程度、周囲の照明と同じくらいの明るさに合わせるのが目安です。暗すぎる部屋で画面だけ明るいと余計に目が疲れるので部屋の明かりも大事ですよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_060", "user_text": "みそ汁を作るとき、味噌を入れてから沸騰させちゃダメって言うけどちょっとくらいなら平気？", "ai_text": "少し沸いたくらいなら食べられるけど、せっかくの豊かな香りが飛んで風味が落ちちゃうんだよね。火を止めてから溶き入れて、食べる直前に温め直すくらいが一番おいしいよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_061", "user_text": "大事なプレゼンの直前にパソコンが再起動を求めているんですけど、今すぐ更新しても大丈夫でしょうか？", "ai_text": "直前のアップデートは予期せぬトラブルや待ち時間の原因になるので、今は避けたほうがいいです。プレゼンが無事に終わってから落ち着いて再起動しましょう。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_062", "user_text": "昼ごはん食べたあと、毎回めちゃくちゃ眠くなるんだけどなんとかならないかな。", "ai_text": "白米やパンを最初に一気食いすると血糖値が急上昇して眠くなりやすいんだよね。野菜やおかずから先に食べたり、食後に五分だけ席を立って歩いたりすると結構マシになるよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_063", "user_text": "ネット通販で家具買うとき、サイズ測ったつもりでも部屋に入らないことってあるよね。", "ai_text": "あるある、部屋のスペースだけじゃなくて玄関のドアやエレベーター、廊下の曲がり角の幅まで測っておかないと搬入できないことがあるからね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_064", "user_text": "メールの返信をすっかり忘れていて三日経ってしまったんですが、どう切り出せば角が立たないでしょうか？", "ai_text": "まずは「返信が遅くなり大変申し訳ございません」と率直にお詫びしたうえで、結論を簡潔に伝えるのが一番誠実です。言い訳を長く書かないほうがかえって好印象ですよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_065", "user_text": "ギターの弦って、錆びてなければ何ヶ月も張り替えなくて平気？", "ai_text": "弾けることは弾けるけど、音がこもったりチューニングが合わなくなったりするんだよね。毎日弾くなら一ヶ月、たまにでも二、三ヶ月に一回替えると弾き心地が全然違うよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_066", "user_text": "古くなった乾電池を捨てるのって、そのまま燃えないゴミに出しても大丈夫ですか？", "ai_text": "自治体によって回収方法が異なるので、お住まいの地域の分別ルールを確認したほうがいいです。回収ボックスに出す場合も、発火を防ぐためにプラスとマイナスの端子にセロハンテープを貼っておくと安全ですよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_067", "user_text": "食パンが冷凍庫の奥から出てきたんだけど、少し霜がついてても焼けば食べられるかな。", "ai_text": "においに異常がなければ食べられるけど、冷凍焼けしてパサついてるかもしれないね。霧吹きで軽く水をかけてからトーストすると、外はカリッと中はふんわり戻りやすいよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_068", "user_text": "雨の日に車で出かけるとき、フロントガラスが急に曇ったらどうすればいいですか？", "ai_text": "エアコンのデフロスター機能、扇形のマークのボタンを押して外気導入に切り替えるとすぐ曇りが取れますよ。冷房が効いていても除湿のためにエアコンのスイッチは入れたままにしてくださいね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_069", "user_text": "オンライン英会話、言いたいことがとっさに出てこなくて毎回沈黙しちゃうんだよね。", "ai_text": "最初はみんなそうだよ。難しい単語を探さず、中学校で習うような簡単な動詞で言い換える練習をすると少しずつ口が回るようになるよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_070", "user_text": "食洗機に木製のまな板や漆塗りのお椀を入れて洗っても大丈夫ですか？", "ai_text": "いいえ、高温のお湯と強い水流で反ったり塗装が剥がれたりするので避けたほうがいいです。木製や漆器は手洗いして、すぐに水気を拭き取るのが長持ちのコツですね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_071", "user_text": "目薬をさしたあと、目をパチパチさせたほうが全体に行き渡る気がしますよね。", "ai_text": "実はパチパチさせると薬液が涙と一緒に流れ出てしまうので、さっと目を閉じて一分ほど静かにしているほうが効果的ですよ。目頭を軽く押さえるとさらにいいですね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_072", "user_text": "リモートワークだとオンとオフの切り替えが難しくて、つい夜遅くまで仕事しちゃうんだよな。", "ai_text": "わかる、同じ部屋だと区切りがつきにくいよね。終業時間になったらパソコンを閉じて、散歩に出るとかコーヒーを淹れるとか決まったルーティンを作ると切り替えやすいよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_073", "user_text": "じゃがいもの芽が少し出ているんですけど、その部分だけ深めにくり抜けば食べられますか？", "ai_text": "はい、芽とその周りの緑色になった部分をしっかり厚めに取り除けば問題なく食べられますよ。ただ、全体的にしわしわで緑色が広がっているものは避けたほうが安全です。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_074", "user_text": "フリマアプリで出品するとき、送料込みと着払いならどっちのほうが売れやすい？", "ai_text": "圧倒的に送料込みのほうが売れやすいよ。買う側からすると合計金額がひと目でわかるし、匿名配送も使いやすいからね。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_075", "user_text": "PDFの資料をメールで送りたいんですけど、ファイルサイズが大きすぎて添付できないみたいです。", "ai_text": "PDFの圧縮ツールで画質を少し落として軽くするか、クラウドストレージにアップロードして共有リンクを送るのが確実ですよ。画像が多い資料だと数分の一まで軽くなることもあります。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_076", "user_text": "美術館に行くとき、音声ガイドって借りたほうがいいんでしょうか？", "ai_text": "作品の歴史や背景を知りながら鑑賞できるので、初めて行く展示なら借りるのがおすすめです。文字の解説を読むより目に負担がかからず、自分のペースで楽しめますよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_077", "user_text": "玄関のドアの蝶番がギーギー鳴るんだけど、サラダ油とか塗っても大丈夫かな？", "ai_text": "サラダ油は時間が経つとベタついてホコリが固まるからやめたほうがいいよ。ホームセンターとかで売ってる金属用の潤滑スプレーを一吹きすればすぐ静かになるよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_078", "user_text": "通勤ラッシュの電車で、リュックは前に抱えたほうがいいんだよね？", "ai_text": "うん、背中側に背負ったままだと後ろの人にぶつかりやすいからね。前に抱えるか網棚に載せるようにするとお互いに気持ちよく乗れるよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_079", "user_text": "ノートにまとめるとき、きれいな色ペンを何色も使うと逆に覚えにくくなりませんか？", "ai_text": "色を増やしすぎるとどこが本当に大事なのかぼやけやすいので、黒と赤の二色、多くても三色までに絞るのがおすすめです。見た目より理解を優先したほうが復習しやすいですよ。"}
+{"split": "train", "category": "short_gap_speak", "topic_id": "llm_tr_spk_080", "user_text": "スマホの充電、百パーセントになったあともケーブル繋ぎっぱなしにしてるとバッテリー傷むってほんと？", "ai_text": "昔ほど神経質にならなくていいけど、満充電のまま熱い状態で放置すると劣化は早まりやすいね。最近は充電を自動で最適化する機能がついてる機種も多いからオンにしておくといいよ。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_001", "backchannel_text": "うん、それでそれで？"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_002", "backchannel_text": "へえ、そうなんだ。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_003", "backchannel_text": "なるほど、たしかに。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_004", "backchannel_text": "あー、わかります。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_005", "backchannel_text": "えっ、本当ですか？"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_006", "backchannel_text": "うんうん、続けて。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_007", "backchannel_text": "ふむふむ、それでどうなったの？"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_008", "backchannel_text": "おお、いいですね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_009", "backchannel_text": "はい、聞いていますよ。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_010", "backchannel_text": "あ、それちょっと気になりますね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_011", "backchannel_text": "うわ、それは大変でしたね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_012", "backchannel_text": "そうなんですね、それから？"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_013", "backchannel_text": "あー、わかるなあ。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_014", "backchannel_text": "マジで？それで？"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_015", "backchannel_text": "はい、どうぞ続けてください。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_016", "backchannel_text": "なるほどね、そういうことか。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_017", "backchannel_text": "へえー、初めて知りました。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_018", "backchannel_text": "うん、いい感じじゃん。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_019", "backchannel_text": "え、まさかそれで終わりじゃないよね？"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_020", "backchannel_text": "おっ、いいところだね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_021", "backchannel_text": "たしかに、言われてみれば。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_022", "backchannel_text": "うそ、そんなことあるんだ。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_023", "backchannel_text": "はい、ちゃんと追えてますよ。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_024", "backchannel_text": "あ、それ私も思ったことあります。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_025", "backchannel_text": "うん、なるほどね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_026", "backchannel_text": "えー、めっちゃ気になる。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_027", "backchannel_text": "そうですね、わかります。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_028", "backchannel_text": "ほうほう、それで？"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_029", "backchannel_text": "わあ、すごいですね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_030", "backchannel_text": "うん、その気持ちわかるよ。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_031", "backchannel_text": "へえ、意外ですね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_032", "backchannel_text": "あ、ちょっと待って、それすごい。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_033", "backchannel_text": "はい、その先もぜひ。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_034", "backchannel_text": "おー、なるほどなあ。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_035", "backchannel_text": "ふうん、面白いね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_036", "backchannel_text": "うわあ、それは嬉しいね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_037", "backchannel_text": "たしかに、一理ありますね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_038", "backchannel_text": "うんうん、だよね。"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_039", "backchannel_text": "えっ、どういうこと？"}
+{"split": "train", "category": "playing_continue", "topic_id": "llm_tr_cnt_040", "backchannel_text": "はい、大丈夫ですよ、続けてください。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_001", "user_text": ""}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_002", "user_text": "あれ、さっきのメモどこ置いたっけ。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_003", "user_text": "んー、ちょっとコーヒー淹れようかな。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_004", "user_text": "うわ、外めっちゃ風強くなってきたな。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_005", "user_text": ""}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_006", "user_text": "えーと、次に確認するのってどこのファイルだっけ。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_007", "user_text": "あ、洗濯機もうすぐ終わる頃かな。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_008", "user_text": "ふう、ちょっと目疲れてきたな。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_009", "user_text": "あれ、メガネどこやったっけ……あ、机の端にあった。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_010", "user_text": ""}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_011", "user_text": "んー、この変数名なんかピンとこないなあ。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_012", "user_text": "お腹すいたな、冷蔵庫になんかあったっけ。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_013", "user_text": "うーん、さっきのメールもう一回読み直しておこう。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_014", "user_text": "あー、腰いた。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_015", "user_text": ""}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_016", "user_text": "よし、とりあえずここまで保存しておこう。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_017", "user_text": "え、もうこんな時間じゃん、早っ。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_018", "user_text": "ん？なんか今ピンポン鳴った？……気のせいか。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_019", "user_text": "あー、牛乳買い忘れたの思い出した。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_020", "user_text": ""}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_021", "user_text": "ちょっと窓閉めよう、肌寒くなってきた。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_022", "user_text": "うわ、また誤字ってるし。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_023", "user_text": ""}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_024", "user_text": "えっと、鍵ちゃんと閉めたよね……うん、大丈夫。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_025", "user_text": "お茶冷めちゃったな、温め直そう。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_026", "user_text": "んー、なんか思ったより時間かかるなあ。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_027", "user_text": "あ、スマホの充電するの忘れてた。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_028", "user_text": ""}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_029", "user_text": "ふう、一息ついたら急に眠くなってきた。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_030", "user_text": "これ、あとで見返したら意味わからなくなりそうだな。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_031", "user_text": "ん？外でサイレン鳴ってる？"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_032", "user_text": ""}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_033", "user_text": "よし、あと二行だけ書いたら休憩にしよう。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_034", "user_text": "あれ、リップクリームさっきポケットに入れたはずなんだけどな。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_035", "user_text": "うーん、こっちの言い回しのほうがしっくりくるかなあ。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_036", "user_text": ""}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_037", "user_text": "あー、指先冷たくなってきた。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_038", "user_text": "さて、晩ごはん何作ろうかな。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_039", "user_text": "おっ、やっとテスト通ったぞ。"}
+{"split": "train", "category": "idle_ambient", "topic_id": "llm_tr_idl_040", "user_text": ""}

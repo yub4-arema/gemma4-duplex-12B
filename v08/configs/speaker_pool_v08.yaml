@@ -1,0 +1,121 @@
+# Tofu-LLM v0.8 Commercial-Clean Speaker Pool (64 User Speakers: Train 48 / Eval 16 Disjoint + 1 AI Speaker)
+# Engine: Aratako/Irodori-TTS-v5-Small-Quantized (MIT License)
+# Isolation: Zero reference to v0.7 legacy paths, edge-tts, J-CHAT, or ReazonSpeech.
+
+version: "v0.8-rev2"
+tts_engine:
+  name: "Irodori-TTS-v5-Small"
+  hf_checkpoint: "Aratako/Irodori-TTS-v5-Small-Quantized/int8-weight-only"
+  license: "MIT"
+  commercial_clean: true
+  sample_rate_hz: 16000
+  default_num_steps: 12
+
+ai_speaker:
+  speaker_id: "ai_tofu_v5"
+  role: "ai"
+  ref_embed: "voice/tofu-v5.speaker.safetensors"
+  fallback_voice_caption: "明るく親しみやすい若い女性の声、自然な会話調"
+  default_style_caption: "明るく自然な日常会話の口調で、聞き取りやすく話す"
+  license: "proprietary-self-owned"
+  commercial_clean: true
+  pitch_semitone_range: [-0.5, 0.5]
+  speaking_rate_range: [0.95, 1.08]
+
+acoustic_profiles:
+  headset_clean:
+    hp_hz: 95.0
+    lp_hz: 7000.0
+    rt60_ms_range: [100.0, 160.0]
+    wet_range: [0.06, 0.14]
+    snr_db_range: [25.0, 35.0]
+    degradation: "mild_agc"
+  laptop_room:
+    hp_hz: 130.0
+    lp_hz: 5800.0
+    rt60_ms_range: [140.0, 240.0]
+    wet_range: [0.12, 0.22]
+    snr_db_range: [18.0, 30.0]
+    degradation: "webrtc_like"
+  living_room_far:
+    hp_hz: 150.0
+    lp_hz: 5200.0
+    rt60_ms_range: [200.0, 300.0]
+    wet_range: [0.18, 0.30]
+    snr_db_range: [15.0, 26.0]
+    degradation: "webrtc_like"
+  voip_compressed:
+    hp_hz: 260.0
+    lp_hz: 3800.0
+    rt60_ms_range: [100.0, 200.0]
+    wet_range: [0.08, 0.18]
+    snr_db_range: [16.0, 28.0]
+    degradation: "voip_mulaw"
+
+train_speakers:
+  - {speaker_id: "spk_tr_001", split: "train", gender: "male", age_band: "20s", speaker_seed: 10101, ref_audio: null, voice_caption: "気さくな男子大学生の声、少し低めで自然", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.92, 1.12]}
+  - {speaker_id: "spk_tr_002", split: "train", gender: "female", age_band: "20s", speaker_seed: 10102, ref_audio: null, voice_caption: "落ち着いた若い女性の声、柔らかく明瞭", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.90, 1.10]}
+  - {speaker_id: "spk_tr_003", split: "train", gender: "male", age_band: "30s", speaker_seed: 10103, ref_audio: null, voice_caption: "丁寧な30代会社員男性の声、中低音", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.90, 1.08]}
+  - {speaker_id: "spk_tr_004", split: "train", gender: "female", age_band: "30s", speaker_seed: 10104, ref_audio: null, voice_caption: "ハキハキした30代女性の声、親しみやすい", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.92, 1.12]}
+  - {speaker_id: "spk_tr_005", split: "train", gender: "male", age_band: "10s", speaker_seed: 10105, ref_audio: null, voice_caption: "元気な高校生の少年の声、やや高め", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.95, 1.15]}
+  - {speaker_id: "spk_tr_006", split: "train", gender: "female", age_band: "10s", speaker_seed: 10106, ref_audio: null, voice_caption: "明るい女子高生の声、軽快な話し方", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.95, 1.15]}
+  - {speaker_id: "spk_tr_007", split: "train", gender: "male", age_band: "40s", speaker_seed: 10107, ref_audio: null, voice_caption: "穏やかな40代男性の声、深みのある低音", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.88, 1.06]}
+  - {speaker_id: "spk_tr_008", split: "train", gender: "female", age_band: "40s", speaker_seed: 10108, ref_audio: null, voice_caption: "優しい40代女性の声、温かみがある", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.88, 1.06]}
+  - {speaker_id: "spk_tr_009", split: "train", gender: "male", age_band: "20s", speaker_seed: 10109, ref_audio: null, voice_caption: "早口気味で明るい20代男性の声、カジュアル", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.96, 1.16]}
+  - {speaker_id: "spk_tr_010", split: "train", gender: "female", age_band: "20s", speaker_seed: 10110, ref_audio: null, voice_caption: "少しウィスパー気味の20代女性の声、穏やか", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.88, 1.06]}
+  - {speaker_id: "spk_tr_011", split: "train", gender: "male", age_band: "50s", speaker_seed: 10111, ref_audio: null, voice_caption: "渋みのある50代男性の声、落ち着いたテンポ", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.85, 1.04]}
+  - {speaker_id: "spk_tr_012", split: "train", gender: "female", age_band: "50s", speaker_seed: 10112, ref_audio: null, voice_caption: "上品で落ち着いた50代女性の声", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.86, 1.04]}
+  - {speaker_id: "spk_tr_013", split: "train", gender: "male", age_band: "30s", speaker_seed: 10113, ref_audio: null, voice_caption: "少しハスキーな30代男性の声、親近感がある", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.90, 1.10]}
+  - {speaker_id: "spk_tr_014", split: "train", gender: "female", age_band: "30s", speaker_seed: 10114, ref_audio: null, voice_caption: "透明感のある30代女性の声、丁寧な話し方", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.90, 1.08]}
+  - {speaker_id: "spk_tr_015", split: "train", gender: "male", age_band: "20s", speaker_seed: 10115, ref_audio: null, voice_caption: "落ち着いた理系大学生風の男性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.90, 1.10]}
+  - {speaker_id: "spk_tr_016", split: "train", gender: "female", age_band: "20s", speaker_seed: 10116, ref_audio: null, voice_caption: "活発な女子大学生の声、テンポが良い", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.94, 1.14]}
+  - {speaker_id: "spk_tr_017", split: "train", gender: "male", age_band: "40s", speaker_seed: 10117, ref_audio: null, voice_caption: "明瞭で通る40代男性の声、ビジネス調", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.90, 1.08]}
+  - {speaker_id: "spk_tr_018", split: "train", gender: "female", age_band: "40s", speaker_seed: 10118, ref_audio: null, voice_caption: "少し低めで知的な40代女性の声", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.88, 1.08]}
+  - {speaker_id: "spk_tr_019", split: "train", gender: "male", age_band: "20s", speaker_seed: 10119, ref_audio: null, voice_caption: "のんびりした20代男性の声、柔らかめ", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.86, 1.05]}
+  - {speaker_id: "spk_tr_020", split: "train", gender: "female", age_band: "20s", speaker_seed: 10120, ref_audio: null, voice_caption: "やや高めで可愛らしい20代女性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.92, 1.12]}
+  - {speaker_id: "spk_tr_021", split: "train", gender: "male", age_band: "30s", speaker_seed: 10121, ref_audio: null, voice_caption: "明るく快活な30代男性の声", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.94, 1.14]}
+  - {speaker_id: "spk_tr_022", split: "train", gender: "female", age_band: "30s", speaker_seed: 10122, ref_audio: null, voice_caption: "落ち着いたアルト気味の30代女性の声", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.88, 1.08]}
+  - {speaker_id: "spk_tr_023", split: "train", gender: "male", age_band: "60s", speaker_seed: 10123, ref_audio: null, voice_caption: "穏やかな60代男性の声、ゆったり話す", pitch_semitone_range: [-0.8, 0.8], speaking_rate_range: [0.82, 1.00]}
+  - {speaker_id: "spk_tr_024", split: "train", gender: "female", age_band: "60s", speaker_seed: 10124, ref_audio: null, voice_caption: "優しい60代女性の声、丁寧でゆっくり", pitch_semitone_range: [-0.8, 0.8], speaking_rate_range: [0.82, 1.00]}
+  - {speaker_id: "spk_tr_025", split: "train", gender: "male", age_band: "20s", speaker_seed: 10125, ref_audio: null, voice_caption: "爽やかな20代前半男性の声、はっきりした発音", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.92, 1.12]}
+  - {speaker_id: "spk_tr_026", split: "train", gender: "female", age_band: "20s", speaker_seed: 10126, ref_audio: null, voice_caption: "ナチュラルで少しボーイッシュな20代女性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.92, 1.12]}
+  - {speaker_id: "spk_tr_027", split: "train", gender: "male", age_band: "30s", speaker_seed: 10127, ref_audio: null, voice_caption: "控えめで柔らかい30代男性の声", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.88, 1.06]}
+  - {speaker_id: "spk_tr_028", split: "train", gender: "female", age_band: "30s", speaker_seed: 10128, ref_audio: null, voice_caption: "気さくな30代女性の声、自然な日常調", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.90, 1.10]}
+  - {speaker_id: "spk_tr_029", split: "train", gender: "male", age_band: "40s", speaker_seed: 10129, ref_audio: null, voice_caption: "少し枯れた味のある40代男性の声", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.86, 1.06]}
+  - {speaker_id: "spk_tr_030", split: "train", gender: "female", age_band: "40s", speaker_seed: 10130, ref_audio: null, voice_caption: "明るく社交的な40代女性の声", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.92, 1.10]}
+  - {speaker_id: "spk_tr_031", split: "train", gender: "male", age_band: "10s", speaker_seed: 10131, ref_audio: null, voice_caption: "落ち着いた10代後半男性の声、少し低め", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.90, 1.10]}
+  - {speaker_id: "spk_tr_032", split: "train", gender: "female", age_band: "10s", speaker_seed: 10132, ref_audio: null, voice_caption: "おとなしめの10代後半女性の声、丁寧", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.88, 1.08]}
+  - {speaker_id: "spk_tr_033", split: "train", gender: "male", age_band: "20s", speaker_seed: 10133, ref_audio: null, voice_caption: "少し鼻にかかったカジュアルな20代男性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.92, 1.12]}
+  - {speaker_id: "spk_tr_034", split: "train", gender: "female", age_band: "20s", speaker_seed: 10134, ref_audio: null, voice_caption: "クリアでアナウンサー風の20代女性の声", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.92, 1.10]}
+  - {speaker_id: "spk_tr_035", split: "train", gender: "male", age_band: "50s", speaker_seed: 10135, ref_audio: null, voice_caption: "朗らかな50代男性の声、親しみやすい", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.88, 1.06]}
+  - {speaker_id: "spk_tr_036", split: "train", gender: "female", age_band: "50s", speaker_seed: 10136, ref_audio: null, voice_caption: "ハキハキした50代女性の声、元気がある", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.90, 1.08]}
+  - {speaker_id: "spk_tr_037", split: "train", gender: "male", age_band: "30s", speaker_seed: 10137, ref_audio: null, voice_caption: "少し早口なエンジニア風の30代男性の声", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.96, 1.16]}
+  - {speaker_id: "spk_tr_038", split: "train", gender: "female", age_band: "30s", speaker_seed: 10138, ref_audio: null, voice_caption: "穏やかで聞き取りやすい30代女性の声", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.88, 1.08]}
+  - {speaker_id: "spk_tr_039", split: "train", gender: "male", age_band: "20s", speaker_seed: 10139, ref_audio: null, voice_caption: "低音寄りでクールな20代男性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.88, 1.08]}
+  - {speaker_id: "spk_tr_040", split: "train", gender: "female", age_band: "20s", speaker_seed: 10140, ref_audio: null, voice_caption: "弾むような明るい20代女性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.94, 1.14]}
+  - {speaker_id: "spk_tr_041", split: "train", gender: "male", age_band: "40s", speaker_seed: 10141, ref_audio: null, voice_caption: "柔らかいバリトン気味の40代男性の声", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.88, 1.06]}
+  - {speaker_id: "spk_tr_042", split: "train", gender: "female", age_band: "40s", speaker_seed: 10142, ref_audio: null, voice_caption: "落ち着いた中音域の40代女性の声", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.88, 1.06]}
+  - {speaker_id: "spk_tr_043", split: "train", gender: "male", age_band: "30s", speaker_seed: 10143, ref_audio: null, voice_caption: "自然な関西イントネーション気味の30代男性の声", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.92, 1.12]}
+  - {speaker_id: "spk_tr_044", split: "train", gender: "female", age_band: "20s", speaker_seed: 10144, ref_audio: null, voice_caption: "少しハスキーで親しみやすい20代女性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.90, 1.10]}
+  - {speaker_id: "spk_tr_045", split: "train", gender: "male", age_band: "50s", speaker_seed: 10145, ref_audio: null, voice_caption: "丁寧で知的な50代男性の声", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.86, 1.04]}
+  - {speaker_id: "spk_tr_046", split: "train", gender: "female", age_band: "50s", speaker_seed: 10146, ref_audio: null, voice_caption: "柔らかく穏やかな50代女性の声", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.86, 1.04]}
+  - {speaker_id: "spk_tr_047", split: "train", gender: "male", age_band: "20s", speaker_seed: 10147, ref_audio: null, voice_caption: "少し高めで元気な20代男性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.94, 1.14]}
+  - {speaker_id: "spk_tr_048", split: "train", gender: "female", age_band: "30s", speaker_seed: 10148, ref_audio: null, voice_caption: "知的でクリアな30代後半女性の声", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.90, 1.08]}
+
+eval_speakers:
+  - {speaker_id: "spk_ev_001", split: "eval", gender: "male", age_band: "20s", speaker_seed: 20201, ref_audio: null, voice_caption: "落ち着いた20代男性の声、やや低めで丁寧", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.90, 1.10]}
+  - {speaker_id: "spk_ev_002", split: "eval", gender: "female", age_band: "20s", speaker_seed: 20202, ref_audio: null, voice_caption: "明るく自然な20代女性の声、クリアな発音", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.92, 1.12]}
+  - {speaker_id: "spk_ev_003", split: "eval", gender: "male", age_band: "30s", speaker_seed: 20203, ref_audio: null, voice_caption: "気さくな30代男性の声、テンポが自然", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.92, 1.10]}
+  - {speaker_id: "spk_ev_004", split: "eval", gender: "female", age_band: "30s", speaker_seed: 20204, ref_audio: null, voice_caption: "落ち着いた30代女性の声、柔らかく聞きやすい", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.88, 1.08]}
+  - {speaker_id: "spk_ev_005", split: "eval", gender: "male", age_band: "40s", speaker_seed: 20205, ref_audio: null, voice_caption: "安心感のある40代男性の声、中低音", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.88, 1.06]}
+  - {speaker_id: "spk_ev_006", split: "eval", gender: "female", age_band: "40s", speaker_seed: 20206, ref_audio: null, voice_caption: "丁寧で温かみのある40代女性の声", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.88, 1.06]}
+  - {speaker_id: "spk_ev_007", split: "eval", gender: "male", age_band: "10s", speaker_seed: 20207, ref_audio: null, voice_caption: "爽やかな10代後半男性の声、軽快", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.94, 1.14]}
+  - {speaker_id: "spk_ev_008", split: "eval", gender: "female", age_band: "10s", speaker_seed: 20208, ref_audio: null, voice_caption: "素直で明るい10代後半女性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.94, 1.14]}
+  - {speaker_id: "spk_ev_009", split: "eval", gender: "male", age_band: "50s", speaker_seed: 20209, ref_audio: null, voice_caption: "重厚感のある50代男性の声、ゆっくりめ", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.84, 1.04]}
+  - {speaker_id: "spk_ev_010", split: "eval", gender: "female", age_band: "50s", speaker_seed: 20210, ref_audio: null, voice_caption: "穏やかで知的な50代女性の声", pitch_semitone_range: [-1.0, 1.0], speaking_rate_range: [0.86, 1.04]}
+  - {speaker_id: "spk_ev_011", split: "eval", gender: "male", age_band: "20s", speaker_seed: 20211, ref_audio: null, voice_caption: "少し早口でフレンドリーな20代男性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.95, 1.15]}
+  - {speaker_id: "spk_ev_012", split: "eval", gender: "female", age_band: "20s", speaker_seed: 20212, ref_audio: null, voice_caption: "控えめで柔らかい20代女性の声", pitch_semitone_range: [-1.5, 1.5], speaking_rate_range: [0.88, 1.08]}
+  - {speaker_id: "spk_ev_013", split: "eval", gender: "male", age_band: "30s", speaker_seed: 20213, ref_audio: null, voice_caption: "ハキハキした30代後半男性の声", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.90, 1.10]}
+  - {speaker_id: "spk_ev_014", split: "eval", gender: "female", age_band: "30s", speaker_seed: 20214, ref_audio: null, voice_caption: "少し低めでクールな30代女性の声", pitch_semitone_range: [-1.2, 1.2], speaking_rate_range: [0.88, 1.08]}
+  - {speaker_id: "spk_ev_015", split: "eval", gender: "male", age_band: "60s", speaker_seed: 20215, ref_audio: null, voice_caption: "優しい60代男性の声、落ち着いた口調", pitch_semitone_range: [-0.8, 0.8], speaking_rate_range: [0.82, 1.00]}
+  - {speaker_id: "spk_ev_016", split: "eval", gender: "female", age_band: "60s", speaker_seed: 20216, ref_audio: null, voice_caption: "温かく上品な60代女性の声", pitch_semitone_range: [-0.8, 0.8], speaking_rate_range: [0.82, 1.00]}

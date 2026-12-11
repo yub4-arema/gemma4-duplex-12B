@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tofu-LLM v0.8 開発計画・設計レビュー（改訂版・全12枚）</title>
+<style>
+:root {
+  --bg: #F3F4F6;
+  --slide: #FFFFFF;
+  --ink: #111827;
+  --ink2: #374151;
+  --mute: #6B7280;
+  --hair: #E5E7EB;
+  --blue: #1D4ED8;
+  --blue-dark: #1E3A8A;
+  --teal: #0F766E;
+  --amber: #92400E;
+  --red: #991B1B;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 28px 16px 64px;
+  background: var(--bg);
+  font-family: "Yu Gothic UI", "Meiryo", "Inter", sans-serif;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+}
+section.slide {
+  width: min(1120px, 100%);
+  min-height: 630px;
+  aspect-ratio: 16 / 9;
+  background: var(--slide);
+  border: 1px solid #D1D5DB;
+  box-shadow: 0 8px 24px rgba(17,24,39,0.08);
+  padding: 40px 52px 32px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: relative;
+}
+section.slide.cover {
+  background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%);
+  color: #FFFFFF;
+}
+.slide-head {
+  border-bottom: 2px solid var(--ink);
+  padding-bottom: 10px;
+  margin-bottom: 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.slide-head h2 {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+.slide-num {
+  font-family: Consolas, monospace;
+  font-size: 13px;
+  color: var(--mute);
+  white-space: nowrap;
+}
+.cover .slide-num { color: #93C5FD; }
+.cover h1 {
+  margin: 0 0 18px;
+  font-size: clamp(28px, 4vw, 44px);
+  line-height: 1.2;
+}
+.cover .sub {
+  font-size: clamp(16px, 2vw, 20px);
+  color: #DBEAFE;
+  line-height: 1.55;
+  max-width: 840px;
+}
+.cover .meta {
+  font-family: Consolas, monospace;
+  font-size: 13.5px;
+  color: #93C5FD;
+  border-top: 1px solid rgba(255,255,255,0.25);
+  padding-top: 14px;
+}
+.body { flex: 1; display: flex; flex-direction: column; justify-content: flex-start; gap: 12px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+.kpi { border-top: 3px solid var(--blue); padding-top: 10px; }
+.kpi.teal { border-top-color: var(--teal); }
+.kpi .val { font-size: 30px; font-weight: 700; color: var(--blue-dark); line-height: 1.2; }
+.kpi.teal .val { color: var(--teal); }
+.kpi .lbl { font-size: 13px; color: var(--ink2); margin-top: 5px; line-height: 1.45; }
+h3 { margin: 0 0 6px; font-size: 16.5px; color: var(--blue-dark); }
+p { margin: 0 0 6px; font-size: 14.5px; line-height: 1.6; color: var(--ink2); }
+ul, ol { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.58; color: var(--ink2); }
+li { margin-bottom: 5px; }
+code { font-family: Consolas, monospace; font-size: 12.5px; background: #EFF6FF; color: var(--blue-dark); padding: 1px 5px; }
+.table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.45; min-width: 560px; }
+th { text-align: left; border-bottom: 2px solid var(--ink); padding: 6px 8px 6px 0; font-size: 12px; color: var(--ink); }
+td { border-bottom: 1px solid var(--hair); padding: 6px 8px 6px 0; vertical-align: top; color: var(--ink2); }
+.mono { font-family: Consolas, monospace; white-space: nowrap; }
+.bad { color: var(--red); font-weight: 700; }
+.good { color: var(--teal); font-weight: 700; }
+.tbd { color: var(--amber); font-weight: 700; }
+.foot {
+  font-size: 12px;
+  color: var(--mute);
+  border-top: 1px solid var(--hair);
+  padding-top: 8px;
+  margin-top: 12px;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* モバイル・狭幅でも切れずに読めるレスポンシブ対応 */
+@media screen and (max-width: 900px) {
+  body { padding: 14px 10px 40px; gap: 18px; }
+  section.slide {
+    aspect-ratio: auto;
+    min-height: 0;
+    height: auto;
+    overflow: visible;
+    padding: 24px 20px 20px;
+  }
+  .slide-head { flex-direction: column; gap: 4px; }
+  .slide-head h2 { font-size: 20px; }
+  .grid-3, .grid-2 { grid-template-columns: 1fr; gap: 14px; }
+  .kpi .val { font-size: 24px; }
+  .foot { flex-direction: column; gap: 2px; }
+}
+
+@media print {
+  @page { size: A4 landscape; margin: 0; }
+  body { background: #fff; padding: 0; gap: 0; }
+  section.slide { width: 100vw; height: 100vh; aspect-ratio: auto; border: none; box-shadow: none; page-break-after: always; overflow: hidden; }
+}
+</style>
+</head>
+<body>
+
+<section class="slide cover">
+  <div class="slide-num">TOFU-LLM v0.8 ARCHITECTURE REVIEW (REV.2)</div>
+  <div>
+    <h1>Tofu-LLM v0.8 開発計画・設計レビュー</h1>
+    <p class="sub">v0.7 の延命をやめ、<code>v08/</code> 完全隔離で「応答初音 &le; 600ms（狙い 500ms）」のリアルタイム日本語全二重対話を一から組み直す</p>
+  </div>
+  <div class="meta">Gemma 4 12B · Protocol v3 · Zero Shadow VAD · RTX 5070 Ti (16GB WDDM) · 2026-12-10</div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>1. エグゼクティブサマリ：なぜ v0.7 の修正ではなく一から作り直すのか</h2><span class="slide-num">02 / 12</span></div>
+  <div class="body">
+    <div class="grid-3">
+      <div class="kpi"><div class="val">&le; 600 ms</div><div class="lbl">v0.8 応答初音目標（狙い 500 ms。v0.7 実測 1,200–2,000 ms から大幅短縮）</div></div>
+      <div class="kpi teal"><div class="val">0 依存</div><div class="lbl"><code>v08/</code> 完全隔離空間で v0.4–v0.7 旧データ・旧ハーネスを遮断</div></div>
+      <div class="kpi"><div class="val">Gate 0–4</div><div class="lbl">自動監査＋統計的検出力確保＋1.0×実時間耐久＋全尺人間聴取まで非宣言</div></div>
+    </div>
+    <p style="margin-top:8px;">v0.7 で体感した<strong>「返答が遅い・会話がずっと被る」</strong>原因はモデル能力不足ではなく、以下の二重ボトルネックによる構造欠陥だった。</p>
+    <ul>
+      <li><strong>データ構造の欠陥</strong>：完了発話に毎回 <code>450–1,100ms</code> の人工無音を付けたため「0.5秒黙るまで返さない」癖がついた（本物の2人連続会話は 0件）。</li>
+      <li><strong>ランタイム構造の欠陥</strong>：単一 <code>self._lock</code> が PCM取込・LLM生成・全句TTS合成完了までブロックし、<code>probe_interval_s=0.6s</code> と相まって割り込み不能になっていた。</li>
+    </ul>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan (Rev.2)</span><span>2026-12-10</span></div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>2. v0.7 真因分析①：衛星通話ループを生んだリアルタイム構造</h2><span class="slide-num">03 / 12</span></div>
+  <div class="body">
+    <div class="grid-2">
+      <div>
+        <h3>学習データ <code>train_v07.jsonl</code>（3,759件）の実態</h3>
+        <ul>
+          <li>実肉声（ReazonSpeech 1人語り単発）：<strong>53.0%</strong>（1,992件）</li>
+          <li>合成 TTS（v0.4/v0.5 遺産）：<strong>17.7%</strong>（~665件）</li>
+          <li>合成環境音（<code>ACT_IDLE</code>）：<strong>29.3%</strong>（1,102件）</li>
+          <li><span class="bad">本物の2人連続会話・実重なり音声：0件</span></li>
+          <li><code>ACT_SPEAK</code> 末尾に毎回 <code>450–1,100ms</code> 人工無音 vs <code>ACT_LISTEN</code> は <code>0–80ms</code> ブツ切り → 無音タイマー依存を学習。</li>
+        </ul>
+      </div>
+      <div>
+        <h3>直列に積み上がる 1.2–2.0 秒遅延</h3>
+        <ol>
+          <li>データ由来・末尾無音待ち：<strong>+450–600 ms</strong></li>
+          <li>プローブ周期（<code>probe_interval_s=0.6s</code>）：<strong>+300–600 ms</strong></li>
+          <li>11文字文節溜め込み＋TTS合成：<strong>+450–800 ms</strong></li>
+          <li><code>demo/lv1_session.py:544</code> で全句TTS完了まで <code>self._lock</code> 保持 → 再生中の割り込み検知が物理的にブロック＋<code>ACT_YIELD=0%</code>。</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan</span><span>実コード検証済み（build_v07_dataset.py / lv1_session.py）</span></div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>3. v0.7 真因分析②：敵対的監査で露呈した5大欠陥</h2><span class="slide-num">04 / 12</span></div>
+  <div class="body">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>#</th><th>欠陥箇所</th><th>実害（ep1.0 BF16）</th><th>v0.8 での根本封鎖</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">1</td><td><code>eval_v07_gates.py:246-262</code> 欠損WAV無音補完</td><td><code>tool</code> 18/20・<code>playing_bc</code> 11/20 が空ターン評価</td><td>欠損WAVは即 <code>FileNotFoundError</code>＋<code>v08/eval/</code> 自己完結</td></tr>
+          <tr><td class="mono">2</td><td><code>build_v07_dataset.py:1185-1223</code> 1ターン評価</td><td>学習は全511件 Turn&ge;1 なのに評価だけ Turn 0 → <code>yield 0%</code></td><td><code>EVT_PLAYING</code> は学習・評価とも必ず 2ターン以上</td></tr>
+          <tr><td class="mono">3</td><td><code>build_v07_dataset.py:456-460</code> 排他分岐</td><td><code>playing_at + listen</code> が <code>2/511</code>（0.39%）のみ</td><td>実短相槌＋合成で <code>playing+listen &ge; 25%</code> を強制監査</td></tr>
+          <tr><td class="mono">4</td><td>ツール偏り &amp; 負例希釈（<code>:806</code>）</td><td>汎用 <code>0/305</code>・タグ無 <code>0/305</code>・無発火 <code>76.4%</code> → <code>tool 0%</code></td><td>汎用40%・タグ無35%・無発火 &le;40%・ID 48 重み 3.0</td></tr>
+          <tr><td class="mono">5</td><td>Gate 1 崩壊見逃し（<code>:287,322-331</code>）</td><td>Persona-Swap <code>4/15</code> 崩壊（<code>&lt;unused6&gt;&lt;unused10&gt;</code> ループ）</td><td><code>ProtocolV3FSM</code> で物理禁止＋ループ/トークン漏れ検知追加</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan</span><span>3エージェント監査＋Claude Code独立レビュー照合済み</span></div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>4. 敵対的レビューで潰した5つの落とし穴（初期案 → v0.8 設計方針）</h2><span class="slide-num">05 / 12</span></div>
+  <div class="body">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>#</th><th>初期案（そのまま進むと破綻）</th><th>敵対的レビューの指摘</th><th>v0.8 設計方針（要実測は明記）</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">1</td><td><code>Q5_K_M</code> + <code>ngl=42</code>（CPU 6層）</td><td>DDR5律速で 25–45 ms/tok・0.20sプローブが計算過負荷</td><td><code>L0–12 Q8_0</code> + <code>L13–47 Q4_K_M</code>（~8GiB）全48層GPU案。<span class="tbd">速度（推定80–110 tok/s）と品質は Phase 1 / Gate 3 で要実測</span></td></tr>
+          <tr><td class="mono">2</td><td><code>self._lock</code> の単純解除</td><td><code>llama_context</code> 非スレッドセーフでKV破壊＋<code>ACT_LISTEN</code> 汚染</td><td class="good">単一スレッド <code>LLMWorker</code> Actor化＋TTSのみ非同期＋毎回 <code>seq_rm</code> 破棄</td></tr>
+          <tr><td class="mono">3</td><td>無条件 <code>5–7文字</code> フラッシュ</td><td>日本語ピッチ崩壊＋2句目待ち無音フリーズ</td><td class="good">通常文 <code>10–14文字</code> 維持＋相槌専用 Zero-Latency Filler Bank（0ms再生）</td></tr>
+          <tr><td class="mono">4</td><td><code>L0–15</code>+<code>embed_audio</code> 完全凍結前提</td><td>100–250ms の言い淀み韻律を分離できるか未検証</td><td><span class="tbd">Phase 0 で凍結 <code>L15</code> 線形プローブ実測</span>＋Hard Negative学習＆<strong>トークン確信度のみ</strong>の制御（無音計測＝Shadow VAD は禁止）</td></tr>
+          <tr><td class="mono">5</td><td>Phase 1 で <code>v0.7-ep1</code> の賢さを検証</td><td>v0.7 は 0.6s・長無音前提のため OOD 崩壊し遅延/精度を測れない</td><td class="good"><strong>Forced-Decision Harness</strong> を導入し、純粋なシステム遅延・Cancel・FSM・VRAM のみ Pass/Fail 判定</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan</span><span>Adversarial Plan Reviewer 全5項目を反映・Zero Shadow VAD 厳守</span></div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>5. v08 完全隔離アーキテクチャとモジュール境界</h2><span class="slide-num">06 / 12</span></div>
+  <div class="body">
+    <div class="grid-2">
+      <div>
+        <h3>独立ディレクトリ <code>tofu-llm/v08/</code></h3>
+        <ul>
+          <li><code>v08/docs/</code>：マスター計画書・ランタイム仕様・監査記録・本スライド</li>
+          <li><code>v08/src/</code>：独立7モジュール（<code>schema.py</code>, <code>protocol.py</code>, <code>fsm.py</code>, <code>runtime_config.py</code>, <code>llama_engine.py</code>, <code>tts_worker.py</code>, <code>session_manager.py</code>）</li>
+          <li><code>v08/scripts/</code>・<code>configs/</code>・<code>data/</code>・<code>eval/</code>・<code>outputs/</code></li>
+        </ul>
+      </div>
+      <div>
+        <h3>遮断ルール vs 継承資産 vs 未検証仮説</h3>
+        <ul>
+          <li><span class="bad">import 全面禁止</span>：<code>tofu_llm.data.*</code> / <code>demo.*</code> / <code>eval.*</code> / <code>data/audio/synth-*</code> / Shadow VAD</li>
+          <li><span class="good">検証済み継承</span>：Protocol v3（v2分岐除去）、40ms 逐次KV追記コア、<code>swa_full=True</code>（KVロールバック必須）</li>
+          <li><span class="tbd">設計仮説・要実測（Phase 1 / Gate 3）</span>：<code>L0–12 Q8_0</code> + <code>L13–47 Q4_K_M</code> 量子化構成、WDDM 下での全48層GPU速度・VRAM収容</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan</span><span>未実測項目と検証済み資産を厳密分離</span></div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>6. 周辺ランタイム確定仕様：3レーン非同期 ＆ ProtocolV3FSM</h2><span class="slide-num">07 / 12</span></div>
+  <div class="body">
+    <div class="grid-3">
+      <div class="kpi"><h3 style="margin-bottom:6px;">Lane A: Audio Ingest</h3><p><code>_ingest_lock</code>。200ms PCM を &lt;0.5ms で非ブロッキング格納。再生中状態と既再生テキスト（watermark）を管理。</p></div>
+      <div class="kpi"><h3 style="margin-bottom:6px;">Lane B: LLM Worker</h3><p><code>_kv_lock</code> + 単一スレッド。<code>llama_context</code> 排他所有。固定 <code>0.25–0.30s</code> プローブ（Zero Shadow VAD）。<code>&lt;turn|&gt;</code> で即ロック解放。</p></div>
+      <div class="kpi teal"><h3 style="margin-bottom:6px;">Lane C: Async TTS</h3><p><code>_kv_lock</code> 完全外側。<code>SpeechCancelToken</code> で <code>ACT_YIELD</code> 時に httpx を即 abort → Lane B が既再生末尾へ原子的 KV ロールバック。</p></div>
+    </div>
+    <p style="margin-top:8px;"><strong><code>ProtocolV3FSM</code>（<code>sample_next_token</code> 最終段・&lt;0.05ms/tok）</strong>：<code>available_tags=[]</code> 時に <code>TAG_START(16)</code> を物理禁止し無限ループを0件化。Gate 1 ASR 評価パスは <code>fsm=None</code> で完全無制約を維持。</p>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan</span><span>Runtime Architect 実コード精査仕様</span></div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>7. データセット設計契約（割合・品質の 5 大必須条件）</h2><span class="slide-num">08 / 12</span></div>
+  <div class="body">
+    <ol>
+      <li><strong>主食を本物の日本語2人会話へ切替</strong>：ReazonSpeech は聴解保護の ASR Replay（約15%）に限定し、対話本体は自然な掛け合い・短いターン交代・相槌・言い淀みを含む2話者対話で構成。</li>
+      <li><strong>無音タイマー学習の廃止</strong>：<code>ACT_SPEAK</code> は実会話の自然な短い間（<code>0–300ms</code> 帯中心）に対し、<code>ACT_LISTEN</code> へ途中の言い淀みポーズ（<code>えーと…</code>、<code>〜なんですけど、</code>）を Hard Negative 重点配分。</li>
+      <li><strong>本物の重なり波形で <code>EVT_PLAYING</code> 学習</strong>：必ず Turn &ge; 1。再生音声（エコー残渣含む）＋ユーザー音声の重なりで <code>ACT_YIELD &ge; 35%</code>・<code>playing+listen &ge; 25%</code> を均衡。</li>
+      <li><strong>汎用ペルソナ・タグ無し・ツール均衡</strong>：汎用＆<code>available_tags=[]</code> &ge; 35%、汎用ツール 40%、無発火負例 &le; 40%。</li>
+      <li><strong>学習前 <code>--strict-v08-audit</code> 強制ブロック</strong>：全WAV実在100%・train/eval非重複・Protocol v3純度・<code>len &le; 4096</code> を検証し、1件違反で <code>exit 1</code>。</li>
+    </ol>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan</span><span>「何から作るか」「どう切り出すか」は次の2枚で定義</span></div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>8. データ調達戦略：3層構成とライセンス管理</h2><span class="slide-num">09 / 12</span></div>
+  <div class="body">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>層</th><th>ソース構成</th><th>役割と強み</th><th>入手・ライセンス注意点（Phase 2 必須確認）</th></tr></thead>
+        <tbody>
+          <tr><td class="mono"><strong>Layer 1</strong><br>実会話コーパス</td><td>オープン日本語2人会話（J-CHAT / CSJ / CEJC 等を Phase 2 で選定）</td><td>本物の自然なターン交代・言い淀み・相槌・重なりの主食（量と多様性）</td><td>商用可否・再配布制限・話者分離/タイムスタンプ精度を<strong>ダウンロード前に規約確認</strong>し、使用不可コーパスは除外</td></tr>
+          <tr><td class="mono"><strong>Layer 2</strong><br>自前収録</td><td>実マイク / Discord 2ch 分離通話録音（雑談・割込・ツール依頼）</td><td>本番マイク音響（残響・近接効果・環境雑音）＋意図的な割り込み・言いさし Hard Negative</td><td>収録参加者の同意取得、話者ID/録音環境のメタデータ記録、eval 用話者は train から完全分離</td></tr>
+          <tr><td class="mono"><strong>Layer 3</strong><br>実タイミング合成</td><td>Layer 1/2 から抽出した実会話タイミングに TTS（Irodori 等）を適用</td><td>実会話だけでは不足する<strong>ツール発火・汎用ペルソナ・<code>available_tags=[]</code></strong> の希少カテゴリ補完</td><td>人工450–1,100ms無音パディング禁止。必ず実会話のギャップ分布・実重なりミックスを再現する</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan</span><span>追加スライド①：データ調達 3層構成</span></div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>9. 実会話からのラベル導出規則（4行動の決定論的切り出し）</h2><span class="slide-num">10 / 12</span></div>
+  <div class="body">
+    <p>2ch 分離（A=User, B=AI役）または単語タイムスタンプ付き実会話から、人手の主観や固定無音タイマーに頼らず、<strong>「相手が次に実際どう反応したか」</strong>を基準に 4行動を決定論的に切り出す。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>切り出しラベル</th><th>会話上の観測事実（2ch タイムライン）</th><th>ウィンドウ切り出し規則</th><th>狙い・注意点</th></tr></thead>
+        <tbody>
+          <tr><td class="mono"><strong>ACT_SPEAK</strong></td><td>A の発話後、B が実質的な返答を開始</td><td>B 発話開始直前（A 終了後 <code>0–300ms</code> の実ギャップ含む）までをカット</td><td>人工無音を足さず、実会話の自然な間で返答開始を学習</td></tr>
+          <tr><td class="mono"><strong>ACT_LISTEN</strong></td><td>A が発話継続中（文途中 or 言い淀みポーズ後に A が再開）</td><td>① A 発話途中の活性区間（末尾無音0ms）<br>② A の言い淀みポーズ中（<code>200–400ms</code> 無音後に A 再開）</td><td>「無音がある＝完了」のショートカットを破壊し韻律・統語未完を学習</td></tr>
+          <tr><td class="mono"><strong>ACT_BACKCHANNEL</strong><br>/ <code>playing+listen</code></td><td>① A 発話中に B が短相槌（&le;1.0s）を打つ<br>② B 発話中に A が短相槌を打ち、B は止まらず継続</td><td>① A 発話の節切れ目で B 相槌を <code>ACT_BACKCHANNEL</code><br>② B 再生中＋A 短相槌の重なり窓を <code>EVT_PLAYING → ACT_LISTEN</code></td><td>再生中に相槌で誤停止しない能力を実波形で学習</td></tr>
+          <tr><td class="mono"><strong>ACT_YIELD</strong></td><td>B 発話中に A が実質発話を被せ、B が途中で発話を停止（譲歩）</td><td>B 再生中（Turn&ge;1）＋A 割込発話の重なり開始〜B 停止直前をカット</td><td>再生中エコー残渣＋相手声の重なりで即停止を学習</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan</span><span>追加スライド②：実会話ラベル導出規則</span></div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>10. 学習レシピ ＆ Gate 0–4 厳格合格基準（検出力強化版）</h2><span class="slide-num">11 / 12</span></div>
+  <div class="body">
+    <p><strong>学習レシピ</strong>：BF16 LoRA (<code>r=16, α=16</code>), <code>weight_decay=0.01</code>, <code>token_lr=1.5e-4</code>, <code>kl_beta=0.02</code>, <code>decision_loss_weight=2.0</code>, <code>tool_call(ID 48)=3.0</code>, <code>1.5 ep</code>（凍結範囲は Phase 0 線形プローブ結果で確定）。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Gate</th><th>v0.7 実績 (ep1.0 BF16)</th><th>v0.8 必須合格基準（サンプル規模・CI 強化）</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Gate 0</strong> 単体・監査</td><td>38/38 PASS</td><td class="good">FSM・ロック分離・<code>--strict-v08-audit</code> 100% PASS / Shadow VAD 0件</td></tr>
+          <tr><td><strong>Gate 1</strong> 実肉声・人格</td><td>Live 0.2366 / Swap 4/15 崩壊</td><td class="good">Live &le; 0.20 (070 &le; 0.25) / Reazon &le; Base+1.5pp / 崩壊・漏れ 0件</td></tr>
+          <tr><td><strong>Gate 2</strong> 制御</td><td>150件（~20件/カテゴリで1件差反転）</td><td class="good"><strong>各カテゴリ &ge; 100件（計 &ge; 700件）＋Wilson 95% CI 併記</strong>：idle &ge;95% / listen &ge;90% / speak &ge;90% / bc &ge;90% / yield &ge;85% / tool &ge;95%</td></tr>
+          <tr><td><strong>Gate 3</strong> GGUF劣化</td><td><span class="tbd">未実施（WDDM OOM）</span></td><td class="good"><code>L0–12 Q8_0 + L13–47 Q4_K_M</code> vs BF16: &Delta;CER &le; +0.5pp / 一致 &ge; 95%（初実測）</td></tr>
+          <tr><td><strong>Gate 4</strong> 実時間耐久</td><td>v0.6: 815ms / ループ多発</td><td class="good">562.8s 模擬面接＋ライブ雑談：<strong>応答初音 &le; 600ms（狙い 500ms）</strong>・全異常 0件＋全尺人間聴取</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan</span><span>Gate 2 は 700件規模＋95% CI で統計的検出力を担保</span></div>
+</section>
+
+<section class="slide">
+  <div class="slide-head"><h2>11. 5フェーズ実行ロードマップ ＆ Go / No-Go 判定</h2><span class="slide-num">12 / 12</span></div>
+  <div class="body">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Phase</th><th>作業内容（実行環境）</th><th>次へ進む Go / No-Go 判定</th></tr></thead>
+        <tbody>
+          <tr><td class="mono"><strong>Phase 0</strong><br>隔離・診断</td><td><code>v08/</code> 隔離、ID 6..17 L2ノルム、<code>live_mic_070</code> 0.3s余白、凍結 <code>L15</code> 韻律線形プローブ（CPU）</td><td>レガシー参照0件・凍結層の韻律分離能が数値確定</td></tr>
+          <tr><td class="mono"><strong>Phase 1</strong><br>ランタイム先行</td><td><code>v08/src/</code> 7モジュール＋Filler Bank＋<strong>Forced-Decision Harness</strong> 実装＋全48層GPU速度/VRAM初実測（ローカル）</td><td>既存 GGUF でスレッド安全・FSM 0エラー・Cancel停止ms・WDDM全層GPU実測 PASS</td></tr>
+          <tr><td class="mono"><strong>Phase 2</strong><br>データ調達・構築</td><td>コーパス選定 → <strong>入手・ライセンス確認 → 自前収録（2ch実マイク/通話）</strong> → ラベル導出 → 自己完結 <code>v08/eval/</code>（&ge;700件）構築（ローカル＋UEC CPU）</td><td>ライセンス問題0件・<code>--strict-v08-audit</code> 全項目 PASS（1件違反で学習禁止）</td></tr>
+          <tr><td class="mono"><strong>Phase 3</strong><br>学習・G1–3</td><td>UEC <code>gpu01</code>（最大 <strong>10× RTX A4000</strong> / 空きに応じ 8–10 GPU FSDP1）BF16 LoRA 1.5ep → GGUF量子化＆Gate 1–3 検証</td><td>Gate 1・2（&ge;700件＋95%CI）・3（初実測）全指標クリア</td></tr>
+          <tr><td class="mono"><strong>Phase 4</strong><br>Gate 4 耐久</td><td>ローカル RTX 5070 Ti 1.0×実時間連続耐久＋全尺人間聴取レビュー（ローカル GPU）</td><td>応答初音 &le; 600ms（狙い500ms）・全異常 0件で初めてリリース判定</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="foot"><span>Tofu-LLM v0.8 Master Plan (Rev.2)</span><span>v08/docs/v08-slides.html</span></div>
+</section>
+
+</body>
+</html>
