@@ -2,7 +2,7 @@
 import glob, json, re, collections, sys
 bad = collections.Counter(); n = turns = 0; rows = []
 NG = re.compile(r"[「」『』（）()\[\]【】※・★☆♪〜~…\*#]|[\U0001F300-\U0001FAFF]|\d{2,}-\d{2,}")
-for f in sorted(glob.glob("scripts_raw/*.jsonl")):
+for f in sys.argv[1:] or ["scripts_v1.jsonl"]:
     for i, line in enumerate(open(f, encoding="utf-8"), 1):
         try: d = json.loads(line)
         except Exception as e: bad["json"] += 1; print("JSON NG", f, i); continue
