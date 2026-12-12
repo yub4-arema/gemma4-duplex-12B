@@ -56,6 +56,9 @@ def candidates(seg):
             continue
         if a["text"].rstrip("、").endswith(COMPLETE):
             continue
+        # 文末の記号（。！？ など）や笑いの「w」で終わるものは、言い終わって聞こえる（間の LISTEN から外す。2026-12-12 の読み直しで追加）
+        if a["text"].rstrip().endswith(("。", "！", "？", "!", "?", "w", "W", "…", "ー")):
+            continue
         # 字起こしと音声が合わない候補を外す（28 秒の音声に 17 音素の字など。私の決め）:
         # 長さは 12 秒以下、音素の数は 1 秒あたり 4〜16（通常の話し言葉はおよそ 7〜12）
         dur = a["end"] - a["start"]

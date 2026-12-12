@@ -18,6 +18,7 @@ sys.path.insert(0, str(V08))
 import lib_acoustics as la  # noqa: E402
 
 SR = la.SR  # 16 kHz
+TARGET_RMS = 0.1  # 発話の RMS（約 −20 dBFS）。全判定で同じ（私の決め）
 
 
 def speech_span(wav: np.ndarray, frame_ms: float = 10.0, rel_db: float = -35.0):
@@ -84,6 +85,12 @@ def finish_point(speech: np.ndarray, pause_ms: float, rng: np.random.Generator, 
     返り値: (音, 条件)。音は 16 kHz float、部屋の音で全区間を埋める（デジタルゼロなし）。"""
     cond = cond or pick_profile(rng)
     x = speech.astype(np.float32)
+    # 発話の音量をすべての判定で同じ RMS にそろえる（私の決め。2026-12-12）。
+    # 揃えないと、切った発話の音量の違いが末尾の部屋の音の大きさに出て、判定の手がかりになるため（検査 2）
+    nz = x[x != 0]
+    if nz.size:
+        x = x * (TARGET_RMS / max(float(np.sqrt(np.mean(nz.astype(np.float64) ** 2))), 1e-6))
+        x = np.clip(x, -1.0, 1.0).astype(np.float32)
     peak_rms = float(np.sqrt(np.mean(x[x != 0] ** 2))) if np.any(x != 0) else 1e-3
     x = la.band_limit(x, cond["hp_hz"], cond["lp_hz"])
     x = la.apply_synth_rir(x, cond["rt60_s"], cond["wet"], rng)

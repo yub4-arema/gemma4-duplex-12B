@@ -167,7 +167,10 @@ def check_shortcut(rows, pairs, audio_root):
             continue
         f = logreg_fit(X[tr], y[tr])
         a_ev = auc(f(X[ev]), y[ev])
-        out[f"{a}_vs_{b}"] = dict(status="PASS" if a_ev <= 0.55 else "FAIL", auc_eval=round(a_ev, 3), n_eval=int(ev.sum()))
+        # 両側で見る: AUC が 0.45 を下回る（符号が逆の近道）も近道。max(AUC, 1-AUC) ≤ 0.55
+        strength = max(a_ev, 1 - a_ev)
+        out[f"{a}_vs_{b}"] = dict(status="PASS" if strength <= 0.55 else "FAIL", auc_eval=round(a_ev, 3),
+                                  discriminability=round(strength, 3), n_eval=int(ev.sum()))
     return out
 
 

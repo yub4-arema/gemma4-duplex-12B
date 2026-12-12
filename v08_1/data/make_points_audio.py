@@ -29,6 +29,7 @@ import align_lib as al  # noqa: E402
 import synth_points_utts as sp  # noqa: E402
 
 SR = lp.SR
+MIN_BARGE_CHARS = 6  # 割り込みの最低の字数（私の決め）
 TTS = V08_1 / "work" / "tts"
 OUT = V08_1 / "work" / "points"
 DOMAIN = {}
@@ -68,7 +69,7 @@ def playback(index, ai_voice, ai_text, n_samples):
     return np.concatenate([y, np.zeros(n_samples - len(y), dtype=np.float32)])
 
 
-def make_one(r, index, rng, ref_rms):
+def make_one(r, index, rng, ref_rms, bc_durs=None):
     cond = lp.pick_profile(rng)
     info = {}
     act, kind = r["action"], r["kind"]
@@ -96,8 +97,40 @@ def make_one(r, index, rng, ref_rms):
         speech, dur, start, t_cut = cut_by_alignment(u, r["utt"], r["heard"])
         info.update(cut_t=round(t_cut, 3))
     elif kind == "barge":
+        # 割り込みの発話は、相槌（LISTEN 再生中）と長さを揃えるため、頭の一部で切る（PLAN §4.2:「聞こえた部分で
+        # 割り込みと分かる位置で切る」）。目標の長さは相槌の発話長の分布から引く（検査 2 の近道を防ぐため。私の決め）。
         u = tts16(index, r["user_speaker"], r["utt"])
-        speech = lp.trim_to_speech(u)
+        target = rng.choice(bc_durs) if bc_durs else None
+        if target is not None:
+            full = lp.trim_to_speech(u)
+            segs, _ = al.align(u, r["utt"])
+            real = [(a_, b_, p_) for a_, b_, p_ in segs if p_ != "pau"]
+            # 実質的な内容を含むよう、最低 MIN_BARGE_CHARS 字は残す（PLAN §4.2「実質的な内容を言い始めた」。私の決め）
+            k_min = len([p_ for p_ in al.phones_of(r["utt"][:MIN_BARGE_CHARS]) if p_ != "pau"])
+            if 0 < k_min <= len(real):
+                target = max(target, real[k_min - 1][1] - real[0][0])
+            k_target = None
+            for k in range(1, len(real) + 1):
+                if real[k - 1][1] - real[0][0] >= target:
+                    k_target = k; break
+            if k_target is not None and k_target < len(real):
+                text = r["utt"]
+                best = None
+                for c_ in range(1, len(text)):
+                    kk = len([p_ for p_ in al.phones_of(text[:c_]) if p_ != "pau"])
+                    if best is None or abs(kk - k_target) < abs(best[1] - k_target):
+                        best = (c_, kk)
+                if best is not None:
+                    heard_cut = text[:best[0]]
+                    speech, _, _, t_cut = cut_by_alignment(u, text, heard_cut)
+                    speech = np.asarray(speech, dtype=np.float32)
+                    info.update(heard=heard_cut, barge_cut=True)
+                else:
+                    speech = full
+            else:
+                speech = full
+        else:
+            speech = lp.trim_to_speech(u)
     elif kind == "backchannel":
         u = tts16(index, r["user_speaker"], r["utt"])
         speech = lp.trim_to_speech(u)
@@ -160,6 +193,16 @@ def apply_yodas(points, rng):
     return kept + added, len(drop_ids)
 
 
+def backchannel_durations(points, index):
+    """相槌（再生中）の発話長（トリム後・秒）の一覧。割り込みの長さをこれに合わせる。"""
+    out = []
+    for r in points:
+        if r.get("kind") == "backchannel" and r.get("utt"):
+            u = tts16(index, r["user_speaker"], r["utt"])
+            out.append(len(lp.trim_to_speech(u)) / SR)
+    return out
+
+
 def speech_ref_rms(points, index):
     """IDLE の部屋の音の基準（発話 RMS の中央値）。最初の 300 件の発話で測る。"""
     vals = []
@@ -186,6 +229,7 @@ def main():
     scripts = {json.loads(l)["id"]: json.loads(l) for l in open(HERE / "scripts_v4.jsonl", encoding="utf-8")}
     index = load_index()
     ref_rms = speech_ref_rms(points, index)
+    bc_durs = backchannel_durations(points, index)
     manifest, failed = [], []
     todo = points[: a.limit] if a.limit else points
     for n, r in enumerate(todo):
@@ -195,7 +239,7 @@ def main():
                 y, cond, info = make_yodas(r, rng)
                 user_only = None
             else:
-                y, cond, info, user_only = make_one(r, index, rng, ref_rms)
+                y, cond, info, user_only = make_one(r, index, rng, ref_rms, bc_durs)
         except Exception as e:  # 失敗は数えて報告する（黙って捨てない）
             failed.append(dict(pid=r["pid"], err=str(e)))
             continue
@@ -207,8 +251,8 @@ def main():
                    wav_user_only=(f"work/points_user_only/{r['split']}/{r['pid']}.wav" if user_only is not None else None),
                    pause_ms=r.get("pause_ms"), user_speaker=r.get("user_speaker"), ai_speaker=r.get("ai_speaker"),
                    domain=r.get("domain") or (scripts[r["conv"]]["domain"] if r.get("conv") in scripts else None),
-                   conv=r.get("conv"), turn=r.get("turn"), utt=r.get("utt"), heard=r.get("heard"),
-                   sec=round(len(y) / SR, 3), cond={k: round(v, 3) for k, v in cond.items()}, **info)
+                   conv=r.get("conv"), turn=r.get("turn"), utt=r.get("utt"), heard=info.get("heard", r.get("heard")),
+                   sec=round(len(y) / SR, 3), cond={k: round(v, 3) for k, v in cond.items()}, **{k: v for k, v in info.items() if k != "heard"})
         manifest.append(row)
         if n % 200 == 0:
             print(n, len(todo), flush=True)

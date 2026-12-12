@@ -1,0 +1,1811 @@
+{
+ "SPEAK": [
+  {
+   "pid": "SPEAK_train_0200",
+   "cls": "SPEAK",
+   "heard": "せやねん、主人公の服、今見たらちょっと笑ってまうわ",
+   "utt": "せやねん、主人公の服、今見たらちょっと笑ってまうわ"
+  },
+  {
+   "pid": "SPEAK_train_0008",
+   "cls": "SPEAK",
+   "heard": "わかりました。じゃあ、少しだけ持っていこうと思います",
+   "utt": "わかりました。じゃあ、少しだけ持っていこうと思います"
+  },
+  {
+   "pid": "SPEAK_train_0301",
+   "cls": "SPEAK",
+   "heard": "はい、よろしくお願いします",
+   "utt": "はい、よろしくお願いします"
+  },
+  {
+   "pid": "SPEAK_train_0123",
+   "cls": "SPEAK",
+   "heard": "宿のキャンセルは、どのくらい前まで無料なのかな",
+   "utt": "宿のキャンセルは、どのくらい前まで無料なのかな"
+  },
+  {
+   "pid": "SPEAK_train_0167",
+   "cls": "SPEAK",
+   "heard": "ほな、夜遅いから、タクシーにするわ",
+   "utt": "ほな、夜遅いから、タクシーにするわ"
+  },
+  {
+   "pid": "SPEAK_train_0099",
+   "cls": "SPEAK",
+   "heard": "ええやん、時間ずらして行くわ",
+   "utt": "ええやん、時間ずらして行くわ"
+  },
+  {
+   "pid": "SPEAK_train_0051",
+   "cls": "SPEAK",
+   "heard": "振替って、どういう手続きになるんですか",
+   "utt": "振替って、どういう手続きになるんですか"
+  },
+  {
+   "pid": "SPEAK_train_0383",
+   "cls": "SPEAK",
+   "heard": "ありがとう、やってみる",
+   "utt": "ありがとう、やってみる"
+  },
+  {
+   "pid": "SPEAK_eval_0495",
+   "cls": "SPEAK",
+   "heard": "えっと、エンジンの形のマークやねんあれ、なんやったっけ。",
+   "utt": "えっと、エンジンの形のマークやねんあれ、なんやったっけ。"
+  },
+  {
+   "pid": "SPEAK_train_0330",
+   "cls": "SPEAK",
+   "heard": "そこは、一部だけでも返してもらえんか頼んでみるかね",
+   "utt": "そこは、一部だけでも返してもらえんか頼んでみるかね"
+  },
+  {
+   "pid": "SPEAK_train_0127",
+   "cls": "SPEAK",
+   "heard": "会社の名前は、言わなくてもいいんだっけ",
+   "utt": "会社の名前は、言わなくてもいいんだっけ"
+  },
+  {
+   "pid": "SPEAK_train_0142",
+   "cls": "SPEAK",
+   "heard": "ありがとう、ちょっと気が楽になったわ",
+   "utt": "ありがとう、ちょっと気が楽になったわ"
+  },
+  {
+   "pid": "SPEAK_train_0000",
+   "cls": "SPEAK",
+   "heard": "じゃあ、それ探してみるわ。ありがとう、助かった",
+   "utt": "じゃあ、それ探してみるわ。ありがとう、助かった"
+  },
+  {
+   "pid": "SPEAK_train_0353",
+   "cls": "SPEAK",
+   "heard": "ねえ、鳥取ってどこにあんの？なんか影うすない？",
+   "utt": "ねえ、鳥取ってどこにあんの？なんか影うすない？"
+  },
+  {
+   "pid": "SPEAK_train_0277",
+   "cls": "SPEAK",
+   "heard": "戸籍って、どこまで取ればよがべか",
+   "utt": "戸籍って、どこまで取ればよがべか"
+  },
+  {
+   "pid": "SPEAK_train_0255",
+   "cls": "SPEAK",
+   "heard": "混ぜるの、毎日ですか？",
+   "utt": "混ぜるの、毎日ですか？"
+  },
+  {
+   "pid": "SPEAK_train_0180",
+   "cls": "SPEAK",
+   "heard": "せやな、たしかにお腹は膨れへんな",
+   "utt": "せやな、たしかにお腹は膨れへんな"
+  },
+  {
+   "pid": "SPEAK_eval_0489",
+   "cls": "SPEAK",
+   "heard": "わかった、やってみる。ありがとう",
+   "utt": "わかった、やってみる。ありがとう"
+  },
+  {
+   "pid": "SPEAK_eval_0435",
+   "cls": "SPEAK",
+   "heard": "水にとかして、薄う広げるとなんか、手間のかかっとるね。",
+   "utt": "水にとかして、薄う広げるとなんか、手間のかかっとるね。"
+  },
+  {
+   "pid": "SPEAK_train_0078",
+   "cls": "SPEAK",
+   "heard": "ありがとう、ちょっと気が楽になった",
+   "utt": "ありがとう、ちょっと気が楽になった"
+  },
+  {
+   "pid": "SPEAK_train_0287",
+   "cls": "SPEAK",
+   "heard": "そっか、じゃあ明日はブロッコリー入れてみる",
+   "utt": "そっか、じゃあ明日はブロッコリー入れてみる"
+  },
+  {
+   "pid": "SPEAK_train_0307",
+   "cls": "SPEAK",
+   "heard": "上司に、来週の休みの件をお願いしたいんですけどどう言えばいいか",
+   "utt": "上司に、来週の休みの件をお願いしたいんですけどどう言えばいいか"
+  },
+  {
+   "pid": "SPEAK_train_0117",
+   "cls": "SPEAK",
+   "heard": "一周するのに、どのくらい時間かかりますか",
+   "utt": "一周するのに、どのくらい時間かかりますか"
+  },
+  {
+   "pid": "SPEAK_train_0115",
+   "cls": "SPEAK",
+   "heard": "うん、やってみる、ありがとう",
+   "utt": "うん、やってみる、ありがとう"
+  },
+  {
+   "pid": "SPEAK_train_0323",
+   "cls": "SPEAK",
+   "heard": "夜、なかなか寝つけなくて、いつも夜中に起きてしまうんです",
+   "utt": "夜、なかなか寝つけなくて、いつも夜中に起きてしまうんです"
+  },
+  {
+   "pid": "SPEAK_train_0419",
+   "cls": "SPEAK",
+   "heard": "なあ、今週末、温泉行こう思ってんねんけどどこの宿がええかな",
+   "utt": "なあ、今週末、温泉行こう思ってんねんけどどこの宿がええかな"
+  },
+  {
+   "pid": "SPEAK_train_0282",
+   "cls": "SPEAK",
+   "heard": "映画館で、後ろの席の人がずっとスマホ見てて気になるんです",
+   "utt": "映画館で、後ろの席の人がずっとスマホ見てて気になるんです"
+  },
+  {
+   "pid": "SPEAK_train_0029",
+   "cls": "SPEAK",
+   "heard": "一リットルか、多いな、重くない？",
+   "utt": "一リットルか、多いな、重くない？"
+  },
+  {
+   "pid": "SPEAK_train_0022",
+   "cls": "SPEAK",
+   "heard": "うん、そうする",
+   "utt": "うん、そうする"
+  },
+  {
+   "pid": "SPEAK_eval_0452",
+   "cls": "SPEAK",
+   "heard": "一覧ってさどんな書き方になるの？難しそうで、ちょっとこわい。",
+   "utt": "一覧ってさどんな書き方になるの？難しそうで、ちょっとこわい。"
+  },
+  {
+   "pid": "SPEAK_train_0181",
+   "cls": "SPEAK",
+   "heard": "わかった、今日の会議からやってみる",
+   "utt": "わかった、今日の会議からやってみる"
+  },
+  {
+   "pid": "SPEAK_train_0143",
+   "cls": "SPEAK",
+   "heard": "チケット、取れるかどうかわからへんけどな",
+   "utt": "チケット、取れるかどうかわからへんけどな"
+  },
+  {
+   "pid": "SPEAK_train_0030",
+   "cls": "SPEAK",
+   "heard": "ありがとう、助かったわ",
+   "utt": "ありがとう、助かったわ"
+  },
+  {
+   "pid": "SPEAK_train_0015",
+   "cls": "SPEAK",
+   "heard": "声をかけるのは勇気がいるし、席を移るのも、途中だと気まずいですよね",
+   "utt": "声をかけるのは勇気がいるし、席を移るのも、途中だと気まずいですよね"
+  },
+  {
+   "pid": "SPEAK_train_0025",
+   "cls": "SPEAK",
+   "heard": "先週、大学の友達の結婚式に呼ばれてさ、スピーチ頼まれて大変だったんだ",
+   "utt": "先週、大学の友達の結婚式に呼ばれてさ、スピーチ頼まれて大変だったんだ"
+  },
+  {
+   "pid": "SPEAK_eval_0490",
+   "cls": "SPEAK",
+   "heard": "電話で言うの、緊張するわなんて言えばええかな。",
+   "utt": "電話で言うの、緊張するわなんて言えばええかな。"
+  },
+  {
+   "pid": "SPEAK_train_0188",
+   "cls": "SPEAK",
+   "heard": "じゃあ、いつ頃受けるのがいいかな",
+   "utt": "じゃあ、いつ頃受けるのがいいかな"
+  },
+  {
+   "pid": "SPEAK_train_0332",
+   "cls": "SPEAK",
+   "heard": "来月のライブ、一人で行くの初めてでちょっと緊張してるんです",
+   "utt": "来月のライブ、一人で行くの初めてでちょっと緊張してるんです"
+  },
+  {
+   "pid": "SPEAK_train_0257",
+   "cls": "SPEAK",
+   "heard": "電話取るとき、どう名乗ればよかと？名前がまだ慣れんばってん",
+   "utt": "電話取るとき、どう名乗ればよかと？名前がまだ慣れんばってん"
+  },
+  {
+   "pid": "SPEAK_train_0384",
+   "cls": "SPEAK",
+   "heard": "ありがとな、今夜試すわ",
+   "utt": "ありがとな、今夜試すわ"
+  },
+  {
+   "pid": "SPEAK_train_0138",
+   "cls": "SPEAK",
+   "heard": "うん、休みの日は思い切って休むわ、ありがとう",
+   "utt": "うん、休みの日は思い切って休むわ、ありがとう"
+  },
+  {
+   "pid": "SPEAK_train_0077",
+   "cls": "SPEAK",
+   "heard": "そんなこと、あるのかな",
+   "utt": "そんなこと、あるのかな"
+  },
+  {
+   "pid": "SPEAK_train_0320",
+   "cls": "SPEAK",
+   "heard": "じゃあ、事前に乗り換えルートを調べとく",
+   "utt": "じゃあ、事前に乗り換えルートを調べとく"
+  },
+  {
+   "pid": "SPEAK_train_0222",
+   "cls": "SPEAK",
+   "heard": "保証ってどこまで見ればいいの販売店によって違うんだべ",
+   "utt": "保証ってどこまで見ればいいの販売店によって違うんだべ"
+  },
+  {
+   "pid": "SPEAK_train_0319",
+   "cls": "SPEAK",
+   "heard": "英語の単語、覚えてもすぐ忘れちゃうんだけどどうしたらいい？",
+   "utt": "英語の単語、覚えてもすぐ忘れちゃうんだけどどうしたらいい？"
+  },
+  {
+   "pid": "SPEAK_train_0044",
+   "cls": "SPEAK",
+   "heard": "お気に入りのセーター、毛玉だらけになってしもてん",
+   "utt": "お気に入りのセーター、毛玉だらけになってしもてん"
+  },
+  {
+   "pid": "SPEAK_eval_0499",
+   "cls": "SPEAK",
+   "heard": "パソコン、急に電源落ちるんだけどなんでだろ。",
+   "utt": "パソコン、急に電源落ちるんだけどなんでだろ。"
+  },
+  {
+   "pid": "SPEAK_train_0185",
+   "cls": "SPEAK",
+   "heard": "次に誰が何をするか、だべな",
+   "utt": "次に誰が何をするか、だべな"
+  },
+  {
+   "pid": "SPEAK_train_0047",
+   "cls": "SPEAK",
+   "heard": "また相談させてください",
+   "utt": "また相談させてください"
+  },
+  {
+   "pid": "SPEAK_train_0326",
+   "cls": "SPEAK",
+   "heard": "んだな、次の試合も、また見るべ",
+   "utt": "んだな、次の試合も、また見るべ"
+  },
+  {
+   "pid": "SPEAK_train_0345",
+   "cls": "SPEAK",
+   "heard": "民泊と旅館って、結局どっちが安いの",
+   "utt": "民泊と旅館って、結局どっちが安いの"
+  },
+  {
+   "pid": "SPEAK_train_0147",
+   "cls": "SPEAK",
+   "heard": "お米炊くの初めてなんだけど、水どれくらい入れる？",
+   "utt": "お米炊くの初めてなんだけど、水どれくらい入れる？"
+  },
+  {
+   "pid": "SPEAK_train_0071",
+   "cls": "SPEAK",
+   "heard": "コントローラー、急に反応せんくなってんけど、なんで？",
+   "utt": "コントローラー、急に反応せんくなってんけど、なんで？"
+  },
+  {
+   "pid": "SPEAK_train_0090",
+   "cls": "SPEAK",
+   "heard": "ほな、またな",
+   "utt": "ほな、またな"
+  },
+  {
+   "pid": "SPEAK_train_0268",
+   "cls": "SPEAK",
+   "heard": "うん、ありがとさんね",
+   "utt": "うん、ありがとさんね"
+  },
+  {
+   "pid": "SPEAK_train_0208",
+   "cls": "SPEAK",
+   "heard": "おおきに、ほな連休外して、夜行にしてみるわ",
+   "utt": "おおきに、ほな連休外して、夜行にしてみるわ"
+  },
+  {
+   "pid": "SPEAK_train_0391",
+   "cls": "SPEAK",
+   "heard": "そっか、待つしかねぇのか",
+   "utt": "そっか、待つしかねぇのか"
+  },
+  {
+   "pid": "SPEAK_train_0116",
+   "cls": "SPEAK",
+   "heard": "おけ、ありがとう",
+   "utt": "おけ、ありがとう"
+  },
+  {
+   "pid": "SPEAK_eval_0477",
+   "cls": "SPEAK",
+   "heard": "電動ドライバー、使うの初めてなんやけどどこから気をつけたらええ？",
+   "utt": "電動ドライバー、使うの初めてなんやけどどこから気をつけたらええ？"
+  },
+  {
+   "pid": "SPEAK_train_0346",
+   "cls": "SPEAK",
+   "heard": "じいちゃんの畑、今年はトマトがよう取れたとよ",
+   "utt": "じいちゃんの畑、今年はトマトがよう取れたとよ"
+  },
+  {
+   "pid": "SPEAK_train_0092",
+   "cls": "SPEAK",
+   "heard": "会議で、意見を求められたとき、何も浮かばないんだよね",
+   "utt": "会議で、意見を求められたとき、何も浮かばないんだよね"
+  },
+  {
+   "pid": "SPEAK_eval_0464",
+   "cls": "SPEAK",
+   "heard": "下地って、柱のとこ狙えばいいのかなそれとも、どこでもいいの。",
+   "utt": "下地って、柱のとこ狙えばいいのかなそれとも、どこでもいいの。"
+  },
+  {
+   "pid": "SPEAK_train_0191",
+   "cls": "SPEAK",
+   "heard": "そうなのね、じゃあ来週の金曜日にしようかしら",
+   "utt": "そうなのね、じゃあ来週の金曜日にしようかしら"
+  },
+  {
+   "pid": "SPEAK_train_0363",
+   "cls": "SPEAK",
+   "heard": "んだか、やってみっかな",
+   "utt": "んだか、やってみっかな"
+  },
+  {
+   "pid": "SPEAK_train_0340",
+   "cls": "SPEAK",
+   "heard": "ゴミの分別、毎回迷うんじゃけど、コツある？",
+   "utt": "ゴミの分別、毎回迷うんじゃけど、コツある？"
+  },
+  {
+   "pid": "SPEAK_train_0069",
+   "cls": "SPEAK",
+   "heard": "ほな、寝る前の三十分からにしてみよかな",
+   "utt": "ほな、寝る前の三十分からにしてみよかな"
+  },
+  {
+   "pid": "SPEAK_eval_0465",
+   "cls": "SPEAK",
+   "heard": "ほな、やっとくわ。ありがとう。",
+   "utt": "ほな、やっとくわ。ありがとう。"
+  },
+  {
+   "pid": "SPEAK_train_0390",
+   "cls": "SPEAK",
+   "heard": "下げたんは正解やと思うけど、もっと早くでもよかったと思うねん",
+   "utt": "下げたんは正解やと思うけど、もっと早くでもよかったと思うねん"
+  },
+  {
+   "pid": "SPEAK_train_0098",
+   "cls": "SPEAK",
+   "heard": "まあ、缶ビール二本くらいかな",
+   "utt": "まあ、缶ビール二本くらいかな"
+  },
+  {
+   "pid": "SPEAK_train_0113",
+   "cls": "SPEAK",
+   "heard": "ありがと、助かった",
+   "utt": "ありがと、助かった"
+  },
+  {
+   "pid": "SPEAK_train_0079",
+   "cls": "SPEAK",
+   "heard": "枝豆なら、スーパーでよく買うわ",
+   "utt": "枝豆なら、スーパーでよく買うわ"
+  },
+  {
+   "pid": "SPEAK_train_0107",
+   "cls": "SPEAK",
+   "heard": "ありがとうね、孫に聞いてみるわ",
+   "utt": "ありがとうね、孫に聞いてみるわ"
+  },
+  {
+   "pid": "SPEAK_train_0073",
+   "cls": "SPEAK",
+   "heard": "窓側が取れたら、景色を見ながら行けますね",
+   "utt": "窓側が取れたら、景色を見ながら行けますね"
+  },
+  {
+   "pid": "SPEAK_train_0304",
+   "cls": "SPEAK",
+   "heard": "えっと、お小遣いはいくらまでなんだっけ",
+   "utt": "えっと、お小遣いはいくらまでなんだっけ"
+  },
+  {
+   "pid": "SPEAK_train_0214",
+   "cls": "SPEAK",
+   "heard": "時間はどのくらいかけりゃいいんだ肉の大きさで変わるのか",
+   "utt": "時間はどのくらいかけりゃいいんだ肉の大きさで変わるのか"
+  },
+  {
+   "pid": "SPEAK_train_0034",
+   "cls": "SPEAK",
+   "heard": "午前中かー、朝早いの苦手なんだよね",
+   "utt": "午前中かー、朝早いの苦手なんだよね"
+  },
+  {
+   "pid": "SPEAK_train_0291",
+   "cls": "SPEAK",
+   "heard": "白菜って、丸ごと買うんと半分になってるんとどっちがええ？",
+   "utt": "白菜って、丸ごと買うんと半分になってるんとどっちがええ？"
+  },
+  {
+   "pid": "SPEAK_train_0336",
+   "cls": "SPEAK",
+   "heard": "うん、ありがとう。ちょっと頭が整理できた",
+   "utt": "うん、ありがとう。ちょっと頭が整理できた"
+  },
+  {
+   "pid": "SPEAK_eval_0443",
+   "cls": "SPEAK",
+   "heard": "裏側の穴のとこかなほこり、結構たまってるかも。",
+   "utt": "裏側の穴のとこかなほこり、結構たまってるかも。"
+  },
+  {
+   "pid": "SPEAK_eval_0458",
+   "cls": "SPEAK",
+   "heard": "あ、ひとつ前の行で、小数の丸めがおかしいかもそれ直すと、どうなる？",
+   "utt": "あ、ひとつ前の行で、小数の丸めがおかしいかもそれ直すと、どうなる？"
+  },
+  {
+   "pid": "SPEAK_train_0067",
+   "cls": "SPEAK",
+   "heard": "なるほど、そう書けばいいんですねありがとうございます",
+   "utt": "なるほど、そう書けばいいんですねありがとうございます"
+  },
+  {
+   "pid": "SPEAK_train_0161",
+   "cls": "SPEAK",
+   "heard": "自転車で回るのは、ちょっときついかもしれね",
+   "utt": "自転車で回るのは、ちょっときついかもしれね"
+  },
+  {
+   "pid": "SPEAK_train_0333",
+   "cls": "SPEAK",
+   "heard": "そっか、ちょっと気をつけてみる",
+   "utt": "そっか、ちょっと気をつけてみる"
+  },
+  {
+   "pid": "SPEAK_train_0215",
+   "cls": "SPEAK",
+   "heard": "冷蔵庫で戻すとええって聞いたけど時間どれくらいかかるかね",
+   "utt": "冷蔵庫で戻すとええって聞いたけど時間どれくらいかかるかね"
+  },
+  {
+   "pid": "SPEAK_train_0081",
+   "cls": "SPEAK",
+   "heard": "雪の中を歩くときは、どうすればいいんでしょう",
+   "utt": "雪の中を歩くときは、どうすればいいんでしょう"
+  },
+  {
+   "pid": "SPEAK_train_0195",
+   "cls": "SPEAK",
+   "heard": "そうだよね、もう少し、生で見られる時間を、探してみようかな",
+   "utt": "そうだよね、もう少し、生で見られる時間を、探してみようかな"
+  },
+  {
+   "pid": "SPEAK_train_0137",
+   "cls": "SPEAK",
+   "heard": "じゃあ、そのくらいからやってみるわ",
+   "utt": "じゃあ、そのくらいからやってみるわ"
+  },
+  {
+   "pid": "SPEAK_train_0409",
+   "cls": "SPEAK",
+   "heard": "最近、手がカサカサで爪も割れちゃってさ、どうしたらいいっしょ",
+   "utt": "最近、手がカサカサで爪も割れちゃってさ、どうしたらいいっしょ"
+  },
+  {
+   "pid": "SPEAK_train_0327",
+   "cls": "SPEAK",
+   "heard": "ちゃんぽんと皿うどんは、どう違うと？",
+   "utt": "ちゃんぽんと皿うどんは、どう違うと？"
+  },
+  {
+   "pid": "SPEAK_train_0394",
+   "cls": "SPEAK",
+   "heard": "午後になるとさ、ほんまに眠たくて使いもんにならへんねん",
+   "utt": "午後になるとさ、ほんまに眠たくて使いもんにならへんねん"
+  },
+  {
+   "pid": "SPEAK_train_0135",
+   "cls": "SPEAK",
+   "heard": "そんなら、明日にでも書いてみる",
+   "utt": "そんなら、明日にでも書いてみる"
+  },
+  {
+   "pid": "SPEAK_train_0243",
+   "cls": "SPEAK",
+   "heard": "消費期限って、肉はどこ見ればいいのパックの裏？",
+   "utt": "消費期限って、肉はどこ見ればいいのパックの裏？"
+  },
+  {
+   "pid": "SPEAK_train_0407",
+   "cls": "SPEAK",
+   "heard": "じゃあ、週一回ならできそう",
+   "utt": "じゃあ、週一回ならできそう"
+  },
+  {
+   "pid": "SPEAK_train_0337",
+   "cls": "SPEAK",
+   "heard": "回すって、どうやるの",
+   "utt": "回すって、どうやるの"
+  },
+  {
+   "pid": "SPEAK_train_0249",
+   "cls": "SPEAK",
+   "heard": "えっと、来月いっぱいで会社辞めようと思ってて言い方がわかんないんだよね",
+   "utt": "えっと、来月いっぱいで会社辞めようと思ってて言い方がわかんないんだよね"
+  },
+  {
+   "pid": "SPEAK_train_0076",
+   "cls": "SPEAK",
+   "heard": "そしたら、ドラムと一緒に、合わせて練習してみるわ",
+   "utt": "そしたら、ドラムと一緒に、合わせて練習してみるわ"
+  },
+  {
+   "pid": "SPEAK_train_0074",
+   "cls": "SPEAK",
+   "heard": "わかった、やってみる。ありがとね",
+   "utt": "わかった、やってみる。ありがとね"
+  },
+  {
+   "pid": "SPEAK_eval_0485",
+   "cls": "SPEAK",
+   "heard": "二段階認証って、めんどいやつやんなほんまに必要なん？",
+   "utt": "二段階認証って、めんどいやつやんなほんまに必要なん？"
+  },
+  {
+   "pid": "SPEAK_train_0310",
+   "cls": "SPEAK",
+   "heard": "ほな、また",
+   "utt": "ほな、また"
+  },
+  {
+   "pid": "SPEAK_train_0250",
+   "cls": "SPEAK",
+   "heard": "うん、楽しんでくるね。ありがとう",
+   "utt": "うん、楽しんでくるね。ありがとう"
+  }
+ ],
+ "SPEAK_pool": 225,
+ "LISTEN": [
+  {
+   "pid": "LISTEN_user_train_0305",
+   "cls": "LISTEN_mid",
+   "heard": "会議のアジェンダ、まだ作ったことがなく",
+   "utt": "会議のアジェンダ、まだ作ったことがなくて何を書けばいいんでしょう"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0039",
+   "cls": "LISTEN_gap",
+   "heard": "まずボウルにバターを入れて下さい",
+   "utt": "まずボウルにバターを入れて下さい"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0033",
+   "cls": "LISTEN_gap",
+   "heard": "彼女の死角に居れば位置が良い",
+   "utt": "彼女の死角に居れば位置が良い"
+  },
+  {
+   "pid": "LISTEN_user_train_0132",
+   "cls": "LISTEN_gap",
+   "heard": "えっと、もらってないなら",
+   "utt": "えっと、もらってないなら学校に聞けばいいかな"
+  },
+  {
+   "pid": "LISTEN_user_train_0523",
+   "cls": "LISTEN_mid",
+   "heard": "一時間くらい早め",
+   "utt": "一時間くらい早めてみるさ、ありがとう"
+  },
+  {
+   "pid": "LISTEN_user_train_0365",
+   "cls": "LISTEN_mid",
+   "heard": "んー、だいたい千円から二千円く",
+   "utt": "んー、だいたい千円から二千円くらいと思うけど"
+  },
+  {
+   "pid": "LISTEN_head_train_0040",
+   "cls": "LISTEN_head",
+   "heard": "繰り",
+   "utt": "繰り返しって、何回ぐらいやればよかと？"
+  },
+  {
+   "pid": "LISTEN_head_train_0036",
+   "cls": "LISTEN_head",
+   "heard": "バス",
+   "utt": "バスだと渋滞に巻き込まれそうで怖いな"
+  },
+  {
+   "pid": "LISTEN_user_train_0427",
+   "cls": "LISTEN_gap",
+   "heard": "英語の単語、覚えてもすぐ忘れちゃうんだけど",
+   "utt": "英語の単語、覚えてもすぐ忘れちゃうんだけどどうしたらいい？"
+  },
+  {
+   "pid": "LISTEN_user_train_0219",
+   "cls": "LISTEN_mid",
+   "heard": "ね、帰りに好きなアイス買っ",
+   "utt": "ね、帰りに好きなアイス買ってあげた"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0201",
+   "cls": "LISTEN_gap",
+   "heard": "自分の時間を有効に",
+   "utt": "自分の時間を有効に"
+  },
+  {
+   "pid": "LISTEN_user_train_0275",
+   "cls": "LISTEN_mid",
+   "heard": "パジャマってジャージ",
+   "utt": "パジャマってジャージでもいいの？"
+  },
+  {
+   "pid": "LISTEN_user_train_0038",
+   "cls": "LISTEN_gap",
+   "heard": "佐渡島さ行ぎたいんだげど",
+   "utt": "佐渡島さ行ぎたいんだげどどっから船さ乗ればいいべ"
+  },
+  {
+   "pid": "LISTEN_user_eval_0677",
+   "cls": "LISTEN_mid",
+   "heard": "裏側の穴",
+   "utt": "裏側の穴のとこかなほこり、結構たまってるかも。"
+  },
+  {
+   "pid": "LISTEN_user_train_0469",
+   "cls": "LISTEN_mid",
+   "heard": "うん、記",
+   "utt": "うん、記録から始める、ありがとう"
+  },
+  {
+   "pid": "LISTEN_user_train_0366",
+   "cls": "LISTEN_mid",
+   "heard": "成田空港から都心に出たいんだけど",
+   "utt": "成田空港から都心に出たいんだけど電車とバスどっちがいい？"
+  },
+  {
+   "pid": "LISTEN_yodas_eval_0000",
+   "cls": "LISTEN_gap",
+   "heard": "お腹にしっかり効くんですけど",
+   "utt": "お腹にしっかり効くんですけど"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0157",
+   "cls": "LISTEN_gap",
+   "heard": "この阿蘇市民地域対抗駅伝大会は",
+   "utt": "この阿蘇市民地域対抗駅伝大会は"
+  },
+  {
+   "pid": "LISTEN_user_train_0509",
+   "cls": "LISTEN_mid",
+   "heard": "ありがとう、",
+   "utt": "ありがとう、やってみる"
+  },
+  {
+   "pid": "LISTEN_user_train_0225",
+   "cls": "LISTEN_mid",
+   "heard": "掃除機、吸いが悪",
+   "utt": "掃除機、吸いが悪くなってきたっちゃけど"
+  },
+  {
+   "pid": "LISTEN_user_train_0051",
+   "cls": "LISTEN_mid",
+   "heard": "チェーンは持ってねぇがら、レンタカーでつけで",
+   "utt": "チェーンは持ってねぇがら、レンタカーでつけでもらえるべか"
+  },
+  {
+   "pid": "LISTEN_yodas_eval_0004",
+   "cls": "LISTEN_gap",
+   "heard": "阿蘇のあか牛の肉を使った串焼きだったり",
+   "utt": "阿蘇のあか牛の肉を使った串焼きだったり"
+  },
+  {
+   "pid": "LISTEN_user_train_0533",
+   "cls": "LISTEN_mid",
+   "heard": "新潟行くんだけど、お米以",
+   "utt": "新潟行くんだけど、お米以外に何か名物ある？"
+  },
+  {
+   "pid": "LISTEN_user_train_0451",
+   "cls": "LISTEN_mid",
+   "heard": "ありがとね、",
+   "utt": "ありがとね、いい宿さ泊まるわ"
+  },
+  {
+   "pid": "LISTEN_user_eval_0686",
+   "cls": "LISTEN_mid",
+   "heard": "ほえー、そんな暗かったんだそれで、",
+   "utt": "ほえー、そんな暗かったんだそれで、みんな早く寝てたのかな。"
+  },
+  {
+   "pid": "LISTEN_user_train_0470",
+   "cls": "LISTEN_mid",
+   "heard": "冷凍ってどれく",
+   "utt": "冷凍ってどれくらい持つのえっと、ざっくりでいいんだけど"
+  },
+  {
+   "pid": "LISTEN_user_train_0516",
+   "cls": "LISTEN_mid",
+   "heard": "最近どうも",
+   "utt": "最近どうも気分が晴れんでなあ、家に閉じこもりがちになっとる"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0063",
+   "cls": "LISTEN_gap",
+   "heard": "先程は「位置取りゲーム」と言ったけど、位置が違うだけ",
+   "utt": "先程は「位置取りゲーム」と言ったけど、位置が違うだけ"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0080",
+   "cls": "LISTEN_gap",
+   "heard": "「キューブを追加」ツールがあって、まだアイコンはないんだけど",
+   "utt": "「キューブを追加」ツールがあって、まだアイコンはないんだけど"
+  },
+  {
+   "pid": "LISTEN_user_train_0270",
+   "cls": "LISTEN_gap",
+   "heard": "島をサイクリングしたいんですが、",
+   "utt": "島をサイクリングしたいんですが、レンタサイクルってどこで借りるのがいいんでしょう"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0137",
+   "cls": "LISTEN_gap",
+   "heard": "こういうパターン",
+   "utt": "こういうパターン"
+  },
+  {
+   "pid": "LISTEN_user_train_0158",
+   "cls": "LISTEN_mid",
+   "heard": "はい、よろしくお願い",
+   "utt": "はい、よろしくお願いします"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0168",
+   "cls": "LISTEN_gap",
+   "heard": "どうなんですよねなんかこのままタガーがベラベラベラベラ喋っていくと",
+   "utt": "どうなんですよねなんかこのままタガーがベラベラベラベラ喋っていくと"
+  },
+  {
+   "pid": "LISTEN_user_train_0114",
+   "cls": "LISTEN_gap",
+   "heard": "副業で、ライティングを始めたいんだけど",
+   "utt": "副業で、ライティングを始めたいんだけど会社にバレたら困るよね"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0221",
+   "cls": "LISTEN_gap",
+   "heard": "家を隠すのが大変っ",
+   "utt": "家を隠すのが大変っ"
+  },
+  {
+   "pid": "LISTEN_user_train_0258",
+   "cls": "LISTEN_gap",
+   "heard": "フェリーで四国に渡ろう思ってんけど、",
+   "utt": "フェリーで四国に渡ろう思ってんけど、車は乗せられるんか"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0163",
+   "cls": "LISTEN_gap",
+   "heard": "「位置取りゲーム」だと思っていた方が良い",
+   "utt": "「位置取りゲーム」だと思っていた方が良い"
+  },
+  {
+   "pid": "LISTEN_user_train_0551",
+   "cls": "LISTEN_mid",
+   "heard": "ほな、",
+   "utt": "ほな、両方頼んでみよかね"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0077",
+   "cls": "LISTEN_gap",
+   "heard": "もし、インターネットがなかったら、",
+   "utt": "もし、インターネットがなかったら、"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0092",
+   "cls": "LISTEN_gap",
+   "heard": "ライトアメジスト",
+   "utt": "ライトアメジスト"
+  },
+  {
+   "pid": "LISTEN_user_train_0391",
+   "cls": "LISTEN_mid",
+   "heard": "うん、まあ親の方が泣い",
+   "utt": "うん、まあ親の方が泣いてたけど"
+  },
+  {
+   "pid": "LISTEN_user_train_0564",
+   "cls": "LISTEN_gap",
+   "heard": "ほな、最後にまとめて",
+   "utt": "ほな、最後にまとめて聞くわ"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0214",
+   "cls": "LISTEN_gap",
+   "heard": "色んな分野の人が考えてくれてると思うんで",
+   "utt": "色んな分野の人が考えてくれてると思うんで"
+  },
+  {
+   "pid": "LISTEN_user_train_0506",
+   "cls": "LISTEN_mid",
+   "heard": "一人暮らし始めるんだけど、",
+   "utt": "一人暮らし始めるんだけど、調味料って何から買えばいい？"
+  },
+  {
+   "pid": "LISTEN_user_train_0372",
+   "cls": "LISTEN_gap",
+   "heard": "わがった、無理せずゆっくり",
+   "utt": "わがった、無理せずゆっくり入るわ"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0215",
+   "cls": "LISTEN_gap",
+   "heard": "くまもと復興応援ナースとして働くには まず登録が必要で",
+   "utt": "くまもと復興応援ナースとして働くには まず登録が必要で"
+  },
+  {
+   "pid": "LISTEN_user_train_0563",
+   "cls": "LISTEN_mid",
+   "heard": "えっと、名前は、なんだっけ、五人組のグループ",
+   "utt": "えっと、名前は、なんだっけ、五人組のグループなんだけどね"
+  },
+  {
+   "pid": "LISTEN_user_eval_0613",
+   "cls": "LISTEN_mid",
+   "heard": "材料はなんね木の皮とか、ぼろ布とか、そ",
+   "utt": "材料はなんね木の皮とか、ぼろ布とか、そげんもんか。"
+  },
+  {
+   "pid": "LISTEN_user_train_0259",
+   "cls": "LISTEN_mid",
+   "heard": "会議の議事録、おれ",
+   "utt": "会議の議事録、おれ、まとめるの苦手なんだけんどもどうすればいいべか"
+  },
+  {
+   "pid": "LISTEN_user_train_0255",
+   "cls": "LISTEN_mid",
+   "heard": "明日、雨だったら遊園地",
+   "utt": "明日、雨だったら遊園地行くのやめたほうがいい？"
+  },
+  {
+   "pid": "LISTEN_user_eval_0693",
+   "cls": "LISTEN_mid",
+   "heard": "へえ、なんか夢があるね今日、夕焼け",
+   "utt": "へえ、なんか夢があるね今日、夕焼け見てみるよ。"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0189",
+   "cls": "LISTEN_gap",
+   "heard": "比較することも忘れてひたすら食べる...",
+   "utt": "比較することも忘れてひたすら食べる..."
+  },
+  {
+   "pid": "LISTEN_user_eval_0688",
+   "cls": "LISTEN_mid",
+   "heard": "江戸時代の夜っ",
+   "utt": "江戸時代の夜ってさどうやって明かり取ってたんすか？ろうそくだけ？"
+  },
+  {
+   "pid": "LISTEN_user_train_0494",
+   "cls": "LISTEN_mid",
+   "heard": "へえ、それ試し",
+   "utt": "へえ、それ試してみっか。ありがとな"
+  },
+  {
+   "pid": "LISTEN_user_train_0477",
+   "cls": "LISTEN_mid",
+   "heard": "ちょっと作って",
+   "utt": "ちょっと作ってみる。あと、なんか気分も沈みがちで"
+  },
+  {
+   "pid": "LISTEN_head_eval_0043",
+   "cls": "LISTEN_head",
+   "heard": "え、",
+   "utt": "え、許可って、何を許すことになるの？"
+  },
+  {
+   "pid": "LISTEN_user_train_0418",
+   "cls": "LISTEN_mid",
+   "heard": "それやってみる、ありが",
+   "utt": "それやってみる、ありがとう"
+  },
+  {
+   "pid": "LISTEN_head_train_0033",
+   "cls": "LISTEN_head",
+   "heard": "時間",
+   "utt": "時間配分って、どれくらい細かく書くんですか"
+  },
+  {
+   "pid": "LISTEN_user_eval_0606",
+   "cls": "LISTEN_mid",
+   "heard": "へえ、便利",
+   "utt": "へえ、便利じゃんでも、間違えて文字を足したりしそう。"
+  },
+  {
+   "pid": "LISTEN_user_train_0456",
+   "cls": "LISTEN_mid",
+   "heard": "そうか、知り合い",
+   "utt": "そうか、知り合いに声をかけてみます"
+  },
+  {
+   "pid": "LISTEN_user_train_0088",
+   "cls": "LISTEN_mid",
+   "heard": "飲食のバイトはもう二年",
+   "utt": "飲食のバイトはもう二年やってて、けど"
+  },
+  {
+   "pid": "LISTEN_user_train_0476",
+   "cls": "LISTEN_mid",
+   "heard": "クリームっ",
+   "utt": "クリームって、色も選ばなきゃダメ？"
+  },
+  {
+   "pid": "LISTEN_user_train_0140",
+   "cls": "LISTEN_mid",
+   "heard": "えっと、数",
+   "utt": "えっと、数学がぜんぜん解けへんのよ"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0055",
+   "cls": "LISTEN_gap",
+   "heard": "なぁ人体に少なぁぃからず影響する時あるんだって",
+   "utt": "なぁ人体に少なぁぃからず影響する時あるんだって"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0152",
+   "cls": "LISTEN_gap",
+   "heard": "そして、こう行った感じ",
+   "utt": "そして、こう行った感じ"
+  },
+  {
+   "pid": "LISTEN_user_train_0257",
+   "cls": "LISTEN_mid",
+   "heard": "わかっ",
+   "utt": "わかった、今度やってみるべ"
+  },
+  {
+   "pid": "LISTEN_user_train_0474",
+   "cls": "LISTEN_mid",
+   "heard": "そういえば、推しの名前、ちゃんと呼んでもらえ",
+   "utt": "そういえば、推しの名前、ちゃんと呼んでもらえるかな"
+  },
+  {
+   "pid": "LISTEN_user_train_0233",
+   "cls": "LISTEN_mid",
+   "heard": "あと、議事録ってどこま",
+   "utt": "あと、議事録ってどこまで書けばいいの？"
+  },
+  {
+   "pid": "LISTEN_head_train_0009",
+   "cls": "LISTEN_head",
+   "heard": "教育",
+   "utt": "教育かぁ、考えたことなかったな"
+  },
+  {
+   "pid": "LISTEN_user_eval_0638",
+   "cls": "LISTEN_mid",
+   "heard": "最近さ、スマホのバッテリーがすぐ",
+   "utt": "最近さ、スマホのバッテリーがすぐ減るんだよね朝満タンでも昼にはもう半分とかで。"
+  },
+  {
+   "pid": "LISTEN_user_train_0359",
+   "cls": "LISTEN_gap",
+   "heard": "下げたんは正解やと思うけど、",
+   "utt": "下げたんは正解やと思うけど、もっと早くでもよかったと思うねん"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0139",
+   "cls": "LISTEN_gap",
+   "heard": "実習期間で福島に来てるんですけど",
+   "utt": "実習期間で福島に来てるんですけど"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0132",
+   "cls": "LISTEN_gap",
+   "heard": "今日ぐらいは昨日よりはちょっとメイクできるんじゃないかいって思ったんだけど",
+   "utt": "今日ぐらいは昨日よりはちょっとメイクできるんじゃないかいって思ったんだけど"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0175",
+   "cls": "LISTEN_gap",
+   "heard": "1万人以上の顔写真、20万枚以上が入っているということや、",
+   "utt": "1万人以上の顔写真、20万枚以上が入っているということや、"
+  },
+  {
+   "pid": "LISTEN_user_train_0203",
+   "cls": "LISTEN_mid",
+   "heard": "ほんまにありがとう、なんか安",
+   "utt": "ほんまにありがとう、なんか安心したわ"
+  },
+  {
+   "pid": "LISTEN_user_train_0384",
+   "cls": "LISTEN_mid",
+   "heard": "最近ストレスで食べすぎて",
+   "utt": "最近ストレスで食べすぎてさ、体重がやばいんだよね"
+  },
+  {
+   "pid": "LISTEN_user_eval_0605",
+   "cls": "LISTEN_mid",
+   "heard": "拭くときは",
+   "utt": "拭くときは、布を使えばいいっしょ雑巾でもいいの？"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0103",
+   "cls": "LISTEN_gap",
+   "heard": "はいそしたらですね こちらで至高のもんじゃ焼きの",
+   "utt": "はいそしたらですね こちらで至高のもんじゃ焼きの"
+  },
+  {
+   "pid": "LISTEN_user_train_0145",
+   "cls": "LISTEN_mid",
+   "heard": "遊び？ あー、",
+   "utt": "遊び？ あー、帰ってからそんなにかまってないかも"
+  },
+  {
+   "pid": "LISTEN_user_train_0256",
+   "cls": "LISTEN_mid",
+   "heard": "ありがとう、楽しみにしと",
+   "utt": "ありがとう、楽しみにしとくね"
+  },
+  {
+   "pid": "LISTEN_user_train_0185",
+   "cls": "LISTEN_mid",
+   "heard": "ラスボスの手前",
+   "utt": "ラスボスの手前で、ずっと負けててもう三回目なんだよね"
+  },
+  {
+   "pid": "LISTEN_user_train_0197",
+   "cls": "LISTEN_mid",
+   "heard": "フェリーで四国に渡ろう思ってんけど、車",
+   "utt": "フェリーで四国に渡ろう思ってんけど、車は乗せられるんか"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0174",
+   "cls": "LISTEN_gap",
+   "heard": "僕、よく言うんですけど「自然に従事します」って",
+   "utt": "僕、よく言うんですけど「自然に従事します」って"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0075",
+   "cls": "LISTEN_gap",
+   "heard": "そうしたら裏になった、そういう話",
+   "utt": "そうしたら裏になった、そういう話"
+  },
+  {
+   "pid": "LISTEN_user_eval_0692",
+   "cls": "LISTEN_mid",
+   "heard": "掃除機の充電",
+   "utt": "掃除機の充電がさ、すぐ切れるようになって前はもっと持ったんだけど。"
+  },
+  {
+   "pid": "LISTEN_user_train_0425",
+   "cls": "LISTEN_gap",
+   "heard": "白菜って、丸ごと買うんと",
+   "utt": "白菜って、丸ごと買うんと半分になってるんとどっちがええ？"
+  },
+  {
+   "pid": "LISTEN_user_train_0345",
+   "cls": "LISTEN_mid",
+   "heard": "そうやな、が",
+   "utt": "そうやな、がんばってみるわ"
+  },
+  {
+   "pid": "LISTEN_user_train_0589",
+   "cls": "LISTEN_mid",
+   "heard": "二人分で、煮",
+   "utt": "二人分で、煮物と焼き魚にしようかなと思ってでも、魚はどうしようか迷ってて"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0084",
+   "cls": "LISTEN_gap",
+   "heard": "高校、大学と熊本市内に進学してまして",
+   "utt": "高校、大学と熊本市内に進学してまして"
+  },
+  {
+   "pid": "LISTEN_user_train_0059",
+   "cls": "LISTEN_mid",
+   "heard": "ほな、まず相",
+   "utt": "ほな、まず相談だけしてみるわ"
+  },
+  {
+   "pid": "LISTEN_user_train_0039",
+   "cls": "LISTEN_mid",
+   "heard": "えっと、ポーションは十個くらい。でも、ボスの全体攻撃が痛くて、回復が追い",
+   "utt": "えっと、ポーションは十個くらい。でも、ボスの全体攻撃が痛くて、回復が追いつかないんだよね"
+  },
+  {
+   "pid": "LISTEN_head_train_0006",
+   "cls": "LISTEN_head",
+   "heard": "え、",
+   "utt": "え、大きいところの方がいいんですか"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0059",
+   "cls": "LISTEN_gap",
+   "heard": "閉会式では1位のチームには賞状と優勝杯が",
+   "utt": "閉会式では1位のチームには賞状と優勝杯が"
+  },
+  {
+   "pid": "LISTEN_user_eval_0694",
+   "cls": "LISTEN_gap",
+   "heard": "朝起きたら、スマホの電源が入らなくなってて",
+   "utt": "朝起きたら、スマホの電源が入らなくなってて充電はしてるんですけど。"
+  },
+  {
+   "pid": "LISTEN_head_train_0032",
+   "cls": "LISTEN_head",
+   "heard": "あ、",
+   "utt": "あ、いや、上司には言いづらくて"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0228",
+   "cls": "LISTEN_gap",
+   "heard": "受け入れた医療機関からは順応力の高さを評価したり",
+   "utt": "受け入れた医療機関からは順応力の高さを評価したり"
+  },
+  {
+   "pid": "LISTEN_user_train_0485",
+   "cls": "LISTEN_mid",
+   "heard": "粗熱取るのって、どれくらい置い",
+   "utt": "粗熱取るのって、どれくらい置いとけばいい"
+  },
+  {
+   "pid": "LISTEN_yodas_eval_0012",
+   "cls": "LISTEN_gap",
+   "heard": "酔ったぜ なんか市に向かった大成ありがとう所",
+   "utt": "酔ったぜ なんか市に向かった大成ありがとう所"
+  },
+  {
+   "pid": "LISTEN_yodas_train_0101",
+   "cls": "LISTEN_gap",
+   "heard": "支援物資には飲料水をはじめ栄養補助食品や 非常食など段ボール箱126個が2台の車に載せられ",
+   "utt": "支援物資には飲料水をはじめ栄養補助食品や 非常食など段ボール箱126個が2台の車に載せられ"
+  },
+  {
+   "pid": "LISTEN_user_train_0355",
+   "cls": "LISTEN_mid",
+   "heard": "同僚から、自分の仕事を頼ま",
+   "utt": "同僚から、自分の仕事を頼まれ続けてて断りたいんだけど角が立ちそうで"
+  }
+ ],
+ "LISTEN_pool": 523,
+ "YIELD": [
+  {
+   "pid": "YIELD_train_0149",
+   "cls": "YIELD",
+   "heard": "時間配分って",
+   "utt": "時間配分って、どれくらい細かく書くんですか"
+  },
+  {
+   "pid": "YIELD_train_0073",
+   "cls": "YIELD",
+   "heard": "あ、いや、上",
+   "utt": "あ、いや、上司には言いづらくて"
+  },
+  {
+   "pid": "YIELD_train_0027",
+   "cls": "YIELD",
+   "heard": "え、他にもあ",
+   "utt": "え、他にもあるの？"
+  },
+  {
+   "pid": "YIELD_train_0080",
+   "cls": "YIELD",
+   "heard": "インターネッ",
+   "utt": "インターネットは苦手なのよ"
+  },
+  {
+   "pid": "YIELD_eval_0227",
+   "cls": "YIELD",
+   "heard": "ちょっと待っ",
+   "utt": "ちょっと待って、その紙はどんな材料で作ったの？"
+  },
+  {
+   "pid": "YIELD_train_0173",
+   "cls": "YIELD",
+   "heard": "どんくれえ外に",
+   "utt": "どんくれえ外に出ればいいんだ"
+  },
+  {
+   "pid": "YIELD_train_0179",
+   "cls": "YIELD",
+   "heard": "ええっ、コー",
+   "utt": "ええっ、コーヒーやめなあかんの"
+  },
+  {
+   "pid": "YIELD_train_0079",
+   "cls": "YIELD",
+   "heard": "決まったこと",
+   "utt": "決まったこと、いつも迷うんだよな"
+  },
+  {
+   "pid": "YIELD_train_0151",
+   "cls": "YIELD",
+   "heard": "メモするのも",
+   "utt": "メモするのも、なんか大げさじゃない？"
+  },
+  {
+   "pid": "YIELD_train_0037",
+   "cls": "YIELD",
+   "heard": "ブロッコリー",
+   "utt": "ブロッコリーって、お弁当に入れて大丈夫？"
+  },
+  {
+   "pid": "YIELD_train_0134",
+   "cls": "YIELD",
+   "heard": "週三回は、今",
+   "utt": "週三回は、今の仕事だと難しいかも"
+  },
+  {
+   "pid": "YIELD_train_0109",
+   "cls": "YIELD",
+   "heard": "えっ、叩くの？",
+   "utt": "えっ、叩くの？"
+  },
+  {
+   "pid": "YIELD_train_0033",
+   "cls": "YIELD",
+   "heard": "ソフトクリー",
+   "utt": "ソフトクリームは、持ち帰りできないですよね"
+  },
+  {
+   "pid": "YIELD_train_0078",
+   "cls": "YIELD",
+   "heard": "でも、社外の",
+   "utt": "でも、社外の人には使わないんだよね"
+  },
+  {
+   "pid": "YIELD_train_0066",
+   "cls": "YIELD",
+   "heard": "半年って、短",
+   "utt": "半年って、短い気がするけど"
+  },
+  {
+   "pid": "YIELD_train_0154",
+   "cls": "YIELD",
+   "heard": "声に出すって",
+   "utt": "声に出すって、ちょっと恥ずかしいかも"
+  },
+  {
+   "pid": "YIELD_eval_0235",
+   "cls": "YIELD",
+   "heard": "間違えたら",
+   "utt": "間違えたら、元のファイル消えない？"
+  },
+  {
+   "pid": "YIELD_train_0116",
+   "cls": "YIELD",
+   "heard": "え、保証切",
+   "utt": "え、保証切れるんか、それは困るわ"
+  },
+  {
+   "pid": "YIELD_train_0141",
+   "cls": "YIELD",
+   "heard": "ちょっと待って",
+   "utt": "ちょっと待って、過去問からって前に聞いたんだけど"
+  },
+  {
+   "pid": "YIELD_train_0041",
+   "cls": "YIELD",
+   "heard": "ちょっと待っ",
+   "utt": "ちょっと待って、何日あけるのがいいんですか"
+  },
+  {
+   "pid": "YIELD_train_0155",
+   "cls": "YIELD",
+   "heard": "抜けるタイミ",
+   "utt": "抜けるタイミングとか、いつもわからないんだよ"
+  },
+  {
+   "pid": "YIELD_train_0117",
+   "cls": "YIELD",
+   "heard": "でも、消すと",
+   "utt": "でも、消すとまた静かになっちゃうじゃん"
+  },
+  {
+   "pid": "YIELD_eval_0217",
+   "cls": "YIELD",
+   "heard": "ちょっと待っ",
+   "utt": "ちょっと待って、そのにおいは電源切ったほうがいい？"
+  },
+  {
+   "pid": "YIELD_train_0047",
+   "cls": "YIELD",
+   "heard": "水ならあげて",
+   "utt": "水ならあげてもいいの？"
+  },
+  {
+   "pid": "YIELD_train_0129",
+   "cls": "YIELD",
+   "heard": "ちょっと待っ",
+   "utt": "ちょっと待って、そこは答えないでよ"
+  },
+  {
+   "pid": "YIELD_train_0018",
+   "cls": "YIELD",
+   "heard": "いや、チャッ",
+   "utt": "いや、チャットで挙手は面倒がられる"
+  },
+  {
+   "pid": "YIELD_train_0040",
+   "cls": "YIELD",
+   "heard": "いや、もう",
+   "utt": "いや、もう飽きとるけんね"
+  },
+  {
+   "pid": "YIELD_train_0092",
+   "cls": "YIELD",
+   "heard": "規定を見落",
+   "utt": "規定を見落とすと、お金がもったいないし"
+  },
+  {
+   "pid": "YIELD_train_0177",
+   "cls": "YIELD",
+   "heard": "いや、ケーキ",
+   "utt": "いや、ケーキ、ちょっと崩れてたけど"
+  },
+  {
+   "pid": "YIELD_train_0164",
+   "cls": "YIELD",
+   "heard": "えー、わしに",
+   "utt": "えー、わしには無理っちゃけど"
+  },
+  {
+   "pid": "YIELD_train_0108",
+   "cls": "YIELD",
+   "heard": "え、振らない",
+   "utt": "え、振らないとだめですか"
+  },
+  {
+   "pid": "YIELD_train_0199",
+   "cls": "YIELD",
+   "heard": "じゃあ、どれ",
+   "utt": "じゃあ、どれ使えばいいの"
+  },
+  {
+   "pid": "YIELD_train_0150",
+   "cls": "YIELD",
+   "heard": "いや、結果が",
+   "utt": "いや、結果がすべたい"
+  },
+  {
+   "pid": "YIELD_train_0002",
+   "cls": "YIELD",
+   "heard": "しゃべる余裕",
+   "utt": "しゃべる余裕なんかないきに"
+  },
+  {
+   "pid": "YIELD_train_0103",
+   "cls": "YIELD",
+   "heard": "ゆで卵なら",
+   "utt": "ゆで卵なら、持ち歩けるかも"
+  },
+  {
+   "pid": "YIELD_train_0063",
+   "cls": "YIELD",
+   "heard": "早めるって",
+   "utt": "早めるって、どれくらい早くすればいいの"
+  },
+  {
+   "pid": "YIELD_train_0088",
+   "cls": "YIELD",
+   "heard": "え、許可制な",
+   "utt": "え、許可制なの？"
+  },
+  {
+   "pid": "YIELD_eval_0232",
+   "cls": "YIELD",
+   "heard": "じゃあ、いっ",
+   "utt": "じゃあ、いっぱいになったらお金かかるのね"
+  },
+  {
+   "pid": "YIELD_train_0118",
+   "cls": "YIELD",
+   "heard": "いや、わざとじゃない",
+   "utt": "いや、わざとじゃないと思うけど"
+  },
+  {
+   "pid": "YIELD_train_0190",
+   "cls": "YIELD",
+   "heard": "あ、ちょっと待っ",
+   "utt": "あ、ちょっと待って、そいは違う投手ばい"
+  },
+  {
+   "pid": "YIELD_train_0197",
+   "cls": "YIELD",
+   "heard": "ちょっと待って",
+   "utt": "ちょっと待って、どっちが勝ったんだっけ"
+  },
+  {
+   "pid": "YIELD_train_0168",
+   "cls": "YIELD",
+   "heard": "いや、確認は",
+   "utt": "いや、確認はしたのに、めっちゃ小さいねん"
+  },
+  {
+   "pid": "YIELD_train_0131",
+   "cls": "YIELD",
+   "heard": "連休はもう来",
+   "utt": "連休はもう来週やねんけど、間に合うかな"
+  },
+  {
+   "pid": "YIELD_train_0122",
+   "cls": "YIELD",
+   "heard": "いや、もう打",
+   "utt": "いや、もう打ち切りなんでないの"
+  },
+  {
+   "pid": "YIELD_train_0049",
+   "cls": "YIELD",
+   "heard": "大手やったら",
+   "utt": "大手やったら、なんか割高ちゃう？"
+  },
+  {
+   "pid": "YIELD_train_0147",
+   "cls": "YIELD",
+   "heard": "ちょい待って",
+   "utt": "ちょい待って、それ掃除するん？"
+  },
+  {
+   "pid": "YIELD_train_0189",
+   "cls": "YIELD",
+   "heard": "そうなんや",
+   "utt": "そうなんや、軽くなら頼みやすいかも"
+  },
+  {
+   "pid": "YIELD_train_0098",
+   "cls": "YIELD",
+   "heard": "作りたて、朝",
+   "utt": "作りたて、朝でも売ってるの"
+  },
+  {
+   "pid": "YIELD_train_0091",
+   "cls": "YIELD",
+   "heard": "翌朝の頭",
+   "utt": "翌朝の頭痛、やっぱりお酒のせいかね"
+  },
+  {
+   "pid": "YIELD_train_0176",
+   "cls": "YIELD",
+   "heard": "いや、昔のほ",
+   "utt": "いや、昔のほうが自慢できるんだけど"
+  },
+  {
+   "pid": "YIELD_train_0084",
+   "cls": "YIELD",
+   "heard": "いや、そした",
+   "utt": "いや、そしたら内定取り消しとかないかな"
+  },
+  {
+   "pid": "YIELD_train_0178",
+   "cls": "YIELD",
+   "heard": "え、ほんまに",
+   "utt": "え、ほんまに出してええの"
+  },
+  {
+   "pid": "YIELD_train_0160",
+   "cls": "YIELD",
+   "heard": "アップダウンき",
+   "utt": "アップダウンきついとこ、ありますか"
+  },
+  {
+   "pid": "YIELD_eval_0218",
+   "cls": "YIELD",
+   "heard": "ちょっと待っ",
+   "utt": "ちょっと待って、その数字の単位はどれ？"
+  },
+  {
+   "pid": "YIELD_train_0095",
+   "cls": "YIELD",
+   "heard": "え、でも聞",
+   "utt": "え、でも聞かれたら答えないと変じゃない？"
+  },
+  {
+   "pid": "YIELD_train_0043",
+   "cls": "YIELD",
+   "heard": "うちの地域",
+   "utt": "うちの地域、そこまで細かいんじゃけど"
+  },
+  {
+   "pid": "YIELD_train_0188",
+   "cls": "YIELD",
+   "heard": "出口ってどれ",
+   "utt": "出口ってどれも同じ場所に出るんじゃないの"
+  },
+  {
+   "pid": "YIELD_train_0115",
+   "cls": "YIELD",
+   "heard": "毎日やらんと意",
+   "utt": "毎日やらんと意味ないんちゃう"
+  },
+  {
+   "pid": "YIELD_train_0071",
+   "cls": "YIELD",
+   "heard": "通路が長かった",
+   "utt": "通路が長かったら、荷物重いのがしんどいな"
+  },
+  {
+   "pid": "YIELD_train_0000",
+   "cls": "YIELD",
+   "heard": "二十分って短",
+   "utt": "二十分って短すぎねえかい"
+  },
+  {
+   "pid": "YIELD_train_0061",
+   "cls": "YIELD",
+   "heard": "いや、一緒に見",
+   "utt": "いや、一緒に見るのは、ちょっと照れくさいわ"
+  },
+  {
+   "pid": "YIELD_train_0035",
+   "cls": "YIELD",
+   "heard": "初期不良じゃな",
+   "utt": "初期不良じゃないと、送料はこちら持ち？"
+  },
+  {
+   "pid": "YIELD_train_0094",
+   "cls": "YIELD",
+   "heard": "席の位置なん",
+   "utt": "席の位置なんか、どこに書いてあるんだっけ"
+  },
+  {
+   "pid": "YIELD_train_0077",
+   "cls": "YIELD",
+   "heard": "そう、声かけ",
+   "utt": "そう、声かけ合ってえらかったとよ"
+  },
+  {
+   "pid": "YIELD_train_0059",
+   "cls": "YIELD",
+   "heard": "ヘラで焼くの",
+   "utt": "ヘラで焼くの、見てるだけでも楽しそう"
+  },
+  {
+   "pid": "YIELD_train_0070",
+   "cls": "YIELD",
+   "heard": "乾いた状態っ",
+   "utt": "乾いた状態って、いつ？"
+  },
+  {
+   "pid": "YIELD_train_0161",
+   "cls": "YIELD",
+   "heard": "湯たんぽは",
+   "utt": "湯たんぽは、やけどしそうで心配でね"
+  },
+  {
+   "pid": "YIELD_train_0167",
+   "cls": "YIELD",
+   "heard": "医者って、大",
+   "utt": "医者って、大げさじゃねえかな"
+  },
+  {
+   "pid": "YIELD_train_0067",
+   "cls": "YIELD",
+   "heard": "いや、運動す",
+   "utt": "いや、運動する元気もないんだよね"
+  },
+  {
+   "pid": "YIELD_train_0171",
+   "cls": "YIELD",
+   "heard": "そう、お母さ",
+   "utt": "そう、お母さんも元気そうだったよ"
+  },
+  {
+   "pid": "YIELD_train_0026",
+   "cls": "YIELD",
+   "heard": "え、インクで",
+   "utt": "え、インクで拭くの？"
+  },
+  {
+   "pid": "YIELD_train_0020",
+   "cls": "YIELD",
+   "heard": "バスの本数",
+   "utt": "バスの本数、少なくねえべか"
+  },
+  {
+   "pid": "YIELD_train_0192",
+   "cls": "YIELD",
+   "heard": "電光掲示板っ",
+   "utt": "電光掲示板って、どこにあるかすぐ分かる？"
+  },
+  {
+   "pid": "YIELD_eval_0236",
+   "cls": "YIELD",
+   "heard": "ちょっと待って",
+   "utt": "ちょっと待って、冬は一時間が短くなるってこと？"
+  },
+  {
+   "pid": "YIELD_train_0024",
+   "cls": "YIELD",
+   "heard": "でも、その時",
+   "utt": "でも、その時間に仕事が入ったらどうするの"
+  },
+  {
+   "pid": "YIELD_train_0025",
+   "cls": "YIELD",
+   "heard": "金額って、ど",
+   "utt": "金額って、どのくらい言えばいいの"
+  },
+  {
+   "pid": "YIELD_eval_0224",
+   "cls": "YIELD",
+   "heard": "回す向きは",
+   "utt": "回す向きは、どっちにすればいいの？"
+  },
+  {
+   "pid": "YIELD_train_0157",
+   "cls": "YIELD",
+   "heard": "え、今でも似",
+   "utt": "え、今でも似た服流行ってるやん"
+  },
+  {
+   "pid": "YIELD_train_0023",
+   "cls": "YIELD",
+   "heard": "座席って、ど",
+   "utt": "座席って、どのくらい広いん"
+  },
+  {
+   "pid": "YIELD_train_0009",
+   "cls": "YIELD",
+   "heard": "あ、なるほど",
+   "utt": "あ、なるほど、そうか"
+  },
+  {
+   "pid": "YIELD_train_0060",
+   "cls": "YIELD",
+   "heard": "寝てるかは",
+   "utt": "寝てるかは、正直よくわかんないんだよね"
+  },
+  {
+   "pid": "YIELD_train_0170",
+   "cls": "YIELD",
+   "heard": "え、おやつ持",
+   "utt": "え、おやつ持ってくるん"
+  },
+  {
+   "pid": "YIELD_train_0172",
+   "cls": "YIELD",
+   "heard": "いえ、古い映",
+   "utt": "いえ、古い映画の再放送なんですよ"
+  },
+  {
+   "pid": "YIELD_eval_0221",
+   "cls": "YIELD",
+   "heard": "危ないって",
+   "utt": "危ないって、盗賊とかも出たの？"
+  },
+  {
+   "pid": "YIELD_train_0124",
+   "cls": "YIELD",
+   "heard": "ベッドの上で",
+   "utt": "ベッドの上でって、転んだりしないかしら"
+  },
+  {
+   "pid": "YIELD_train_0097",
+   "cls": "YIELD",
+   "heard": "え、迷惑フ",
+   "utt": "え、迷惑フォルダに入るの？"
+  },
+  {
+   "pid": "YIELD_train_0182",
+   "cls": "YIELD",
+   "heard": "でも、ぴんと",
+   "utt": "でも、ぴんと広げるの大変なんだよね"
+  },
+  {
+   "pid": "YIELD_train_0081",
+   "cls": "YIELD",
+   "heard": "え、それも書",
+   "utt": "え、それも書いてあるのか"
+  },
+  {
+   "pid": "YIELD_eval_0205",
+   "cls": "YIELD",
+   "heard": "テストって",
+   "utt": "テストって、難しく書かないといけない？"
+  },
+  {
+   "pid": "YIELD_eval_0207",
+   "cls": "YIELD",
+   "heard": "電話番号って",
+   "utt": "電話番号って、かけちゃだめなの？"
+  },
+  {
+   "pid": "YIELD_train_0045",
+   "cls": "YIELD",
+   "heard": "え、それって",
+   "utt": "え、それってお金かかるの？"
+  },
+  {
+   "pid": "YIELD_train_0051",
+   "cls": "YIELD",
+   "heard": "録画しても",
+   "utt": "録画しても、結局見ちゃうんだよ"
+  },
+  {
+   "pid": "YIELD_train_0145",
+   "cls": "YIELD",
+   "heard": "え、結果って",
+   "utt": "え、結果って言われると緊張する"
+  },
+  {
+   "pid": "YIELD_train_0113",
+   "cls": "YIELD",
+   "heard": "え、小説のほ",
+   "utt": "え、小説のほうがいいかしら"
+  },
+  {
+   "pid": "YIELD_train_0074",
+   "cls": "YIELD",
+   "heard": "え、それ面倒",
+   "utt": "え、それ面倒くさくない？"
+  },
+  {
+   "pid": "YIELD_train_0006",
+   "cls": "YIELD",
+   "heard": "え、そこ変",
+   "utt": "え、そこ変えちゃだめっしょ"
+  },
+  {
+   "pid": "YIELD_train_0001",
+   "cls": "YIELD",
+   "heard": "いえ、でも",
+   "utt": "いえ、でも、若い人たちが楽しそうで"
+  },
+  {
+   "pid": "YIELD_train_0169",
+   "cls": "YIELD",
+   "heard": "好きなこともわがんね",
+   "utt": "好きなこともわがんねえんだよな"
+  },
+  {
+   "pid": "YIELD_train_0099",
+   "cls": "YIELD",
+   "heard": "トイレで起",
+   "utt": "トイレで起きるのは、いやだな"
+  },
+  {
+   "pid": "YIELD_train_0022",
+   "cls": "YIELD",
+   "heard": "一晩か、待",
+   "utt": "一晩か、待てないっしょそれは"
+  }
+ ],
+ "YIELD_pool": 110
+}

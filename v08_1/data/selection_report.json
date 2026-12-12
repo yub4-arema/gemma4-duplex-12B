@@ -1,0 +1,81 @@
+{
+ "dropped_complete_listen": 126,
+ "SPEAK vs LISTEN_gap [train]": {
+  "edges": [
+   0.667,
+   2.26,
+   2.99,
+   3.45,
+   4.0,
+   4.804,
+   10.578
+  ],
+  "kept_a": 201,
+  "kept_b": 201,
+  "total_a": 425,
+  "total_b": 290
+ },
+ "SPEAK vs LISTEN_gap [eval]": {
+  "edges": [
+   1.37,
+   3.3,
+   4.15,
+   4.715,
+   5.21,
+   5.916,
+   8.299
+  ],
+  "kept_a": 24,
+  "kept_b": 24,
+  "total_a": 75,
+  "total_b": 34
+ },
+ "YIELD vs LISTEN_play [train]": {
+  "edges": [
+   0.871,
+   1.658,
+   1.901,
+   2.107,
+   2.335,
+   2.594,
+   3.539
+  ],
+  "kept_a": 99,
+  "kept_b": 99,
+  "total_a": 204,
+  "total_b": 163
+ },
+ "YIELD vs LISTEN_play [eval]": {
+  "edges": [
+   0.814,
+   1.471,
+   1.775,
+   1.918,
+   2.136,
+   2.426,
+   2.822
+  ],
+  "kept_a": 11,
+  "kept_b": 11,
+  "total_a": 36,
+  "total_b": 29
+ },
+ "kept_total": 1288,
+ "dropped_total": 712,
+ "by_split_class": {
+  "eval:IDLE": 48,
+  "eval:LISTEN_gap": 24,
+  "eval:LISTEN_head": 7,
+  "eval:LISTEN_mid": 46,
+  "eval:LISTEN_play": 11,
+  "eval:SPEAK": 24,
+  "eval:YIELD": 11,
+  "train:IDLE": 272,
+  "train:LISTEN_gap": 201,
+  "train:LISTEN_head": 34,
+  "train:LISTEN_mid": 211,
+  "train:LISTEN_play": 99,
+  "train:SPEAK": 201,
+  "train:YIELD": 99
+ }
+}
