@@ -1,0 +1,33 @@
+{
+ "LISTEN_user 枠": 700,
+ "LISTEN_user 取れた": 700,
+ "LISTEN_user 不足": 0,
+ "SPEAK 枠": 500,
+ "SPEAK 取れた": 500,
+ "SPEAK 不足": 0,
+ "YIELD 枠": 240,
+ "YIELD 取れた": 240,
+ "YIELD 不足": 0,
+ "LISTEN_play 枠": 192,
+ "LISTEN_play 取れた": 192,
+ "LISTEN_play 不足": 0,
+ "LISTEN_head 枠": 48,
+ "LISTEN_head 取れた": 48,
+ "LISTEN_head 不足": 0,
+ "IDLE 枠": 320,
+ "間LISTEN 完結して聞こえるので外す": 214,
+ "SPEAK 途中で切れた文を外す": 169,
+ "相槌 質問・意見を外す": 10,
+ "相槌 8字超を外す": 2,
+ "合計": 2000,
+ "分割": {
+  "train": 1700,
+  "eval": 300
+ },
+ "判定": {
+  "LISTEN": 940,
+  "YIELD": 240,
+  "IDLE": 320,
+  "SPEAK": 500
+ }
+}

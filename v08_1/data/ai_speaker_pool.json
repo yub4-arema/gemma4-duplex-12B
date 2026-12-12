@@ -1,0 +1,83 @@
+{
+ "note": "AI 側の話者プール。参照音声（voice GGUF の元）は未確保。商用・再配布に問題ないものだけを使い、出どころを source に書く。",
+ "speakers": [
+  {
+   "speaker_id": "ai_tofu_v5",
+   "split": "train",
+   "source": "proprietary-self-owned（Tofu の参照。v5 MF 用 tofu-v5-mf.voice.gguf）",
+   "status": "使用可（自前）"
+  },
+  {
+   "speaker_id": "ai_tr_001",
+   "split": "train",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_tr_002",
+   "split": "train",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_tr_003",
+   "split": "train",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_tr_004",
+   "split": "train",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_tr_005",
+   "split": "train",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_tr_006",
+   "split": "train",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_tr_007",
+   "split": "train",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_tr_008",
+   "split": "train",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_ev_001",
+   "split": "eval",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_ev_002",
+   "split": "eval",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_ev_003",
+   "split": "eval",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  },
+  {
+   "speaker_id": "ai_ev_004",
+   "split": "eval",
+   "source": "未確保",
+   "status": "参照音声 未確保"
+  }
+ ]
+}

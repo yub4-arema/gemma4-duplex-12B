@@ -1,0 +1,104 @@
+{
+ "rows": [
+  {
+   "file": "v5mf_00.wav",
+   "sec": 11.65,
+   "target_pause_ms": 435,
+   "measured_tail_ms": 430,
+   "diff_ms": -5,
+   "zero_ratio": 0.0,
+   "peak": 0.972,
+   "snr_db": 32.9,
+   "rt60": 0.255
+  },
+  {
+   "file": "v5mf_01.wav",
+   "sec": 9.2,
+   "target_pause_ms": 599,
+   "measured_tail_ms": 590,
+   "diff_ms": -9,
+   "zero_ratio": 0.0,
+   "peak": 0.869,
+   "snr_db": 24.6,
+   "rt60": 0.282
+  },
+  {
+   "file": "v5mf_02.wav",
+   "sec": 9.79,
+   "target_pause_ms": 527,
+   "measured_tail_ms": 520,
+   "diff_ms": -7,
+   "zero_ratio": 0.0,
+   "peak": 0.867,
+   "snr_db": 19.6,
+   "rt60": 0.168
+  },
+  {
+   "file": "v5mf_03.wav",
+   "sec": 10.23,
+   "target_pause_ms": 410,
+   "measured_tail_ms": 400,
+   "diff_ms": -10,
+   "zero_ratio": 0.0,
+   "peak": 0.954,
+   "snr_db": 15.9,
+   "rt60": 0.103
+  },
+  {
+   "file": "v5mf_04.wav",
+   "sec": 12.16,
+   "target_pause_ms": 166,
+   "measured_tail_ms": 160,
+   "diff_ms": -6,
+   "zero_ratio": 0.0,
+   "peak": 0.904,
+   "snr_db": 33.9,
+   "rt60": 0.24
+  },
+  {
+   "file": "v5mf_05.wav",
+   "sec": 11.12,
+   "target_pause_ms": 451,
+   "measured_tail_ms": 450,
+   "diff_ms": -1,
+   "zero_ratio": 0.0,
+   "peak": 0.881,
+   "snr_db": 31.0,
+   "rt60": 0.196
+  },
+  {
+   "file": "v5mf_06.wav",
+   "sec": 8.65,
+   "target_pause_ms": 434,
+   "measured_tail_ms": 430,
+   "diff_ms": -4,
+   "zero_ratio": 0.0,
+   "peak": 0.73,
+   "snr_db": 15.6,
+   "rt60": 0.189
+  },
+  {
+   "file": "v5mf_07.wav",
+   "sec": 12.77,
+   "target_pause_ms": 568,
+   "measured_tail_ms": 560,
+   "diff_ms": -8,
+   "zero_ratio": 0.0,
+   "peak": 0.919,
+   "snr_db": 32.5,
+   "rt60": 0.21
+  },
+  {
+   "file": "vm_v5mf_q4k.wav",
+   "sec": 9.94,
+   "target_pause_ms": 305,
+   "measured_tail_ms": 300,
+   "diff_ms": -5,
+   "zero_ratio": 0.0,
+   "peak": 0.865,
+   "snr_db": 16.2,
+   "rt60": 0.233
+  }
+ ],
+ "pass_": true
+}

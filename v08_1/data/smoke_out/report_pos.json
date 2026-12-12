@@ -1,0 +1,56 @@
+{
+ "n": 216,
+ "counts": {
+  "SPEAK": 108,
+  "LISTEN_gap": 108
+ },
+ "検査1 アラインメント": {
+  "status": "未実行",
+  "reason": "pyopenjtalk / pydomino が未導入（PHASE2 #10）"
+ },
+ "検査2 近道（AUC ≤ 0.55）": {
+  "SPEAK_vs_LISTEN_gap": {
+   "status": "PASS",
+   "auc_eval": 0.46,
+   "n_eval": 54
+  },
+  "YIELD_vs_LISTEN_play": {
+   "status": "データ不足",
+   "n": 0
+  }
+ },
+ "検査3 無音 KS（SPEAK vs LISTEN 間）": {
+  "status": "PASS",
+  "D": 0.111,
+  "p": 0.494,
+  "n_speak": 108,
+  "n_gap": 108
+ },
+ "検査4 偏り": {
+  "cramers_V_speaker_x_action": {
+   "value": 0.0,
+   "status": "PASS"
+  },
+  "cramers_V_domain_x_action": {
+   "value": 0.0,
+   "status": "PASS"
+  },
+  "欠けた WAV": {
+   "value": 0,
+   "status": "PASS"
+  },
+  "デジタルゼロ ≤0.1% の WAV の外れ": {
+   "value": 0,
+   "worst": 0.0,
+   "status": "PASS"
+  },
+  "学習と評価の話者の重なり": {
+   "value": 9,
+   "status": "FAIL"
+  },
+  "学習と評価の話題の重なり": {
+   "value": 9,
+   "status": "FAIL"
+  }
+ }
+}
