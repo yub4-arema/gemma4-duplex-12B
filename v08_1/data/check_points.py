@@ -217,10 +217,12 @@ def check_bias(rows, audio_root):
         zeros += int(z > 0.001)
     res["欠けた WAV"] = dict(value=missing, status="PASS" if missing == 0 else "FAIL")
     res["デジタルゼロ ≤0.1% の WAV の外れ"] = dict(value=zeros, worst=round(worst, 5), status="PASS" if zeros == 0 else "FAIL")
-    tr_spk = {r["user_speaker"] for r in rows if r["split"] == "train"}
-    ev_spk = {r["user_speaker"] for r in rows if r["split"] == "eval"}
-    tr_dom = {r["domain"] for r in rows if r["split"] == "train"}
-    ev_dom = {r["domain"] for r in rows if r["split"] == "eval"}
+    # IDLE は話者も話題もないので、重なりの確認から外す（None が重なると誤って FAIL になる）
+    talk_rows = [r for r in rows if r["action"] != "IDLE"]
+    tr_spk = {r["user_speaker"] for r in talk_rows if r["split"] == "train"}
+    ev_spk = {r["user_speaker"] for r in talk_rows if r["split"] == "eval"}
+    tr_dom = {r["domain"] for r in talk_rows if r["split"] == "train"}
+    ev_dom = {r["domain"] for r in talk_rows if r["split"] == "eval"}
     res["学習と評価の話者の重なり"] = dict(value=len(tr_spk & ev_spk), status="PASS" if not (tr_spk & ev_spk) else "FAIL")
     res["学習と評価の話題の重なり"] = dict(value=len(tr_dom & ev_dom), status="PASS" if not (tr_dom & ev_dom) else "FAIL")
     return res

@@ -16,6 +16,9 @@ def onnx_path():
 def phones_of(text: str) -> list[str]:
     """台本の文 → 音素列（先頭・末尾に pau）。読みは pyopenjtalk に任せる。"""
     p = pyopenjtalk.g2p(text, kana=False).split(" ")
+    # 無声化した母音（U・I）は、pydomino の遷移モデルに定義のない組がある（"Transition from U to i is not defined"）。
+    # 小文字（有声）にして同じ位置で整列する。音の時刻はほぼ変わらない（私の決め。2026-12-12）
+    p = [x.lower() if x in ("U", "I") else x for x in p]
     return ["pau"] + [x for x in p if x != "pau"] + ["pau"]
 
 

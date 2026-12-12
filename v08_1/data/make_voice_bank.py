@@ -1,5 +1,5 @@
-"""【使わない・2026-12-12 決定】声の指定（説明文）から参照を作る方法は、オーナーの決定でゼロショット扱いになり禁止。
-PLAN は SI の声だけを使う。このファイルは以前の（MF）版の記録として残す。
+"""2026-12-12 の訂正: 学習データの素材（ユーザー側・トウフ以外の AI 側）はゼロショットでよい。
+声は v5 Small RF で作る（MF ではない）。配信と Discord のトウフの声は SI のまま。
 
 話者の声（参照音声 → voice GGUF）を作る（PHASE2 #1・PLAN §4.3）。
 
@@ -59,7 +59,6 @@ def sha256(path):
 
 
 def main():
-    raise SystemExit("make_voice_bank.py は 2026-12-12 の決定で使わない（ゼロショット扱い）。")
     from tts_worker import TTSWorker, write_wav48, SPEECH, MODEL
     WORK.mkdir(parents=True, exist_ok=True)
     spk = user_speakers()

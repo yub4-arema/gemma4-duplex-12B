@@ -22,6 +22,7 @@ import argparse, collections, json, pathlib, random, shutil
 import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import align_lib as al  # noqa: E402  音素数（字起こしの長さの確認に使う）
+import lib_points_audio as lp  # noqa: E402  音声の発話の長さ（トリム後）を測る
 
 HERE = pathlib.Path(__file__).resolve().parent
 V08_1 = HERE.parent
@@ -67,6 +68,22 @@ def candidates(seg):
     return out
 
 
+def audio_ok(wav_path, text):
+    """音声を切ったあと（発話だけ）の長さで、字起こしと合うかを見る（2026-12-12 追加）。
+    0.5 秒未満、または音素が 4〜16/秒 の外なら外す。音声が小さすぎて発話が検出できないものが混ざるため。"""
+    import soundfile as sf
+    x, sr = sf.read(str(wav_path), dtype="float32")
+    if x.ndim > 1:
+        x = x.mean(axis=1)
+    x = lp.resample_to_16k(x, sr)
+    sp_ = lp.trim_to_speech(x)
+    sec = len(sp_) / lp.SR
+    if sec < 0.5:
+        return False
+    n_ph = len([p for p in al.phones_of(text) if p != "pau"])
+    return 4.0 <= n_ph / sec <= 16.0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", required=True, help="YODAS の展開先（text/ と ex/00000000/ を含むフォルダ）")
@@ -75,6 +92,9 @@ def main():
     src = pathlib.Path(a.src)
     seg = load_segments(pathlib.Path(a.txt))
     cands = candidates(seg)
+    srcdir = pathlib.Path(a.src)
+    cands = [c for c in cands if audio_ok(srcdir / "ex" / "00000000" / f"{c['key']}.wav", c["text"])]
+    print("audio-checked candidates:", len(cands), file=sys.stderr)
     rng = random.Random(SEED)
     vids = sorted({c["vid"] for c in cands})
     rng.shuffle(vids)

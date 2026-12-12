@@ -1,0 +1,9 @@
+{
+ "units": 2740,
+ "replaced": 822,
+ "share": 0.3,
+ "asr_done": 822,
+ "asr_model": "qwen3-asr-1.7b:q6_k",
+ "cer_mean": 0.0983,
+ "cer_median": 0.0755
+}
