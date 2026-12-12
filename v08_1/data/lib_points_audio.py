@@ -158,12 +158,19 @@ def read_wav_16k(path) -> np.ndarray:
     return resample_to_16k(x, sr)
 
 
-def trim_tail_quiet(x: np.ndarray) -> np.ndarray:
-    """切った発話の末尾の、静かな部分（−10 dB より小さい部分）を落とす（2026-12-12 夜（4）。
-    間・最中・頭の切り位置では、末尾が静かな区間になり、その分だけ後で足す無音が短くなっていた（検査 3 の不一致）。
-    落としてから pause_ms を足すので、測った末尾無音が pause_ms に一致する。"""
-    tau = trailing_silence_ms(x)
-    n = int(round(SR * tau / 1000))
-    if n <= 0 or n >= len(x):
+def trim_end_strict(x: np.ndarray, frame_ms: float = 10.0, rel_db: float = -35.0) -> np.ndarray:
+    """全判定で同じ末尾の規則（2026-12-12 夜（5）。Opus レビュー 3-1）。
+    p95 のフレーム RMS から −35 dB より小さい末尾のフレームを落とす（部屋の音を足す前のきれいな音で決める）。"""
+    hop = int(SR * frame_ms / 1000)
+    n = len(x) // hop
+    if n < 2:
         return x
-    return x[: len(x) - n]
+    fr = np.sqrt(np.mean(x[: n * hop].reshape(n, hop).astype(np.float64) ** 2, axis=1))
+    ref = np.percentile(fr, 95)
+    if ref < 1e-6:
+        return x
+    loud = np.where(fr >= ref * 10 ** (rel_db / 20))[0]
+    if len(loud) == 0:
+        return x
+    end = (loud[-1] + 1) * hop
+    return x[:end].copy()

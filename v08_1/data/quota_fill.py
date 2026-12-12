@@ -1,3 +1,4 @@
+import os
 """枠の選択（2026-12-12 夜（4）。設計レビュー 1-1・1-2）。
 
 音を作って長さを測ったあとに、話者ごとに枠（判定ごと）を埋める。
@@ -18,7 +19,7 @@ sys.path.insert(0, str(HERE))
 import check_points as c
 import lib_points_audio as lp
 
-rows = [json.loads(l) for l in open(HERE / "points_manifest_full.jsonl", encoding="utf-8")]
+rows = [json.loads(l) for l in open(HERE / os.environ.get("QF_INPUT", "points_manifest_full.jsonl"), encoding="utf-8")]
 rng = random.Random(20261212)
 
 TRAIN_Q = {"SPEAK": 500, "LISTEN_gap": 350, "LISTEN_mid": 350, "YIELD": 240, "LISTEN_play": 192, "LISTEN_head": 48}

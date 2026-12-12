@@ -69,6 +69,38 @@ def playback(index, ai_voice, ai_text, n_samples):
     return np.concatenate([y, np.zeros(n_samples - len(y), dtype=np.float32)])
 
 
+MIN_BARGE_CHARS = 3  # 割り込みの最低の字数（2 字以下は内容として分からないので YIELD にしない。私の決め）
+BARGE_MIN_S, BARGE_MAX_S = 0.16, 0.60  # 重なり（PLAN §4.2 の 160〜600 ms）
+
+
+def barge_cut(u16, text):
+    """割り込みの発話 u16 を、句の終わりで切る。返り値: (切った音, 聞こえた字, 重なりの長さ[s])。
+    候補: 句の終わり（、。）の位置を優先、無ければどの字の境目でも。3 字以上で、重なりが 160〜600 ms のもの。"""
+    segs, _ = al.align(u16, text)
+    real = [(s0, e0, p0) for s0, e0, p0 in segs if p0 != "pau"]
+    if not real:
+        raise ValueError("barge: no phones")
+    start = real[0][0]
+    cands = []  # (優先度, 字数, 字数位置, 長さ)
+    for c in range(MIN_BARGE_CHARS, len(text) + 1):
+        if text[c - 1] in "、。？！" or c == len(text):
+            pri = 0
+        else:
+            pri = 1
+        k = len([p0 for p0 in al.phones_of(text[:c]) if p0 != "pau"])
+        if k < 1 or k > len(real):
+            continue
+        d = real[k - 1][1] - start
+        if BARGE_MIN_S <= d <= BARGE_MAX_S:
+            cands.append((pri, c, d))
+    if not cands:
+        raise ValueError("barge: no cut with 3+ chars in 160-600 ms")
+    pri, c, d = min(cands)  # 句の終わりを優先し、その中で最初（句が最初に分かる位置）
+    k = len([p0 for p0 in al.phones_of(text[:c]) if p0 != "pau"])
+    a, b = int(round(start * SR)), int(round(real[k - 1][1] * SR))
+    return u16[a:b].copy(), text[:c], d
+
+
 def make_one(r, index, rng, ref_rms, bc_durs=None):
     cond = lp.pick_profile(rng)
     info = {}
@@ -88,50 +120,19 @@ def make_one(r, index, rng, ref_rms, bc_durs=None):
     if kind == "speak":
         u = tts16(index, r["user_speaker"], r["utt"])
         speech = lp.trim_to_speech(u)
-    elif kind in ("gap", "mid"):
-        u = tts16(index, r["user_speaker"], r["utt"])
-        speech, dur, start, t_cut = cut_by_alignment(u, r["utt"], r["heard"])
-        info.update(cut_t=round(t_cut, 3))
-    elif kind == "head":
-        u = tts16(index, r["user_speaker"], r["utt"])
-        speech, dur, start, t_cut = cut_by_alignment(u, r["utt"], r["heard"])
-        info.update(cut_t=round(t_cut, 3))
+    elif kind in ("gap", "mid", "head"):
+        # 2026-12-12 夜（5）: 聞こえた部分（heard）を 1 発話として合成する（切ったものではない。レビュー 3-1）
+        u = tts16(index, r["user_speaker"], r["heard"])
+        speech = lp.trim_to_speech(u)
     elif kind == "barge":
-        # 割り込みの発話は、相槌（LISTEN 再生中）と長さを揃えるため、頭の一部で切る（PLAN §4.2:「聞こえた部分で
-        # 割り込みと分かる位置で切る」）。目標の長さは相槌の発話長の分布から引く（検査 2 の近道を防ぐため。私の決め）。
+        # 2026-12-12 夜（6）: 割り込みは「割り込みと分かる最初の句の終わり」で切る（Opus レビュー 2）。
+        # 条件: 3 字以上（MIN_BARGE_CHARS）、聞こえた音の長さ（重なり）が 160〜600 ms（PLAN §4.2）。
+        # 句の終わり（、。）を優先し、無ければ字の境目。条件に合う位置が無ければ点を作らない（失敗として数える）。
         u = tts16(index, r["user_speaker"], r["utt"])
-        # 2026-12-12 夜（3）: 割り込みの声の長さは 160〜600 ms（PLAN §4.2 の重なり。設計レビュー 5-3）。
-        target = rng.uniform(0.16, 0.60)
-        if target is not None:
-            full = lp.trim_to_speech(u)
-            segs, _ = al.align(u, r["utt"])
-            real = [(a_, b_, p_) for a_, b_, p_ in segs if p_ != "pau"]
-            # 実質的な内容を含むよう、最低 MIN_BARGE_CHARS 字は残す（PLAN §4.2「実質的な内容を言い始めた」。私の決め）
-            k_min = 2  # 最低 2 音素（設計レビュー 1-4: 「え」「あ」だけの割り込みは内容にしない）
-            if 0 < k_min <= len(real):
-                target = max(target, real[k_min - 1][1] - real[0][0])
-            k_target = None
-            for k in range(1, len(real) + 1):
-                if real[k - 1][1] - real[0][0] >= target:
-                    k_target = k; break
-            if k_target is not None and k_target < len(real):
-                text = r["utt"]
-                best = None
-                for c_ in range(1, len(text)):
-                    kk = len([p_ for p_ in al.phones_of(text[:c_]) if p_ != "pau"])
-                    if best is None or abs(kk - k_target) < abs(best[1] - k_target):
-                        best = (c_, kk)
-                if best is not None:
-                    heard_cut = text[:best[0]]
-                    speech, _, _, t_cut = cut_by_alignment(u, text, heard_cut)
-                    speech = np.asarray(speech, dtype=np.float32)
-                    info.update(heard=heard_cut, barge_cut=True)
-                else:
-                    speech = full
-            else:
-                speech = full
-        else:
-            speech = lp.trim_to_speech(u)
+        text = r["utt"]
+        speech, heard_cut, dur = barge_cut(u, text)
+        speech = np.asarray(speech, dtype=np.float32)
+        info.update(heard=heard_cut, barge_cut=True, overlap_ms=round(dur * 1000))
     elif kind == "backchannel":
         u = tts16(index, r["user_speaker"], r["utt"])
         speech = lp.trim_to_speech(u)
@@ -144,8 +145,11 @@ def make_one(r, index, rng, ref_rms, bc_durs=None):
         speech = np.concatenate([lead, speech])
         info.update(onset_sec=round(o, 3))
     pause_ms = float(pause) if pause is not None else 0.0
-    if kind in ("gap", "mid", "head"):
-        speech = lp.trim_tail_quiet(speech)  # 2026-12-12 夜（4）: 切った末尾の静かな部分を落としてから無音を足す
+    if kind == "barge":
+        # 2026-12-12 夜（6）: YIELD の後の無音は 相槌（再生中 LISTEN）と同じ一様 160〜600 ms にそろえる。
+        # 0 ms にすると末尾無音だけで YIELD と相槌が分かれる（検査 2 の近道。AUC 0.995 を確認）。
+        pause_ms = float(round(rng.uniform(160, 600)))
+    speech = lp.trim_end_strict(speech)  # 全判定で同じ末尾の規則（−35 dB。レビュー 3-1）
     y, cond = lp.finish_point(speech, pause_ms, rng, cond)
     user_only = None
     if kind in ("barge", "head", "backchannel"):
@@ -221,12 +225,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--with-yodas", action="store_true")
+    ap.add_argument("--points", default="points_v2.jsonl")
+    ap.add_argument("--out", default="points_manifest.jsonl")
     a = ap.parse_args()
-    points = [json.loads(l) for l in open(HERE / "points_v2.jsonl", encoding="utf-8")]
+    points = [json.loads(l) for l in open(HERE / a.points, encoding="utf-8")]
     n_dropped = 0
     if a.with_yodas:  # 2026-12-12 夜（3）: ミニ学習では YODAS を外す（オーナー決定）。既定は外す
         points, n_dropped = apply_yodas(points, random.Random(20261212))
-    scripts = {json.loads(l)["id"]: json.loads(l) for l in open(HERE / "scripts_v7.jsonl", encoding="utf-8")}  # 2026-12-12 夜（4）: v5 → v7
+    scripts = {json.loads(l)["id"]: json.loads(l) for l in open(HERE / "scripts_v8.jsonl", encoding="utf-8")}  # 2026-12-12 夜（6）: v7 → v8（v8 は重複 id を直して混ぜたもの）
     index = load_index()
     ref_rms = speech_ref_rms(points, index)
     bc_durs = backchannel_durations(points, index)
@@ -256,10 +262,7 @@ def main():
         manifest.append(row)
         if n % 200 == 0:
             print(n, len(todo), flush=True)
-    if a.limit:
-        out = HERE / "points_manifest_test.jsonl"
-    else:
-        out = HERE / "points_manifest.jsonl"
+    out = HERE / a.out
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         for row in manifest:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")

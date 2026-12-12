@@ -37,6 +37,8 @@ def needed(points_path):
         items = []
         if r["action"] in ("LISTEN", "SPEAK") and r["kind"] in ("gap", "mid", "speak"):
             items.append((r["user_speaker"], r["utt"]))
+        if r["action"] == "LISTEN" and r["kind"] in ("gap", "mid", "head"):
+            items.append((r["user_speaker"], r["heard"]))  # 2026-12-12 夜（5）: 聞こえた部分を 1 発話として合成
         elif r["kind"] in ("barge", "head", "backchannel"):
             items.append((r["user_speaker"], r["utt"]))
             items.append((r["ai_speaker"], r["ai"]))  # AI の再生音

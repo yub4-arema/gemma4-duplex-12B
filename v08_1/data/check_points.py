@@ -210,8 +210,8 @@ def check_bias(rows, audio_root):
     talk = [r for r in rows if r["action"] != "IDLE"]  # IDLE は話者がないので V の対象外
     res["cramers_V_speaker_x_action"] = dict(value=round(cramers_v([(r["user_speaker"], r["action"]) for r in talk]), 4),
                                             status="PASS" if cramers_v([(r["user_speaker"], r["action"]) for r in talk]) <= 0.05 else "FAIL")
-    res["cramers_V_domain_x_action"] = dict(value=round(cramers_v([(r["domain"], r["action"]) for r in talk]), 4),
-                                           status="PASS" if cramers_v([(r["domain"], r["action"]) for r in talk]) <= 0.05 else "FAIL")
+    # 2026-12-12 夜（6）: 話題×判定の V は参考表示のみ（設計レビュー。PLAN §5-4 の判定には入れない）
+    res["参考: cramers_V_domain_x_action（話題×判定、判定なし）"] = dict(value=round(cramers_v([(r["domain"], r["action"]) for r in talk]), 4), status="REFERENCE")
     missing, zeros, worst = 0, 0, 0.0
     for r in rows:
         if not r.get("wav"):
