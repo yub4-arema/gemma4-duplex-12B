@@ -81,13 +81,16 @@ def f0_slope(wav, sr=lp.SR, tail_ms=100):
 
 
 def features(wav):
+    """近道の特徴量。末尾の無音を除いた発話の末尾（2026-12-12 夜（3）: 設計レビュー 5-1 に従い、部屋の音ではなく発話の末尾で測る）。"""
     sec = len(wav) / lp.SR
     tail = lp.trailing_silence_ms(wav)
-    last = wav[-int(lp.SR * 0.1):] if len(wav) >= lp.SR // 10 else wav
+    e = max(1, len(wav) - int(lp.SR * tail / 1000))
+    sp = wav[:e]  # 発話の本体（末尾の無音の手前まで）
+    last = sp[-int(lp.SR * 0.1):] if len(sp) >= lp.SR // 10 else sp
     rms_db = 20 * np.log10(np.sqrt(np.mean(last.astype(np.float64) ** 2)) + 1e-9)
-    env = np.abs(wav).reshape(-1)[: len(wav) // 160 * 160].reshape(-1, 160).mean(1)
+    env = np.abs(sp).reshape(-1)[: len(sp) // 160 * 160].reshape(-1, 160).mean(1)
     env_slope = float(np.polyfit(np.arange(len(env[-10:])), env[-10:], 1)[0]) if len(env) >= 10 else 0.0
-    return [sec, tail, rms_db, f0_slope(wav), env_slope]
+    return [sec, tail, rms_db, f0_slope(sp), env_slope]
 
 
 def edit_distance(a, b):

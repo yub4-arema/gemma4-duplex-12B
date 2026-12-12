@@ -100,13 +100,14 @@ def make_one(r, index, rng, ref_rms, bc_durs=None):
         # 割り込みの発話は、相槌（LISTEN 再生中）と長さを揃えるため、頭の一部で切る（PLAN §4.2:「聞こえた部分で
         # 割り込みと分かる位置で切る」）。目標の長さは相槌の発話長の分布から引く（検査 2 の近道を防ぐため。私の決め）。
         u = tts16(index, r["user_speaker"], r["utt"])
-        target = rng.choice(bc_durs) if bc_durs else None
+        # 2026-12-12 夜（3）: 割り込みの声の長さは 160〜600 ms（PLAN §4.2 の重なり。設計レビュー 5-3）。
+        target = rng.uniform(0.16, 0.60)
         if target is not None:
             full = lp.trim_to_speech(u)
             segs, _ = al.align(u, r["utt"])
             real = [(a_, b_, p_) for a_, b_, p_ in segs if p_ != "pau"]
             # 実質的な内容を含むよう、最低 MIN_BARGE_CHARS 字は残す（PLAN §4.2「実質的な内容を言い始めた」。私の決め）
-            k_min = len([p_ for p_ in al.phones_of(r["utt"][:MIN_BARGE_CHARS]) if p_ != "pau"])
+            k_min = 2  # 最低 2 音素（設計レビュー 1-4: 「え」「あ」だけの割り込みは内容にしない）
             if 0 < k_min <= len(real):
                 target = max(target, real[k_min - 1][1] - real[0][0])
             k_target = None
@@ -148,8 +149,10 @@ def make_one(r, index, rng, ref_rms, bc_durs=None):
     if kind in ("barge", "head", "backchannel"):
         user_only = y.copy()  # 検査 1 用（AI の再生音を重ねる前のユーザーの音）
         ai = playback(index, r["ai_speaker"], r["ai"], len(y))
+        # 2026-12-12 夜（3）: PLAN §4.4「回り込み 1 割」の読み。9 割は AI の再生音を入れない（ヘッドセット前提）。
+        # 1 割だけ、−30 dB・30 ms 遅れの弱い漏れを入れる（設計レビュー 5-2）。
         leak = rng.random() < 0.10
-        ai_mix = ai * 0.5
+        ai_mix = np.zeros(len(y), dtype=np.float32)
         if leak:
             d = int(0.03 * SR)
             lk = np.concatenate([np.zeros(d, dtype=np.float32), ai[:-d]]) * 10 ** (-30 / 20)
@@ -215,13 +218,13 @@ def main():
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--no-yodas", action="store_true")
+    ap.add_argument("--with-yodas", action="store_true")
     a = ap.parse_args()
     points = [json.loads(l) for l in open(HERE / "points_v2.jsonl", encoding="utf-8")]
     n_dropped = 0
-    if not a.no_yodas:
+    if a.with_yodas:  # 2026-12-12 夜（3）: ミニ学習では YODAS を外す（オーナー決定）。既定は外す
         points, n_dropped = apply_yodas(points, random.Random(20261212))
-    scripts = {json.loads(l)["id"]: json.loads(l) for l in open(HERE / "scripts_v4.jsonl", encoding="utf-8")}
+    scripts = {json.loads(l)["id"]: json.loads(l) for l in open(HERE / "scripts_v5.jsonl", encoding="utf-8")}  # 2026-12-12 夜（3）: v4 → v5
     index = load_index()
     ref_rms = speech_ref_rms(points, index)
     bc_durs = backchannel_durations(points, index)

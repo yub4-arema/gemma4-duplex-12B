@@ -1,0 +1,44 @@
+{
+ "dropped_complete_listen": 6,
+ "SPEAK vs LISTEN_gap [train]": {
+  "kept_a": 19,
+  "kept_b": 19,
+  "total_a": 350,
+  "total_b": 73
+ },
+ "SPEAK vs LISTEN_gap [eval]": {
+  "kept_a": 14,
+  "kept_b": 14,
+  "total_a": 150,
+  "total_b": 33
+ },
+ "YIELD vs LISTEN_play [train]": {
+  "kept_a": 31,
+  "kept_b": 31,
+  "total_a": 168,
+  "total_b": 134
+ },
+ "YIELD vs LISTEN_play [eval]": {
+  "kept_a": 24,
+  "kept_b": 24,
+  "total_a": 72,
+  "total_b": 58
+ },
+ "kept_total": 1132,
+ "by_split_class": {
+  "eval:IDLE": 96,
+  "eval:LISTEN_gap": 14,
+  "eval:LISTEN_head": 13,
+  "eval:LISTEN_mid": 177,
+  "eval:LISTEN_play": 24,
+  "eval:SPEAK": 14,
+  "eval:YIELD": 24,
+  "train:IDLE": 224,
+  "train:LISTEN_gap": 19,
+  "train:LISTEN_head": 29,
+  "train:LISTEN_mid": 417,
+  "train:LISTEN_play": 31,
+  "train:SPEAK": 19,
+  "train:YIELD": 31
+ }
+}

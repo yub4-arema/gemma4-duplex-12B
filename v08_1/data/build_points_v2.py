@@ -34,7 +34,7 @@ args = ap.parse_args()
 rng = random.Random(args.seed)
 
 MIX = {"LISTEN_user": 0.35, "SPEAK": 0.25, "YIELD": 0.12, "LISTEN_play": 0.12, "IDLE": 0.16}
-EVAL_SHARE = 0.15  # 評価に回す割合（e 接頭辞の会話から）
+EVAL_SHARE = 0.30  # 評価に回す割合（e 接頭辞の会話から）。2026-12-12 夜（3）: 検査 2 の評価数を増やすため 0.15 → 0.30（私の決め）
 HEAD_SHARE = 0.20  # LISTEN（再生中）のうち曖昧な頭の割合（私の決め）
 
 
@@ -65,7 +65,7 @@ def dangling(s):
 # YODAS の実声: 完結して聞こえるものは使わない（2026-12-12 夜）
 yodas_all = [json.loads(l) for l in open(HERE / "yodas_selected.jsonl", encoding="utf-8")]
 yodas_clean = [r for r in yodas_all if not looks_complete(r["text"])]
-n_yodas = {s: sum(1 for r in yodas_clean if r["split"] == s) for s in ("train", "eval")}
+n_yodas = {s: 0 for s in ("train", "eval")}  # 2026-12-12 夜（3）: YODAS は外す（オーナー決定）。LISTEN は合成の中断点で補う
 
 rows = [json.loads(l) for l in open(HERE / args.scripts, encoding="utf-8")]
 cands = {k: [] for k in ["LISTEN_user", "SPEAK", "YIELD", "LISTEN_play", "LISTEN_head"]}
@@ -86,7 +86,7 @@ for r in rows:
             if looks_complete(heard):
                 report_filter["間LISTEN 完結して聞こえるので外す"] += 1
                 continue
-            cands["LISTEN_user"].append(dict(base, action="LISTEN", kind="gap", heard=heard, pause_ms=pause_D()))
+            cands["LISTEN_user"].append(dict(base, action="LISTEN", kind="gap", heard=heard, pause_ms=pause_speak()))  # 2026-12-12 夜（3）: SPEAK と同じ 8 割 160〜600 / 2 割 600〜1000（設計レビュー 1-3）
         # 最中の LISTEN: 文字の途中。完結して聞こえない位置だけ（最大 MID_PER_TURN 点）
         plain = base["utt"]
         if len(plain) >= 6:

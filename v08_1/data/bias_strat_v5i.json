@@ -1,0 +1,25 @@
+{
+ "synthetic_only": {
+  "n": 812,
+  "speakers": 63,
+  "cramers_V": 0.2237,
+  "bergsma_V": 0.0,
+  "perm_median": 0.2761,
+  "perm_min": 0.2506,
+  "status": "FAIL"
+ },
+ "with_yodas": {
+  "n": 812,
+  "speakers": 63,
+  "cramers_V": 0.2237,
+  "bergsma_V": 0.0,
+  "perm_median": 0.2761,
+  "perm_min": 0.2506,
+  "status": "FAIL"
+ },
+ "synthetic_speaker_count": 63,
+ "synthetic_per_speaker_min_max": [
+  6,
+  22
+ ]
+}
