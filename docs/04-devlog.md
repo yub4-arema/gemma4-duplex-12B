@@ -1,6 +1,6 @@
 # 開発履歴・実験ログ (`tofu-llm`)
 
-> **最終更新**: 2026-12-10  
+> **最終更新**: 2026-12-12  
 > **ステータス**: `v0.7` 実装・データ再構築・学習フェーズ（`v0.6` は未完成・不採用のため HF 削除済み、`gpu04` 全解放済み）
 
 ## 現状のまとめ（2026-12-10 時点）
@@ -48,3 +48,37 @@
 5. **汎用ペルソナ欠落 & `imatrix` 失敗**: `TRAIN_PERSONAS` に一般人・丁寧語ペルソナが 0 件だったため 4 件追加。また `build_gguf_v06.log` で `calib_ja.txt` が 0 行・`llama-imatrix` が CPU ビルドだった失敗を修正（CUDA ビルド＋検証済み非空テキスト）。
 6. **TTS 安全設定の検証（Gate 0.3 PASS, `outputs/tts_safety_check/tts_safety_report.json`）**:
    - Qwen3-ASR-1.7B による往復 CER 検証の結果、`speechcpp` `speed=1.1` では語句脱落（`CER=0.1250`）が出た一方、**`speech.cpp (irodori-tts:q8_0)` `speed=1.0, seed=1, steps=16`**（一括 `avg_cer=0.0200, max_cer=0.0600, 420ms` / 38 字分割 `avg_cer=0.0611, max_cer=0.1000, 785ms`）および `Irodori-TTS v5`（`split38 avg_cer=0.0200, max_cer=0.0600`）で崩壊ゼロを確認。`tts_speed=1.0, tts_seed=1, max_clause_chars=38` を標準採用した。
+
+---
+
+## 2026-12-10 (午後): 記録の整理
+
+- v0.7 の計画ガイド（`docs/00-v07-plan-guide.md`）、データ作成・評価と学習設定の更新、インタビュー・YouTube ライブ・v0.6 実行用のスクリプトを commit した（`45777a9`〜`eb2ba8b`）。
+
+---
+
+## 2026-12-11: v0.8 パイプライン
+
+- v0.8 のパイプライン、本番コーパス 17 ファイル、Swarm への引き継ぎ手順（`v08/HANDOFF_SWARM_RUNBOOK.md`）、計画（`docs/05-v08-plan.md`、`v08/docs/`）を追加した（`f7cd964`）。
+
+---
+
+## 2026-12-12: v0.8.1 の Phase 1・2 と、声の構成の決定
+
+### 記録・台本（ブランチ `v081-phase2-save`）
+- v0.8.1 の途中成果を保存した（`v08_1/PLAN.md`、`PHASE1.md`、`PHASE2.md`、runtime、台本 v1 の 320 会話）（`cfd0ca6`）。
+- 台本 v2: system 空 20%、相槌 30%、割り込み 30%。学習と評価の話題・話者の重なりは 0（`3abd82f`）。
+- 台本 v3 は「｜」のあるターンが 60.9%、v4 は AI 側の話者を割り当てた版。
+- 判定点の表 2,000 点（SPEAK 500 / LISTEN 940 / YIELD 240 / IDLE 320）、音の加工、検査 1〜4 のスクリプトを作った（`f1757c5`）。強制アラインメント用の `align_lib` は `80ad398`。
+- YODAS の実声 282 点（学習 240 / 評価 42、44 動画）を選んだ。音声は未作成（`d1c1842`）。
+
+### 声の構成（経緯は `06-voice-history.md`）
+- 配信と Web アプリの声を一度 Irodori-TTS v5 MF にし、その日のうちに v5 Small RF + 学習済み Speaker Inversion に戻した（`a10fa51`、`d1c1842`）。`PLAN.md` の声の指定も v5 Small に変えた。
+- これにより、MF で作った声・判定点の音・履歴の合成・ASR・検査の数字はすべて無効にした（`v08_1/PHASE2.md`）。
+- v5 Small の実測: 4.36 秒の音声を 0.514 秒で合成（RTFx 8.5）。
+
+### v0.8 の音の漏れ対策
+- LISTEN（発話の途中）の無音を 0 ms にする、末尾の自然な減衰、意味の切れ目での切り分け、再生中ターンの上限などを `v08/scripts/` と `v08/src/schema.py` に入れた（`PLAN.md` 3.2(1) に対応）。
+
+### 残っている課題
+- トウフ以外の複数話者の声は、Speaker Inversion だけでは作れない（学習用の音声がない）。オーナーの判断待ち（`v08_1/PHASE2.md`）。

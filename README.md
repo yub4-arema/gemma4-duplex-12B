@@ -29,12 +29,14 @@
 - [02-architecture.md](docs/02-architecture.md) — Gemma 4 12B 仕様、Lv.1 推論ランタイム設計、Shadow VAD 禁止規定、3 列実装ステータス表
 - [03-training-and-eval.md](docs/03-training-and-eval.md) — v0.7 データ設計、学習レシピ、量子化方針、必須リリースゲート（Gate 0〜4）
 - [04-devlog.md](docs/04-devlog.md) — 時系列の実験ログ、v0.6 崩壊ポストモーテム、環境変更記録
+- [05-v08-plan.md](docs/05-v08-plan.md) — v0.8 の計画
+- [06-voice-history.md](docs/06-voice-history.md) — トウフの声の学習データ・試した方式・採否
 
 ## 主要コード構成
 
 ```text
 tofu-llm/
-├── docs/                          # 責務別 SSOT ドキュメント（00〜04）
+├── docs/                          # 責務別 SSOT ドキュメント（00〜06）
 ├── src/tofu_llm/
 │   ├── protocol.py                # 制御トークン定義・ストリーミングパーサ（Protocol v3）
 │   ├── schema.py                  # セッション・イベント・アクション型定義
