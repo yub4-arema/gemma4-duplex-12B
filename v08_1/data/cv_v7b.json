@@ -1,0 +1,29 @@
+{
+ "検査2 SPEAK vs 間": {
+  "n": 902,
+  "n_eval": 260,
+  "cv_auc_mean": 0.693,
+  "cv_auc_sd": 0.002,
+  "discriminability": 0.693,
+  "null_p95": 0.541,
+  "eval_only_auc_reference": 0.714,
+  "status": "FAIL"
+ },
+ "検査2 YIELD vs 相槌": {
+  "n": 492,
+  "n_eval": 148,
+  "cv_auc_mean": 0.753,
+  "cv_auc_sd": 0.004,
+  "discriminability": 0.753,
+  "null_p95": 0.544,
+  "eval_only_auc_reference": 0.702,
+  "status": "FAIL"
+ },
+ "検査3 無音 KS（全点）": {
+  "D": 0.283,
+  "p": 0.0,
+  "n_speak": 375,
+  "n_gap": 330,
+  "status": "FAIL"
+ }
+}

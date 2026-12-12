@@ -30,6 +30,7 @@ ap.add_argument("--total", type=int, default=2000)
 ap.add_argument("--seed", type=int, default=20261212)
 ap.add_argument("--scripts", default="scripts_v3.jsonl")
 ap.add_argument("--mid-per-turn", type=int, default=2)
+ap.add_argument("--candidates-only", action="store_true")
 args = ap.parse_args()
 rng = random.Random(args.seed)
 
@@ -121,6 +122,46 @@ for r in rows:
             report_filter["相槌 質問・意見を外す"] += 1
         elif t.get("backchannel"):
             cands["LISTEN_play"].append(dict(base, action="LISTEN", kind="backchannel", heard=t["backchannel"], pause_ms=pause_D(), utt=t["backchannel"]))
+
+
+if args.candidates_only:
+    # 2026-12-12 夜（4）: 全候補を出す（選ばない）。枠の選択は quota_fill.py が、音の長さを測ったあとに行う（レビュー 1-1, 1-2）
+    allc = []
+    for sub in cands:
+        for c in cands[sub]:
+            allc.append(c)
+    seen, uniq = set(), []
+    for c in allc:
+        key = (c["conv"], c["turn"], c["action"], c["kind"], c["heard"])
+        if key in seen:
+            continue
+        seen.add(key); uniq.append(c)
+    # 候補の上限（枠の約 1.75 倍。レビュー 1-2）。音を作る量を抑えるため、無作為に上限まで残す
+    CAP = {("train", "speak"): 1100, ("train", "mid"): 900, ("train", "barge"): 500, ("train", "backchannel"): 400, ("train", "head"): 150,
+           ("eval", "speak"): 450, ("eval", "mid"): 300, ("eval", "barge"): 250, ("eval", "backchannel"): 220, ("eval", "head"): 70}
+    capped = []
+    grp = collections.defaultdict(list)
+    for c in uniq:
+        grp[(c["split"], c["kind"] if c["action"] != "LISTEN" or c["kind"] not in ("gap", "mid", "backchannel", "head") else c["kind"])].append(c)
+    for (split, kind), items in grp.items():
+        lim = CAP.get((split, kind), None)
+        if lim is None or len(items) <= lim:
+            capped.extend(items)
+        else:
+            capped.extend(rng.sample(items, lim))
+    uniq = capped
+    cnt = collections.Counter()
+    for c in uniq:
+        key = f"{c['action']}_{c['kind']}_{c['split']}"
+        c["pid"] = f"{key}_{cnt[key]:05d}"; cnt[key] += 1
+    for split, n_idle in (("train", 320), ("eval", 134)):
+        for j in range(n_idle):
+            uniq.append(dict(pid=f"IDLE_{split}_{j:04d}", split=split, action="IDLE", kind="idle", heard="", utt="", ai="", pause_ms=None))
+    with open(HERE / "points_v2.jsonl", "w", encoding="utf-8", newline="\n") as f:
+        for c in uniq:
+            f.write(json.dumps(c, ensure_ascii=False) + "\n")
+    print(json.dumps(dict(candidates=len(uniq), by={"|".join(map(str, k)): v for k, v in collections.Counter((c["split"], c["action"], c.get("kind")) for c in uniq).items()}), ensure_ascii=False, default=str))
+    raise SystemExit(0)
 
 
 def pick_stratified(pool, n):

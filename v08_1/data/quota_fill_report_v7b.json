@@ -1,0 +1,33 @@
+{
+ "kept_total": 2410,
+ "shortfall": {
+  "train SPEAK": 179,
+  "train LISTEN_gap": 29,
+  "train YIELD": 68,
+  "train LISTEN_play": 20,
+  "train LISTEN_mid": 0,
+  "train LISTEN_head": 0,
+  "eval SPEAK": 80,
+  "eval LISTEN_gap": 5,
+  "eval YIELD": 31,
+  "eval LISTEN_play": 1,
+  "eval LISTEN_mid": 1,
+  "eval LISTEN_head": 0
+ },
+ "by_split_class": {
+  "eval:IDLE": 134,
+  "eval:LISTEN_gap": 130,
+  "eval:LISTEN_head": 30,
+  "eval:LISTEN_mid": 134,
+  "eval:LISTEN_play": 74,
+  "eval:SPEAK": 130,
+  "eval:YIELD": 74,
+  "train:IDLE": 320,
+  "train:LISTEN_gap": 321,
+  "train:LISTEN_head": 48,
+  "train:LISTEN_mid": 350,
+  "train:LISTEN_play": 172,
+  "train:SPEAK": 321,
+  "train:YIELD": 172
+ }
+}
