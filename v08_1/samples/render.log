@@ -1,0 +1,311 @@
+Fetching 3 files:   0%|          | 0/3 [00:00<?, ?it/s]Fetching 3 files: 100%|██████████| 3/3 [00:00<?, ?it/s]
+W1212 01:09:16.526000 35816 .venv\Lib\site-packages\torch\distributed\elastic\multiprocessing\redirects.py:29] NOTE: Redirects are currently not supported in Windows or MacOs.
+[codec] dacvae: hf://Aratako/Semantic-DACVAE-Japanese-32dim -> C:\Users\tsuch\.cache\huggingface\hub\models--Aratako--Semantic-DACVAE-Japanese-32dim\snapshots\47376ee24834d7a05a48ebabfe3cde29b3c5e214\weights.pth
+C:\Users\tsuch\dev\tofu\Irodori-TTS\.venv\Lib\site-packages\torch\nn\utils\weight_norm.py:144: FutureWarning: `torch.nn.utils.weight_norm` is deprecated in favor of `torch.nn.utils.parametrizations.weight_norm`.
+  WeightNorm.apply(module, name, dim)
+ckpt path or config path does not exist! Downloading the model from the Hugging Face Hub...
+Fetching 13 files:   0%|          | 0/13 [00:00<?, ?it/s]Fetching 13 files: 100%|██████████| 13/13 [00:00<?, ?it/s]
+[render_v08_audio] Irodori-TTS loaded on cuda in 7.4s
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+Using the default SDR of 47 dB
+WARNING! Reducing the sampling rate of the original audio from 48000 -> 44100. High frequency components may be lost!
+[render_v08_audio] TRAIN rendered 46 sessions (skipped=0) -> v08_1\samples\rendered\rendered_shard00.jsonl

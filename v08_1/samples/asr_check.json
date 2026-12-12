@@ -1,0 +1,1028 @@
+[
+ {
+  "sid": "v081_C01a",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "来月の連休に京都以降を持てるんやけど新幹線って何時頃が空いてるか分かる?",
+  "heard": "来月の連休に京都行こう思てるんやけど、新幹線て何時ごろが空いてるか分かる？",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C01a_t00_act_speak.wav"
+ },
+ {
+  "sid": "v081_C01b",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "来月の連休に京都一行を持てるんやけど",
+  "heard": "来月の連休に京都行こう思てるんやけど、",
+  "full": "来月の連休に京都行こう思てるんやけど、新幹線て何時ごろが空いてるか分かる？",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C01b_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_C02a",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "部下に資料の直しをお願いしたいのですがきつく聞こえない言い方はありますか",
+  "heard": "部下に資料の直しをお願いしたいのですが、きつく聞こえない言い方はありますか。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C02a_t00_act_speak.wav"
+ },
+ {
+  "sid": "v081_C02b",
+  "act": "ACT_LISTEN",
+  "pause": 300.0,
+  "asr": "部下に資料の直しをお願いしたいのですが",
+  "heard": "部下に資料の直しをお願いしたいのですが、",
+  "full": "部下に資料の直しをお願いしたいのですが、きつく聞こえない言い方はありますか。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C02b_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_C03a",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "うちの子が最近野菜を全然食べなくてどうしたらいいと思う?",
+  "heard": "うちの子が最近野菜を全然食べなくて、どうしたらいいと思う？",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C03a_t00_act_speak.wav"
+ },
+ {
+  "sid": "v081_C03b",
+  "act": "ACT_LISTEN",
+  "pause": 250.0,
+  "asr": "うちの子が最近野菜を全然食べなくて",
+  "heard": "うちの子が最近野菜を全然食べなくて、",
+  "full": "うちの子が最近野菜を全然食べなくて、どうしたらいいと思う？",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C03b_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_C04a",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "庭の柿がたくさんなったのでお近所に配ろうと思うのだけれどいつ頃までなら気持ちするかしら",
+  "heard": "庭の柿がたくさんなったので、ご近所に配ろうと思うのだけれど、いつ頃までなら日持ちするかしら。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C04a_t00_act_speak.wav"
+ },
+ {
+  "sid": "v081_C04b",
+  "act": "ACT_LISTEN",
+  "pause": 500.0,
+  "asr": "庭の柿がたくさんなったのでご近所に配ろうと思うのだけれど",
+  "heard": "庭の柿がたくさんなったので、ご近所に配ろうと思うのだけれど、",
+  "full": "庭の柿がたくさんなったので、ご近所に配ろうと思うのだけれど、いつ頃までなら日持ちするかしら。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C04b_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_C05a",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "今日のボス戦また負けたんだけど攻略のコツとか教えてくれない?",
+  "heard": "今日のボス戦、また負けたんだけど、攻略のコツとか教えてくれない？",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C05a_t00_act_speak.wav"
+ },
+ {
+  "sid": "v081_C05b",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "今日のブス戦また負けたんだけど攻略の",
+  "heard": "今日のボス戦、また負けたんだけど、攻略の",
+  "full": "今日のボス戦、また負けたんだけど、攻略のコツとか教えてくれない？",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C05b_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_C06a",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "来週の金曜日なんだけど",
+  "heard": "来週の金曜日なんだけど",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C06a_t00_act_speak.wav"
+ },
+ {
+  "sid": "v081_C06b",
+  "act": "ACT_LISTEN",
+  "pause": 420.0,
+  "asr": "来週の金曜日なんだけど",
+  "heard": "来週の金曜日なんだけど",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C06b_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_C07a",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "今度の日曜の晩ご飯なんだけど",
+  "heard": "今度の日曜の晩ごはんなんだけど",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C07a_t00_act_speak.wav"
+ },
+ {
+  "sid": "v081_C07b",
+  "act": "ACT_LISTEN",
+  "pause": 420.0,
+  "asr": "今度の日曜の晩ご飯なんだけど",
+  "heard": "今度の日曜の晩ごはんなんだけど",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C07b_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_C08a",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "さっきのメールのことなんですけど",
+  "heard": "さっきのメールのことなんですけど",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C08a_t00_act_speak.wav"
+ },
+ {
+  "sid": "v081_C08b",
+  "act": "ACT_LISTEN",
+  "pause": 420.0,
+  "asr": "さっきのメールのことなんですけど",
+  "heard": "さっきのメールのことなんですけど",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_C08b_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D01",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "最近朝なかなか起きられなくて困ってるんですけど",
+  "heard": "最近、朝なかなか起きられなくて困ってるんですけど、",
+  "full": "最近、朝なかなか起きられなくて困ってるんですけど、何かいい方法ありますか。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D01_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D01",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "最近朝なかなか起きられなくて困ってるんですけど何かいい方法ありますか",
+  "heard": "最近、朝なかなか起きられなくて困ってるんですけど、何かいい方法ありますか。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D01_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_D01",
+  "act": "ACT_YIELD",
+  "pause": null,
+  "asr": "はい",
+  "heard": "それってなんで?",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D01_t02_act_yield.wav"
+ },
+ {
+  "sid": "v081_D02",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "今夜アレーを作るんだけど",
+  "heard": "今夜カレーを作るんだけど、",
+  "full": "今夜カレーを作るんだけど、隠し味って何を入れたらおいしくなるかな。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D02_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D02",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "今夜カレーを作るんだけど、カクチ味って何を入れたらおいしくなるかな",
+  "heard": "今夜カレーを作るんだけど、隠し味って何を入れたらおいしくなるかな。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D02_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_D02",
+  "act": "ACT_YIELD",
+  "pause": null,
+  "asr": "あ",
+  "heard": "あっ、ごめん、お湯が吹きこぼれてる!",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D02_t02_act_yield.wav"
+ },
+ {
+  "sid": "v081_D03",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "孫の誕生日に現金を渡そうと思うんじゃが",
+  "heard": "孫の誕生日に、現金を渡そうと思うんじゃが、",
+  "full": "孫の誕生日に、現金を渡そうと思うんじゃが、やっぱり味気ないかのう。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D03_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D03",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "孫の誕生日に現金を渡そうと思うんじゃがやっぱりあじけないかの",
+  "heard": "孫の誕生日に、現金を渡そうと思うんじゃが、やっぱり味気ないかのう。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D03_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_D03",
+  "act": "ACT_YIELD",
+  "pause": null,
+  "asr": "いや",
+  "heard": "いや、それは違うんじゃないかのう。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D03_t02_act_yield.wav"
+ },
+ {
+  "sid": "v081_D04",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "今日会議で常識資料の細かいところばかり突っ込まれて",
+  "heard": "今日、会議で上司に資料の細かいところばかり突っ込まれて、",
+  "full": "今日、会議で上司に資料の細かいところばかり突っ込まれて、ほんとへこんだ。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D04_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D04",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "今日会議で上司に資料の細かいところばかり突っ込まれて本当へこんだ",
+  "heard": "今日、会議で上司に資料の細かいところばかり突っ込まれて、ほんとへこんだ。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D04_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_D04",
+  "act": "ACT_YIELD",
+  "pause": null,
+  "asr": "僕",
+  "heard": "ごめん、話変わるけど、明日の天気って分かる?",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D04_t02_act_yield.wav"
+ },
+ {
+  "sid": "v081_D05",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "来月北海道に行くんだけど",
+  "heard": "来月、北海道に行くんだけど、",
+  "full": "来月、北海道に行くんだけど、おすすめの食べ物ある?",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D05_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D05",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "来月北海道に行くんだけどおすすめの食べ物ある?",
+  "heard": "来月、北海道に行くんだけど、おすすめの食べ物ある?",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D05_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_D05",
+  "act": "ACT_YIELD",
+  "pause": null,
+  "asr": "はい",
+  "heard": "え? 今なんて?",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D05_t02_act_yield.wav"
+ },
+ {
+  "sid": "v081_D06",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "実は昨日飼ってた猫が亡くなってしまって",
+  "heard": "実は昨日、飼ってた猫が亡くなってしまって、",
+  "full": "実は昨日、飼ってた猫が亡くなってしまって、まだ気持ちの整理がつかないんです。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D06_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D06",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "実は昨日飼ってた猫がなくなってしまってまだ気持ちの整理がつかないんです",
+  "heard": "実は昨日、飼ってた猫が亡くなってしまって、まだ気持ちの整理がつかないんです。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D06_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_D06",
+  "act": "ACT_CONTINUE",
+  "pause": null,
+  "asr": "うん",
+  "heard": "……うん。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D06_t02_act_continue.wav"
+ },
+ {
+  "sid": "v081_D06",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "ありがとう少し話せてよかった",
+  "heard": "ありがとう。少し話せてよかった。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D06_t03_act_speak.wav"
+ },
+ {
+  "sid": "v081_D07",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "週末に初めてパンを焼いてみようと思うんだけど",
+  "heard": "週末に初めてパンを焼いてみようと思うんだけど、",
+  "full": "週末に初めてパンを焼いてみようと思うんだけど、まず何から揃えたらいいかな。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D07_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D07",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "週末に初めてパンを焼いてみようと思うんだけどまず何から揃えたらいいかな",
+  "heard": "週末に初めてパンを焼いてみようと思うんだけど、まず何から揃えたらいいかな。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D07_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_D07",
+  "act": "ACT_CONTINUE",
+  "pause": null,
+  "asr": "どう?",
+  "heard": "ふむふむ。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D07_t02_act_continue.wav"
+ },
+ {
+  "sid": "v081_D07",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "なるほどそれならすぐ始められそう",
+  "heard": "なるほど、それならすぐ始められそう。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D07_t03_act_speak.wav"
+ },
+ {
+  "sid": "v081_D08",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "昨日なコンビニで傘",
+  "heard": "昨日な、コンビニで傘買うたら、",
+  "full": "昨日な、コンビニで傘買うたら、店出た瞬間に雨止んでもうてん。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D08_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D08",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "昨日なコンビニで傘こうたら店出た瞬間に雨やんでもうてん",
+  "heard": "昨日な、コンビニで傘買うたら、店出た瞬間に雨止んでもうてん。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D08_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_D08",
+  "act": "ACT_CONTINUE",
+  "pause": null,
+  "asr": "はい",
+  "heard": "あはは。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D08_t02_act_continue.wav"
+ },
+ {
+  "sid": "v081_D08",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "せやろ、ほな明日はフラシタロかな",
+  "heard": "せやろ、ほな明日は降らしたろかな。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D08_t03_act_speak.wav"
+ },
+ {
+  "sid": "v081_D09",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "最近運動不足でな散歩でも始めようかと思っとるんじゃが",
+  "heard": "最近、運動不足でな、散歩でも始めようかと思っとるんじゃが、",
+  "full": "最近、運動不足でな、散歩でも始めようかと思っとるんじゃが、どのくらい歩けばええんじゃろう。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D09_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D09",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "最近運動不足でな散歩でも始めようかと思っとるんじゃがどのくらい歩けばええんじゃろう",
+  "heard": "最近、運動不足でな、散歩でも始めようかと思っとるんじゃが、どのくらい歩けばええんじゃろう。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D09_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_D09",
+  "act": "ACT_CONTINUE",
+  "pause": null,
+  "asr": "はい",
+  "heard": "はい、はい。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D09_t02_act_continue.wav"
+ },
+ {
+  "sid": "v081_D09",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "よし明日の朝からやってみるわ",
+  "heard": "よし、明日の朝からやってみるわ。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D09_t03_act_speak.wav"
+ },
+ {
+  "sid": "v081_D10",
+  "act": "ACT_LISTEN",
+  "pause": 300.0,
+  "asr": "聞いて",
+  "heard": "ねえ聞いて、",
+  "full": "ねえ聞いて、今日テストで山張ったとこ、ほぼ全部出たんだけど!",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D10_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_D10",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "聞いて今日テストで山張ったとこ",
+  "heard": "ねえ聞いて、今日テストで山張ったとこ、",
+  "full": "ねえ聞いて、今日テストで山張ったとこ、ほぼ全部出たんだけど!",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D10_t01_act_listen.wav"
+ },
+ {
+  "sid": "v081_D10",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "聞いて今日テストで山張ったとこほぼ全部出たんだけど",
+  "heard": "ねえ聞いて、今日テストで山張ったとこ、ほぼ全部出たんだけど!",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D10_t02_act_speak.wav"
+ },
+ {
+  "sid": "v081_D10",
+  "act": "ACT_CONTINUE",
+  "pause": null,
+  "asr": "お",
+  "heard": "おー、へえー。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D10_t03_act_continue.wav"
+ },
+ {
+  "sid": "v081_D10",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "今日は自分にご褒美あげる",
+  "heard": "でしょ、今日は自分にご褒美あげる。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_D10_t04_act_speak.wav"
+ },
+ {
+  "sid": "v081_E01",
+  "act": "ACT_LISTEN",
+  "pause": 350.0,
+  "asr": "カップ麺にお湯を入れたから",
+  "heard": "カップ麺にお湯を入れたから、",
+  "full": "カップ麺にお湯を入れたから、三分測ってくれる？",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E01_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_E01",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "カップ麺にお湯を入れたから3分半",
+  "heard": "カップ麺にお湯を入れたから、三分",
+  "full": "カップ麺にお湯を入れたから、三分測ってくれる？",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E01_t01_act_listen.wav"
+ },
+ {
+  "sid": "v081_E01",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "カップ麺にお湯を入れたから3分測ってくれる?",
+  "heard": "カップ麺にお湯を入れたから、三分測ってくれる？",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E01_t02_act_speak.wav"
+ },
+ {
+  "sid": "v081_E02",
+  "act": "ACT_LISTEN",
+  "pause": 400.0,
+  "asr": "明日は早いから",
+  "heard": "明日は早いから、",
+  "full": "明日は早いから、朝の六時半にアラームをお願い。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E02_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_E02",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "明日は早いから朝の6時半",
+  "heard": "明日は早いから、朝の六時",
+  "full": "明日は早いから、朝の六時半にアラームをお願い。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E02_t01_act_listen.wav"
+ },
+ {
+  "sid": "v081_E02",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "明日は早いから朝の6時半にアラームをお願い",
+  "heard": "明日は早いから、朝の六時半にアラームをお願い。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E02_t02_act_speak.wav"
+ },
+ {
+  "sid": "v081_E03",
+  "act": "ACT_LISTEN",
+  "pause": 300.0,
+  "asr": "来週の水曜に大阪へ行くんですが",
+  "heard": "来週の水曜に大阪へ行くんですが、",
+  "full": "来週の水曜に大阪へ行くんですが、天気はどうなりそうでしょうか。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E03_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_E03",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "来週の水曜に大阪へ行くんですが",
+  "heard": "来週の水曜に大阪へ行くんですが、天気は",
+  "full": "来週の水曜に大阪へ行くんですが、天気はどうなりそうでしょうか。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E03_t01_act_listen.wav"
+ },
+ {
+  "sid": "v081_E03",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "来週の水曜に大阪へ行くんですが、天気はどうなりそうでしょうか。",
+  "heard": "来週の水曜に大阪へ行くんですが、天気はどうなりそうでしょうか。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E03_t02_act_speak.wav"
+ },
+ {
+  "sid": "v081_E04",
+  "act": "ACT_LISTEN",
+  "pause": 450.0,
+  "asr": "12月20日の午後3時に",
+  "heard": "十二月二十日の午後三時に、",
+  "full": "十二月二十日の午後三時に、歯医者の予約を入れておいて。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E04_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_E04",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "12月20日の午後3時に、会社の予約を入れておいて、",
+  "heard": "十二月二十日の午後三時に、歯医者の予約を入れておいて。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E04_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_E05",
+  "act": "ACT_LISTEN",
+  "pause": 300.0,
+  "asr": "パスタを茹でるから",
+  "heard": "パスタを茹でるから、",
+  "full": "パスタを茹でるから、タイマーをお願い。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E05_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_E05",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "パスタを茹でるからタイマーをお願い",
+  "heard": "パスタを茹でるから、タイマーをお願い。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E05_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_E06",
+  "act": "ACT_LISTEN",
+  "pause": 350.0,
+  "asr": "来週友達と飲み会があるから",
+  "heard": "来週、友達と飲み会があるから、",
+  "full": "来週、友達と飲み会があるから、予定に入れておいて。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E06_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_E06",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "来週友達と飲み会があるから予定に入れておいて",
+  "heard": "来週、友達と飲み会があるから、予定に入れておいて。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E06_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_E07",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "母に今から帰るって",
+  "heard": "母に今から帰るって、",
+  "full": "母に今から帰るって、メッセージを送ってくれる？",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E07_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_E07",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "母に今から帰るってメッセージを送ってくれる?",
+  "heard": "母に今から帰るって、メッセージを送ってくれる？",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E07_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_E08",
+  "act": "ACT_LISTEN",
+  "pause": 300.0,
+  "asr": "カップ麺の3分で",
+  "heard": "カップ麺の三分って、",
+  "full": "カップ麺の三分って、どうしてあんなに長く感じるんだろうね。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E08_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_E08",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "カップ麺の3分ってどうしてあんなに長く感じるんだろうね",
+  "heard": "カップ麺の三分って、どうしてあんなに長く感じるんだろうね。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E08_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_E09",
+  "act": "ACT_LISTEN",
+  "pause": 350.0,
+  "asr": "安々が苦手でさ",
+  "heard": "暗算が苦手でさ、",
+  "full": "暗算が苦手でさ、割り勘のときは毎回あせっちゃうんだよね。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E09_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_E09",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "あんざんが苦手でさ",
+  "heard": "暗算が苦手でさ、割り勘のときは",
+  "full": "暗算が苦手でさ、割り勘のときは毎回あせっちゃうんだよね。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E09_t01_act_listen.wav"
+ },
+ {
+  "sid": "v081_E09",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "あんざんが苦手でさ、割り勘の時は毎回焦っちゃうんだよね",
+  "heard": "暗算が苦手でさ、割り勘のときは毎回あせっちゃうんだよね。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E09_t02_act_speak.wav"
+ },
+ {
+  "sid": "v081_E10",
+  "act": "ACT_LISTEN",
+  "pause": 350.0,
+  "asr": "合計が1万2800円で",
+  "heard": "合計が一万二千八百円で、",
+  "full": "合計が一万二千八百円で、四人で割ったらいくらになる？",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E10_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_E10",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "合計が1万2800円で",
+  "heard": "合計が一万二千八百円で、四人で",
+  "full": "合計が一万二千八百円で、四人で割ったらいくらになる？",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E10_t01_act_listen.wav"
+ },
+ {
+  "sid": "v081_E10",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "合計が1万2800円で4人で割ったらいくらになる?",
+  "heard": "合計が一万二千八百円で、四人で割ったらいくらになる？",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_E10_t02_act_speak.wav"
+ },
+ {
+  "sid": "v081_F01",
+  "act": "ACT_IDLE",
+  "pause": 800.0,
+  "asr": "ああ、鍵どこ置いたっけ?",
+  "heard": "あー、鍵どこ置いたっけ",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F01_t00_act_idle.wav"
+ },
+ {
+  "sid": "v081_F01",
+  "act": "ACT_IDLE",
+  "pause": 300.0,
+  "asr": "ポケットにはないし玄関でもないんだよな",
+  "heard": "ポケットにはないし、玄関でもないんだよなあ",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F01_t01_act_idle.wav"
+ },
+ {
+  "sid": "v081_F01",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "ああごめん今のは独り言",
+  "heard": "あ、ごめん、今のは独り言。ところで、",
+  "full": "あ、ごめん、今のは独り言。ところで、夜ごはんに何を作るか決まらなくて、軽く相談してもいい?",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F01_t02_act_listen.wav"
+ },
+ {
+  "sid": "v081_F01",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "あごめん今のは独り言ところで夜ご飯に何を作るか決まらなくて軽く相談してもいい?",
+  "heard": "あ、ごめん、今のは独り言。ところで、夜ごはんに何を作るか決まらなくて、軽く相談してもいい?",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F01_t03_act_speak.wav"
+ },
+ {
+  "sid": "v081_F02",
+  "act": "ACT_IDLE",
+  "pause": 500.0,
+  "asr": "お母さんお風呂先に入っていい?",
+  "heard": "ねえお母さん、お風呂先に入っていい?",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F02_t00_act_idle.wav"
+ },
+ {
+  "sid": "v081_F02",
+  "act": "ACT_IDLE",
+  "pause": 800.0,
+  "asr": "ごめん",
+  "heard": "",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F02_t01_act_idle.wav"
+ },
+ {
+  "sid": "v081_F03",
+  "act": "ACT_IDLE",
+  "pause": 300.0,
+  "asr": "ごめん",
+  "heard": "",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F03_t00_act_idle.wav"
+ },
+ {
+  "sid": "v081_F03",
+  "act": "ACT_IDLE",
+  "pause": 500.0,
+  "asr": "ありがとうございました",
+  "heard": "",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F03_t01_act_idle.wav"
+ },
+ {
+  "sid": "v081_F03",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "あっテレビです",
+  "heard": "あ、テレビ消すね。それで、",
+  "full": "あ、テレビ消すね。それで、明日は朝早く起きたいんだけど、何かいい方法ある?",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F03_t02_act_listen.wav"
+ },
+ {
+  "sid": "v081_F03",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "テレビですね。それで明日は朝早く起きたいんだけど、何かいい方法ある?",
+  "heard": "あ、テレビ消すね。それで、明日は朝早く起きたいんだけど、何かいい方法ある?",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F03_t03_act_speak.wav"
+ },
+ {
+  "sid": "v081_F04",
+  "act": "ACT_IDLE",
+  "pause": 500.0,
+  "asr": "ありがとうございました",
+  "heard": "",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F04_t00_act_idle.wav"
+ },
+ {
+  "sid": "v081_F04",
+  "act": "ACT_IDLE",
+  "pause": 800.0,
+  "asr": "ありがとうございました",
+  "heard": "",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F04_t01_act_idle.wav"
+ },
+ {
+  "sid": "v081_F05",
+  "act": "ACT_IDLE",
+  "pause": 300.0,
+  "asr": "ありがとうございました",
+  "heard": "",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F05_t00_act_idle.wav"
+ },
+ {
+  "sid": "v081_F05",
+  "act": "ACT_IDLE",
+  "pause": 500.0,
+  "asr": "ありがとうございました",
+  "heard": "",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F05_t01_act_idle.wav"
+ },
+ {
+  "sid": "v081_F06",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "今日さうちに会議の直前になって資料を全部作り直せって言われてさ",
+  "heard": "今日さ、部長に会議の直前になって資料を全部作り直せって言われてさ、",
+  "full": "今日さ、部長に会議の直前になって資料を全部作り直せって言われてさ、理由がフォントが気に入らないからなの。もう、ほんと疲れた。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F06_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_F06",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "今日さ部長に会議の直前になって資料を全部作り直せって言われてさ理由が本当が気に入らないからなのもう本当疲れた",
+  "heard": "今日さ、部長に会議の直前になって資料を全部作り直せって言われてさ、理由がフォントが気に入らないからなの。もう、ほんと疲れた。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F06_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_F06",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "結局夜の9時までかかってさ",
+  "heard": "結局夜の九時までかかってさ、",
+  "full": "結局夜の九時までかかってさ、それで出てきた感想が、前のほうがよかったかも、だって。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F06_t02_act_listen.wav"
+ },
+ {
+  "sid": "v081_F06",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "結局夜の9時までかかってさそれで出てきた感想が",
+  "heard": "結局夜の九時までかかってさ、それで出てきた感想が、",
+  "full": "結局夜の九時までかかってさ、それで出てきた感想が、前のほうがよかったかも、だって。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F06_t03_act_listen.wav"
+ },
+ {
+  "sid": "v081_F06",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "結局夜の9時までかかってさそれで出てきた感想が前の方が良かったかもなって",
+  "heard": "結局夜の九時までかかってさ、それで出てきた感想が、前のほうがよかったかも、だって。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F06_t04_act_speak.wav"
+ },
+ {
+  "sid": "v081_F07",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "聞いて聞いてさっき第一志望の会社から",
+  "heard": "聞いて聞いて、さっき第一志望の会社から",
+  "full": "聞いて聞いて、さっき第一志望の会社から内定の電話が来た!",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F07_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_F07",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "聞いて聞いてさっき第一志望の会社から内定の電話が来た",
+  "heard": "聞いて聞いて、さっき第一志望の会社から内定の電話が来た!",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F07_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_F07",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "もう手が震えちゃって",
+  "heard": "もう手が震えちゃって、",
+  "full": "もう手が震えちゃって、電話を切ったあと、しばらく部屋をぐるぐる歩いてた。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F07_t02_act_listen.wav"
+ },
+ {
+  "sid": "v081_F07",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "もう手が震えちゃって電話を切ったとしばらく部屋をぐるぐる歩いてた",
+  "heard": "もう手が震えちゃって、電話を切ったあと、しばらく部屋をぐるぐる歩いてた。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F07_t03_act_speak.wav"
+ },
+ {
+  "sid": "v081_F08",
+  "act": "ACT_LISTEN",
+  "pause": 400.0,
+  "asr": "最近どうも調子が出なくてね",
+  "heard": "最近どうも調子が出なくてね、",
+  "full": "最近どうも調子が出なくてね、定年してから、毎日何をしていいのか分からんのですよ。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F08_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_F08",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "最近どうも調子が出なくてね、定年してから毎日何をしていいのか分からんのですよ。",
+  "heard": "最近どうも調子が出なくてね、定年してから、毎日何をしていいのか分からんのですよ。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F08_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_F08",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "朝は6時に起きて満員電車に乗って",
+  "heard": "朝は六時に起きて、満員電車に乗って、",
+  "full": "朝は六時に起きて、満員電車に乗って、それが当たり前だったんです。あんなに嫌だったのに、今は少し恋しいんですよ。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F08_t02_act_listen.wav"
+ },
+ {
+  "sid": "v081_F08",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "朝は6時に起きて満員電車に乗ってそれが当たり前だったんですあんなに嫌だったのに今は少し恋しいんですよ",
+  "heard": "朝は六時に起きて、満員電車に乗って、それが当たり前だったんです。あんなに嫌だったのに、今は少し恋しいんですよ。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F08_t03_act_speak.wav"
+ },
+ {
+  "sid": "v081_F09",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "うちの犬な散歩の時",
+  "heard": "うちの犬な、散歩のとき、",
+  "full": "うちの犬な、散歩のとき、自分より小さい犬にめっちゃビビるねん。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F09_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_F09",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "うちの犬な散歩の時自分より小さい犬にめっちゃビビるねん",
+  "heard": "うちの犬な、散歩のとき、自分より小さい犬にめっちゃビビるねん。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F09_t01_act_speak.wav"
+ },
+ {
+  "sid": "v081_F09",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "せやねん30キロもあるのに",
+  "heard": "せやねん、三十キロもあるのに、",
+  "full": "せやねん、三十キロもあるのに、チワワに吠えられただけで、固まって動かんくなるねん。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F09_t02_act_listen.wav"
+ },
+ {
+  "sid": "v081_F09",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "せやねん30キロもあるのにチワワに吠えられただけで",
+  "heard": "せやねん、三十キロもあるのに、チワワに吠えられただけで、",
+  "full": "せやねん、三十キロもあるのに、チワワに吠えられただけで、固まって動かんくなるねん。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F09_t03_act_listen.wav"
+ },
+ {
+  "sid": "v081_F09",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "せやねん30キロもあるのにちわわに吠えられただけで固まって動かなくなるねん",
+  "heard": "せやねん、三十キロもあるのに、チワワに吠えられただけで、固まって動かんくなるねん。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F09_t04_act_speak.wav"
+ },
+ {
+  "sid": "v081_F10",
+  "act": "ACT_LISTEN",
+  "pause": 300.0,
+  "asr": "と思い出したんですけどね",
+  "heard": "ふと思い出したんですけどね、",
+  "full": "ふと思い出したんですけどね、子どもの頃、夏になると、祖母が縁側でスイカを切ってくれたんですよ。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F10_t00_act_listen.wav"
+ },
+ {
+  "sid": "v081_F10",
+  "act": "ACT_LISTEN",
+  "pause": 0.0,
+  "asr": "と思い出したんですけどね子供の頃夏になると",
+  "heard": "ふと思い出したんですけどね、子どもの頃、夏になると、",
+  "full": "ふと思い出したんですけどね、子どもの頃、夏になると、祖母が縁側でスイカを切ってくれたんですよ。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F10_t01_act_listen.wav"
+ },
+ {
+  "sid": "v081_F10",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "と思い出したんですけどね子供の頃夏になると祖母が縁側でスイカを切ってくれたんですよ",
+  "heard": "ふと思い出したんですけどね、子どもの頃、夏になると、祖母が縁側でスイカを切ってくれたんですよ。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F10_t02_act_speak.wav"
+ },
+ {
+  "sid": "v081_F10",
+  "act": "ACT_LISTEN",
+  "pause": 350.0,
+  "asr": "いつも格好着でね",
+  "heard": "いつも割烹着でねえ、",
+  "full": "いつも割烹着でねえ、種を飛ばす私を叱らずに、もっと遠くまで飛ばしてごらんって笑ってたの。",
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F10_t03_act_listen.wav"
+ },
+ {
+  "sid": "v081_F10",
+  "act": "ACT_SPEAK",
+  "pause": null,
+  "asr": "いつもかっぽう着でね種を飛ばす私を叱らずにもっと遠くまで飛ばしてごらんって笑ってたの",
+  "heard": "いつも割烹着でねえ、種を飛ばす私を叱らずに、もっと遠くまで飛ばしてごらんって笑ってたの。",
+  "full": null,
+  "wav": "v08_1\\samples\\rendered\\wavs\\v081_F10_t04_act_speak.wav"
+ }
+]

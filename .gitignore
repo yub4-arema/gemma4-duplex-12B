@@ -23,3 +23,18 @@ train_*.log
 wandb/
 
 .cache/
+
+# v0.8.1: 話者キャッシュ・生成音声・モデル系（大きい／秘密になりうるもの）
+.speaker_ref_cache/
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.pcm
+*.npy
+*.npz
+*.pt
+*.pth
+*.onnx
+*.bin
+*.parquet
