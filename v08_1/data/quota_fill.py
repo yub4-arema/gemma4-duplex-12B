@@ -16,6 +16,7 @@ import numpy as np
 HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE))
 import check_points as c
+import lib_points_audio as lp
 
 rows = [json.loads(l) for l in open(HERE / "points_manifest_full.jsonl", encoding="utf-8")]
 rng = random.Random(20261212)
@@ -100,6 +101,37 @@ def joint_take(pa, qa, pb, qb, edges):
     return outa, outb, qa - len(outa), qb - len(outb)
 
 
+FEAT = {}
+
+
+def feats_of(r):
+    """検査 2 の特徴（長さ、末尾無音、末尾 100 ms の音量と F0 の傾き、包絡の傾き）。点ごとに 1 回だけ測る。"""
+    if r["pid"] not in FEAT:
+        FEAT[r["pid"]] = np.array(c.features(lp.read_wav_16k(HERE.parent / r["wav"])), float)
+    return FEAT[r["pid"]]
+
+
+def matched_take(pa, qa, pb, qb):
+    """双子の組: 話者の中で、特徴（5 つ）が近い組から貪欲に対にする（2026-12-12 夜（4）。分類器の手がかりを消す）。
+    返り値: (A の選び, B の選び, A の不足, B の不足)。対の数は min(qa, qb) を上限にし、話者の枠の数はそろえる。"""
+    if not pa or not pb:
+        return [], [], qa, qb
+    XA = np.array([feats_of(r) for r in pa]); XB = np.array([feats_of(r) for r in pb])
+    allx = np.vstack([XA, XB]); mu = allx.mean(0); sd = allx.std(0) + 1e-9
+    ZA = (XA - mu) / sd; ZB = (XB - mu) / sd
+    D = np.sqrt(((ZA[:, None, :] - ZB[None, :, :]) ** 2).sum(-1))
+    m = min(qa, qb, len(pa), len(pb))
+    order = np.dstack(np.unravel_index(np.argsort(D, axis=None), D.shape))[0]
+    ua, ub, outa, outb = set(), set(), [], []
+    for i, j in order:
+        if len(outa) >= m:
+            break
+        if i in ua or j in ub:
+            continue
+        ua.add(i); ub.add(j); outa.append(pa[i]); outb.append(pb[j])
+    return outa, outb, qa - len(outa), qb - len(outb)
+
+
 picked, short = [], collections.Counter()
 for split in ("train", "eval"):
     spk_all = sorted({r["user_speaker"] for r in rows if r["split"] == split and r["action"] != "IDLE"})
@@ -119,11 +151,11 @@ for split in ("train", "eval"):
             a, b, kind = kind_pair
             pa, pb = pool(a), pool(b)
             qa, qb = quota[a].get(s, 0), quota[b].get(s, 0)
-            ga, gb, sa, sb = joint_take(pa, qa, pb, qb, FINE_SPEAK)
+            ga, gb, sa, sb = matched_take(pa, qa, pb, qb)
             picked += ga + gb; short[f"{split} {a}"] += sa; short[f"{split} {b}"] += sb
         # 双子: YIELD と 相槌
         py, pp = pool("YIELD"), pool("LISTEN_play")
-        gy, gp, sy, sp_ = joint_take(py, quota["YIELD"].get(s, 0), pp, quota["LISTEN_play"].get(s, 0), FINE_YIELD)
+        gy, gp, sy, sp_ = matched_take(py, quota["YIELD"].get(s, 0), pp, quota["LISTEN_play"].get(s, 0))
         picked += gy + gp; short[f"{split} YIELD"] += sy; short[f"{split} LISTEN_play"] += sp_
         # 最中・頭（ペアにしない。長さのビンを回す）
         pm, ph = pool("LISTEN_mid"), pool("LISTEN_head")
@@ -132,6 +164,9 @@ for split in ("train", "eval"):
         picked += gm + gh; short[f"{split} LISTEN_mid"] += sm; short[f"{split} LISTEN_head"] += sh
     picked += [r for r in rows if r["split"] == split and r["action"] == "IDLE"][: (320 if split == "train" else 134)]
 
+# 学習と評価の話題は分ける（PLAN §5-4）。評価の点で、学習と同じ話題（domain）のものは外す
+train_dom = {r["domain"] for r in picked if r["split"] == "train" and r["action"] != "IDLE"}
+picked = [r for r in picked if not (r["split"] == "eval" and r["domain"] in train_dom)]
 kept = picked
 with open(HERE / "points_manifest.jsonl", "w", encoding="utf-8", newline="\n") as f:
     for r in kept:

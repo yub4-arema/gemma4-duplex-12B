@@ -156,3 +156,14 @@ def read_wav_16k(path) -> np.ndarray:
     if x.ndim > 1:
         x = x.mean(axis=1)
     return resample_to_16k(x, sr)
+
+
+def trim_tail_quiet(x: np.ndarray) -> np.ndarray:
+    """切った発話の末尾の、静かな部分（−10 dB より小さい部分）を落とす（2026-12-12 夜（4）。
+    間・最中・頭の切り位置では、末尾が静かな区間になり、その分だけ後で足す無音が短くなっていた（検査 3 の不一致）。
+    落としてから pause_ms を足すので、測った末尾無音が pause_ms に一致する。"""
+    tau = trailing_silence_ms(x)
+    n = int(round(SR * tau / 1000))
+    if n <= 0 or n >= len(x):
+        return x
+    return x[: len(x) - n]

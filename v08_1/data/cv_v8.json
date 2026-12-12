@@ -1,0 +1,42 @@
+{
+ "検査2 SPEAK vs 間": {
+  "n": 970,
+  "n_eval": 270,
+  "cv_auc_mean": 0.654,
+  "cv_auc_sd": 0.002,
+  "discriminability": 0.654,
+  "null_p95": 0.536,
+  "eval_only_auc_reference": 0.636,
+  "status": "FAIL"
+ },
+ "検査2 YIELD vs 相槌": {
+  "n": 524,
+  "n_eval": 150,
+  "cv_auc_mean": 0.714,
+  "cv_auc_sd": 0.003,
+  "discriminability": 0.714,
+  "null_p95": 0.556,
+  "eval_only_auc_reference": 0.658,
+  "status": "FAIL"
+ },
+ "検査3 無音 KS（測った値、160〜600 ms の帯）": {
+  "D": 0.064,
+  "p": 0.344,
+  "n_speak": 423,
+  "n_gap": 423,
+  "status": "PASS"
+ },
+ "検査3 参考: 600 ms 超の件数（測った値）": {
+  "speak": 62,
+  "gap": 61,
+  "assigned_speak": 59,
+  "assigned_gap": 63
+ },
+ "検査3 参考: 割り当てと測った値の一致（無音長）": {
+  "speak_corr": 0.975,
+  "gap_corr": 0.996,
+  "speak_abs_diff_median": 6.0,
+  "gap_abs_diff_median": 5.0,
+  "gap_abs_diff_p90": 10.600000000000023
+ }
+}

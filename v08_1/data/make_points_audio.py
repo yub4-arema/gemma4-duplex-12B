@@ -144,6 +144,8 @@ def make_one(r, index, rng, ref_rms, bc_durs=None):
         speech = np.concatenate([lead, speech])
         info.update(onset_sec=round(o, 3))
     pause_ms = float(pause) if pause is not None else 0.0
+    if kind in ("gap", "mid", "head"):
+        speech = lp.trim_tail_quiet(speech)  # 2026-12-12 夜（4）: 切った末尾の静かな部分を落としてから無音を足す
     y, cond = lp.finish_point(speech, pause_ms, rng, cond)
     user_only = None
     if kind in ("barge", "head", "backchannel"):
@@ -224,7 +226,7 @@ def main():
     n_dropped = 0
     if a.with_yodas:  # 2026-12-12 夜（3）: ミニ学習では YODAS を外す（オーナー決定）。既定は外す
         points, n_dropped = apply_yodas(points, random.Random(20261212))
-    scripts = {json.loads(l)["id"]: json.loads(l) for l in open(HERE / "scripts_v5.jsonl", encoding="utf-8")}  # 2026-12-12 夜（3）: v4 → v5
+    scripts = {json.loads(l)["id"]: json.loads(l) for l in open(HERE / "scripts_v7.jsonl", encoding="utf-8")}  # 2026-12-12 夜（4）: v5 → v7
     index = load_index()
     ref_rms = speech_ref_rms(points, index)
     bc_durs = backchannel_durations(points, index)

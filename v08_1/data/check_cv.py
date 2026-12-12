@@ -62,12 +62,24 @@ if __name__ == "__main__":
     rows = [json.loads(l) for l in open(a.manifest, encoding="utf-8")]
     out = {"検査2 SPEAK vs 間": check_pair(rows, "SPEAK", "LISTEN_gap", root),
            "検査2 YIELD vs 相槌": check_pair(rows, "YIELD", "LISTEN_play", root)}
-    sp = [r for r in rows if c.cls(r) == "SPEAK"]; gp = [r for r in rows if c.cls(r) == "LISTEN_gap"]
-    ss = [lp.trailing_silence_ms(lp.read_wav_16k(root / r["wav"])) for r in sp if r.get("wav")]
-    gg = [lp.trailing_silence_ms(lp.read_wav_16k(root / r["wav"])) for r in gp if r.get("wav")]
-    ss = [v for v in ss if 160 <= v <= 600]; gg = [v for v in gg if 160 <= v <= 600]
-    d, p = c.ks_2samp(np.array(ss), np.array(gg)) if len(ss) > 10 and len(gg) > 10 else (float("nan"), float("nan"))
-    out["検査3 無音 KS（全点）"] = dict(D=round(float(d), 3), p=round(float(p), 3), n_speak=len(ss), n_gap=len(gg),
+    # 検査 3（PLAN §5-3: 160〜600 ms の帯だけで、SPEAK と 間 の無音を比べる）。600 ms 超の件数は別に出す。
+    # 無音長は割り当てた値（pause_ms）なので、測った値（音）が割り当てと一致するかも確かめる。
+    sp = [r for r in rows if c.cls(r) == "SPEAK" and r.get("wav")]
+    gp = [r for r in rows if c.cls(r) == "LISTEN_gap" and r.get("wav")]
+    def meas(rs):
+        return np.array([lp.trailing_silence_ms(lp.read_wav_16k(root / r["wav"])) for r in rs], float)
+    ms, mg = meas(sp), meas(gp)
+    asg_s = np.array([r.get("pause_ms") or 0 for r in sp], float)
+    asg_g = np.array([r.get("pause_ms") or 0 for r in gp], float)
+    ss = ms[(ms >= 160) & (ms <= 600)]; gg = mg[(mg >= 160) & (mg <= 600)]
+    d, p = c.ks_2samp(ss, gg) if len(ss) > 10 and len(gg) > 10 else (float("nan"), float("nan"))
+    out["検査3 無音 KS（測った値、160〜600 ms の帯）"] = dict(D=round(float(d), 3), p=round(float(p), 3), n_speak=len(ss), n_gap=len(gg),
                                   status="PASS" if p >= 0.05 else "FAIL")
+    out["検査3 参考: 600 ms 超の件数（測った値）"] = dict(speak=int((ms > 600).sum()), gap=int((mg > 600).sum()),
+                                         assigned_speak=int((asg_s > 600).sum()), assigned_gap=int((asg_g > 600).sum()))
+    out["検査3 参考: 割り当てと測った値の一致（無音長）"] = dict(
+        speak_corr=round(float(np.corrcoef(ms, asg_s)[0, 1]), 3), gap_corr=round(float(np.corrcoef(mg, asg_g)[0, 1]), 3),
+        speak_abs_diff_median=float(np.median(np.abs(ms - asg_s))), gap_abs_diff_median=float(np.median(np.abs(mg - asg_g))),
+        gap_abs_diff_p90=float(np.percentile(np.abs(mg - asg_g), 90)))
     json.dump(out, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(json.dumps(out, ensure_ascii=False, indent=1))
