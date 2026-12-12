@@ -30,6 +30,7 @@ ACT_SPEAK_MAX_MS = 250.0
 ACT_LISTEN_MIN_MS = 80.0
 ACT_LISTEN_MAX_MS = 800.0
 ACT_LISTEN_OVERLAP_MAX_MS = 250.0
+ACT_LISTEN_MIDSPEECH_MS = 0.0  # Plan 3.2 (1): LISTEN cut inside active speech (trailing silence 0ms)
 ACT_YIELD_MIN_MS = 80.0
 ACT_YIELD_MAX_MS = 200.0
 ACT_CONTINUE_MIN_MS = 80.0
@@ -132,7 +133,10 @@ class TimingAnnotation:
         elif action == ActionType.ACT_LISTEN:
             if self.pause_ms is None:
                 errors.append("ACT_LISTEN requires pause_ms")
-            elif not (ACT_LISTEN_MIN_MS <= self.pause_ms <= ACT_LISTEN_MAX_MS):
+            elif not (
+                self.pause_ms == ACT_LISTEN_MIDSPEECH_MS
+                or ACT_LISTEN_MIN_MS <= self.pause_ms <= ACT_LISTEN_MAX_MS
+            ):
                 errors.append(
                     f"ACT_LISTEN pause_ms={self.pause_ms} outside [{ACT_LISTEN_MIN_MS}, {ACT_LISTEN_MAX_MS}]"
                 )

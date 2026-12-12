@@ -39,6 +39,7 @@ for _p in (_SRC_DIR, _SCRIPT_DIR):
 
 from lib_acoustics import load_pcm16_wav, measure_wav_stats
 from schema import (
+    ACT_LISTEN_MIN_MS,
     ACT_LISTEN_OVERLAP_MAX_MS,
     ActionType,
     DialogueSession,
@@ -333,7 +334,12 @@ def audit_dataset(
                 speak_offsets.append(float(turn.timing.decision_offset_ms))
                 if "trail_sil_ms" in stats:
                     speak_measured_trail_sil.append(float(stats["trail_sil_ms"]))
-            elif act == ActionType.ACT_LISTEN and turn.timing.pause_ms is not None:
+            elif (
+                act == ActionType.ACT_LISTEN
+                and turn.timing.pause_ms is not None
+                and float(turn.timing.pause_ms) >= ACT_LISTEN_MIN_MS
+            ):
+                # Mid-speech LISTEN (pause_ms == 0, Plan 3.2 (1)) is excluded from the 80-800ms band statistics
                 pm = float(turn.timing.pause_ms)
                 listen_pauses.append(pm)
                 if pm <= ACT_LISTEN_OVERLAP_MAX_MS:
@@ -352,7 +358,7 @@ def audit_dataset(
                     if act == ActionType.ACT_SPEAK and turn.timing.decision_offset_ms is not None
                     else float(turn.timing.pause_ms or 0.0)
                 )
-                if sil_val <= ACT_LISTEN_OVERLAP_MAX_MS:
+                if ACT_LISTEN_MIN_MS <= sil_val <= ACT_LISTEN_OVERLAP_MAX_MS:
                     probe_X_rows.append(
                         [
                             sil_val,

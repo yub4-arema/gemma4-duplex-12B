@@ -38,3 +38,8 @@ wandb/
 *.onnx
 *.bin
 *.parquet
+
+# ローカルの作業メモ
+.gtb/
+# 部品ファイルから作る結合コーパス
+v08/data/llm_corpus/llm_corpus_prod_merged.jsonl

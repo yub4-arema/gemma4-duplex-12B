@@ -310,11 +310,14 @@ def find_low_energy_cut_index(
     active_floor = max(0.16 * p90, 1e-5)
     prev_floor = max(0.18 * p90, 1e-5)
     prev_win_n = int(SR * 0.10)
+    tail40_n = max(1, int(SR * 0.04))
+    prev80_n = max(1, int(SR * 0.08))
 
     best_idx: int | None = None
-    best_rms = float("inf")
+    best_score = float("inf")
     for pos in range(lo, hi - frame_n + 1, step):
-        seg = wav[pos : pos + frame_n].astype(np.float64)
+        end_idx = pos + frame_n
+        seg = wav[pos:end_idx].astype(np.float64)
         rms = float(np.sqrt(np.mean(seg * seg)))
         if rms < active_floor:
             continue
@@ -323,16 +326,27 @@ def find_low_energy_cut_index(
         prev_rms = float(np.sqrt(np.mean(prev_seg * prev_seg))) if prev_seg.size else 0.0
         if prev_rms < prev_floor:
             continue
-        if rms < best_rms:
-            best_rms = rms
-            best_idx = pos + frame_n
+        # Score natural mora-final falling slope (target tail40/prev80 ~ 0.65) and penalize rising onsets
+        t40_lo = max(0, end_idx - tail40_n)
+        p80_lo = max(0, t40_lo - prev80_n)
+        t40_rms = float(np.sqrt(np.mean(wav[t40_lo:end_idx].astype(np.float64) ** 2)))
+        p80_seg = wav[p80_lo:t40_lo].astype(np.float64)
+        p80_rms = float(np.sqrt(np.mean(p80_seg * p80_seg))) if p80_seg.size else t40_rms
+        ratio = t40_rms / max(p80_rms, 1e-6)
+        rising_penalty = 2.5 * max(0.0, ratio - 0.95)
+        score = abs(ratio - 0.65) + rising_penalty + 0.35 * (rms / p90)
+        if score < best_score:
+            best_score = score
+            best_idx = end_idx
 
     if best_idx is not None:
         return int(np.clip(best_idx, min_idx, n))
 
     # Fallback: scan backward from center to avoid cutting right after a silence pause
+    fallback_idx: int | None = None
     for pos in range(center - frame_n, min_idx - 1, -step):
-        seg = wav[pos : pos + frame_n].astype(np.float64)
+        end_idx = pos + frame_n
+        seg = wav[pos:end_idx].astype(np.float64)
         rms = float(np.sqrt(np.mean(seg * seg)))
         if rms < active_floor:
             continue
@@ -340,7 +354,18 @@ def find_low_energy_cut_index(
         prev_seg = wav[prev_lo:pos].astype(np.float64)
         prev_rms = float(np.sqrt(np.mean(prev_seg * prev_seg))) if prev_seg.size else 0.0
         if prev_rms >= prev_floor:
-            return int(np.clip(pos + frame_n, min_idx, n))
+            if fallback_idx is None:
+                fallback_idx = end_idx
+            t40_lo = max(0, end_idx - tail40_n)
+            p80_lo = max(0, t40_lo - prev80_n)
+            t40_rms = float(np.sqrt(np.mean(wav[t40_lo:end_idx].astype(np.float64) ** 2)))
+            p80_seg = wav[p80_lo:t40_lo].astype(np.float64)
+            p80_rms = float(np.sqrt(np.mean(p80_seg * p80_seg))) if p80_seg.size else t40_rms
+            if (t40_rms / max(p80_rms, 1e-6)) <= 1.05:
+                return int(np.clip(end_idx, min_idx, n))
+
+    if fallback_idx is not None:
+        return int(np.clip(fallback_idx, min_idx, n))
 
     return center
 
@@ -348,20 +373,32 @@ def find_low_energy_cut_index(
 def apply_natural_tail_taper(
     wav: np.ndarray,
     rng: np.random.Generator,
-    taper_ms_range: tuple[float, float] = (8.0, 24.0),
+    taper_ms_range: tuple[float, float] = (10.0, 20.0),
+    decel_ms_range: tuple[float, float] = (65.0, 120.0),
+    decel_end_gain_range: tuple[float, float] = (0.36, 0.68),
 ) -> np.ndarray:
-    """Apply natural utterance-end cosine release taper matching full-utterance TTS decay."""
+    """Apply two-stage natural utterance-end deceleration + cosine release taper matching full-utterance TTS decay."""
     if wav.size == 0:
         return wav.astype(np.float32)
 
     out = wav.astype(np.float32).copy()
+
+    # Stage 1: gentle raised-cosine energy deceleration over 65-120ms down to stochastic [0.36, 0.68]
+    # Keeps active speech above threshold (preserving trail_sil_ms) while matching full-utterance tail decay.
+    decel_ms = float(rng.uniform(decel_ms_range[0], decel_ms_range[1]))
+    decel_n = min(int(SR * decel_ms / 1000.0), len(out) // 2)
+    if decel_n > 1:
+        g_end = float(rng.uniform(decel_end_gain_range[0], decel_end_gain_range[1]))
+        theta_d = np.linspace(0.0, np.pi, decel_n, dtype=np.float32)
+        decel_env = g_end + (1.0 - g_end) * 0.5 * (1.0 + np.cos(theta_d))
+        out[-decel_n:] *= decel_env
+
+    # Stage 2: short anti-click cosine fade to 0.0 over 10-20ms
     taper_ms = float(rng.uniform(taper_ms_range[0], taper_ms_range[1]))
     taper_n = min(int(SR * taper_ms / 1000.0), len(out) // 4)
-    if taper_n <= 1:
-        return out
-
-    theta = np.linspace(0.0, np.pi, taper_n, dtype=np.float32)
-    out[-taper_n:] *= 0.5 * (1.0 + np.cos(theta))
+    if taper_n > 1:
+        theta = np.linspace(0.0, np.pi, taper_n, dtype=np.float32)
+        out[-taper_n:] *= 0.5 * (1.0 + np.cos(theta))
     return out
 
 
@@ -591,6 +628,7 @@ def mix_training_turn(
     echo_src: np.ndarray | None = None,
     echo_snr_db: float = 10.0,
     apply_degradation: bool = True,
+    is_playing: bool = False,
 ) -> tuple[np.ndarray, dict[str, float]]:
     """Mix a clean-room training turn with continuous room tone (SNR 15-35dB) & light RIR (100-300ms).
 
@@ -611,6 +649,22 @@ def mix_training_turn(
     if speech.size > 0:
         sp = band_limit(speech, profile.hp_hz, profile.lp_hz)
         sp = normalize_active_rms(sp, target_speech_rms)
+        if is_playing:
+            # Symmetric soft-knee crest limiter + +/-1.5 dB gain jitter for EVT_PLAYING turns
+            # (applied identically to ACT_YIELD and ACT_CONTINUE to remove plosive vs sonorant crest shortcuts)
+            knee = 0.14
+            ceil = 0.22
+            abs_sp = np.abs(sp)
+            over = abs_sp > knee
+            if np.any(over):
+                headroom = ceil - knee
+                sp = np.where(
+                    over,
+                    np.sign(sp) * (knee + headroom * np.tanh((abs_sp - knee) / headroom)),
+                    sp,
+                ).astype(np.float32)
+            jitter_db = float(rng.uniform(-1.5, 1.5))
+            sp = (sp * float(10.0 ** (jitter_db / 20.0))).astype(np.float32)
         end_sp = min(total_n, lead_n + len(sp))
         out[lead_n:end_sp] += sp[: end_sp - lead_n]
 
@@ -643,7 +697,10 @@ def mix_training_turn(
         out = apply_channel_degradation(out, profile.degradation, rng)
 
     peak = float(np.max(np.abs(out))) if out.size else 0.0
-    if peak > 0.92:
+    if is_playing and peak > 1e-6:
+        # Class-independent peak target for EVT_PLAYING (identical for ACT_YIELD / ACT_CONTINUE)
+        out = out * (float(rng.uniform(0.17, 0.32)) / peak)
+    elif peak > 0.92:
         out = out * (0.92 / peak)
 
     meta = {

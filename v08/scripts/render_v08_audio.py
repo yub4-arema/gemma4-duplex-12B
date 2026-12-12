@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 from math import gcd
 from pathlib import Path
 import sys
@@ -284,6 +285,103 @@ class SpeakerVoiceCache:
         return None, cached_wav
 
 
+SEMANTIC_CUT = os.environ.get("V081_SEMANTIC_CUT", "0") == "1"
+
+
+def _mora_weight(text: str) -> float:
+    """Rough speech-time weight of a text (kana=1, kanji/digit/latin=2, punctuation=0.3)."""
+    w = 0.0
+    for ch in text:
+        o = ord(ch)
+        if 0x3040 <= o <= 0x30FF:
+            w += 1.0
+        elif ch in "、。,.!?！？…・ー":
+            w += 0.3 if ch not in "ー" else 1.0
+        elif ch.isspace():
+            continue
+        else:
+            w += 2.0
+    return w
+
+
+def _semantic_cut_ratio(heard: str, full: str) -> float:
+    wf = _mora_weight(full)
+    return float(np.clip(_mora_weight(heard) / wf, 0.05, 0.99)) if wf > 0 else 0.5
+
+
+def _slice_playing_window_active_edge(
+    user_wav: np.ndarray,
+    cut_n: int,
+    max_shift_ms: float = 80.0,
+    edge_ms: float = 15.0,
+    step_ms: float = 5.0,
+) -> np.ndarray:
+    """Slice a playing-turn window of length cut_n, sliding forward up to max_shift_ms
+    if the right edge lands inside a brief post-interjection silence pause (e.g. 'あ、...').
+    Applied identically to ACT_YIELD and ACT_CONTINUE.
+    """
+    n = len(user_wav)
+    if n <= cut_n:
+        return user_wav
+    hop = max(1, int(SR * 0.01))
+    rem = n % hop
+    padded = (
+        np.pad(user_wav.astype(np.float64), (0, hop - rem), mode="constant")
+        if rem != 0
+        else user_wav.astype(np.float64)
+    )
+    frm_rms = np.sqrt(np.mean(padded.reshape(-1, hop) ** 2, axis=1))
+    p90 = float(np.percentile(frm_rms, 90)) if frm_rms.size else 0.0
+    if p90 < 1e-6:
+        return user_wav[:cut_n]
+    active_thresh = max(0.14 * p90, 1e-5)
+    edge_n = max(1, min(cut_n, int(SR * edge_ms / 1000.0)))
+    max_shift = min(n - cut_n, int(SR * max_shift_ms / 1000.0))
+    step_n = max(1, int(SR * step_ms / 1000.0))
+
+    best_start = 0
+    best_edge_rms = -1.0
+    for start in range(0, max_shift + 1, step_n):
+        seg = user_wav[start : start + cut_n]
+        edge_rms = float(np.sqrt(np.mean(seg[-edge_n:].astype(np.float64) ** 2)))
+        if edge_rms >= active_thresh:
+            return seg
+        if edge_rms > best_edge_rms:
+            best_edge_rms = edge_rms
+            best_start = start
+    return user_wav[best_start : best_start + cut_n]
+
+
+def _load_speak_speech_durations(ref_jsonl: Path | None) -> np.ndarray | None:
+    """Load empirical ACT_SPEAK speech-only durations (seconds) from a rendered JSONL for ACT_LISTEN matching."""
+    if ref_jsonl is None or not ref_jsonl.exists():
+        return None
+    durs: list[float] = []
+    with ref_jsonl.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except json.JSONDecodeError:
+                continue
+            for t in obj.get("turns", []):
+                if t.get("action") != ActionType.ACT_SPEAK.value:
+                    continue
+                stats = t.get("measured_audio_stats") or {}
+                dur_s = stats.get("duration_s")
+                if dur_s is None:
+                    continue
+                lead_ms = float(stats.get("lead_sil_ms", 100.0))
+                trail_ms = float(stats.get("trail_sil_ms", 150.0))
+                speech_s = max(0.5, float(dur_s) - (lead_ms + trail_ms) / 1000.0)
+                durs.append(speech_s)
+    if not durs:
+        return None
+    return np.asarray(durs, dtype=np.float64)
+
+
 def _render_training_turn(
     synth: IrodoriSynthesizer | DryRunSynthesizer,
     voice_cache: SpeakerVoiceCache,
@@ -295,6 +393,7 @@ def _render_training_turn(
     out_wav: Path,
     rng: np.random.Generator,
     lead_ms: float | None = None,
+    speak_dur_pool: np.ndarray | None = None,
 ) -> None:
     profile = PROFILES.get(sess.acoustic_profile, PROFILES["laptop_room"])
     user_cap = str(spk_meta.get("voice_caption", "自然な日本語話者の声"))
@@ -312,6 +411,12 @@ def _render_training_turn(
     if not (turn.action == ActionType.ACT_IDLE and not turn.user_text.strip()):
         user_ref_embed, user_ref_wav = voice_cache.resolve_user_reference(synth, sess.speaker_id, spk_meta)
 
+    is_midspeech_listen = (
+        turn.action == ActionType.ACT_LISTEN
+        and turn.timing.pause_ms is not None
+        and float(turn.timing.pause_ms) == 0.0
+    )
+
     # 1. Synthesize & symmetrically edge-process user speech
     if turn.action == ActionType.ACT_IDLE and not turn.user_text.strip():
         user_wav = np.zeros(0, dtype=np.float32)
@@ -328,14 +433,36 @@ def _render_training_turn(
             duration_scale=dur_scale,
         )
         trimmed_full, used_th, used_mg = trim_tts_edges_symmetric(raw_full, rng, threshold_db=th_db, margin_ms=mg_ms)
-        eff_ratio = float(np.clip(float(turn.slice_ratio) * 1.32, 0.50, 0.92))
-        max_cut_idx = min(int(len(trimmed_full) * 0.94), int(SR * 6.2))
-        lo_cut = min(int(len(trimmed_full) * 0.94), int(SR * 0.25))
-        hi_cut = max(lo_cut, max_cut_idx)
-        raw_cut_idx = int(np.clip(int(len(trimmed_full) * eff_ratio), lo_cut, hi_cut))
-        # Snap cut position to an active-speech syllable valley, avoiding silence pauses
-        cut_idx = find_low_energy_cut_index(trimmed_full, raw_cut_idx, search_window_ms=50.0)
-        sliced = apply_natural_tail_taper(trimmed_full[:cut_idx], rng)
+        hi_cut = max(1, int(len(trimmed_full) * 0.94))
+        lo_cut = min(hi_cut, max(int(SR * 0.25), int(len(trimmed_full) * 0.42)))
+        if SEMANTIC_CUT:
+            # v0.8.1: cut where the *heard text* ends (meaning-based), not at a duration target
+            raw_cut_idx = int(np.clip(int(len(trimmed_full) * _semantic_cut_ratio(turn.user_text, turn.user_full_text_for_slice)), int(SR * 0.2), hi_cut))
+        elif speak_dur_pool is not None and speak_dur_pool.size > 0:
+            target_speech_s = float(speak_dur_pool[int(rng.integers(0, speak_dur_pool.size))])
+            raw_cut_idx = int(np.clip(int(SR * target_speech_s), lo_cut, hi_cut))
+        else:
+            # Fallback without empirical reference: match natural ACT_SPEAK speech duration distribution (no 6.2s cap)
+            full_s = len(trimmed_full) / float(SR)
+            if full_s >= 3.5:
+                target_speech_s = float(np.clip(rng.normal(5.45, 1.15), 2.8, 8.8))
+                raw_cut_idx = int(np.clip(int(SR * target_speech_s), lo_cut, hi_cut))
+            else:
+                eff_ratio = float(np.clip(float(turn.slice_ratio) * 1.32, 0.50, 0.92))
+                raw_cut_idx = int(np.clip(int(len(trimmed_full) * eff_ratio), lo_cut, hi_cut))
+        if is_midspeech_listen:
+            # Plan 3.2 (1): LISTEN probe lands inside active speech (trailing silence 0ms) -> cut at an
+            # arbitrary position (no valley snapping) with only a micro anti-click fade.
+            if SEMANTIC_CUT:
+                mid_idx = raw_cut_idx
+            else:
+                mid_idx = int(np.clip(int(len(trimmed_full) * float(rng.uniform(0.30, 0.90))), int(SR * 0.4), hi_cut))
+            cut_idx = mid_idx
+            sliced = fade_edges(trimmed_full[:cut_idx], fade_ms=float(rng.uniform(6.0, 12.0)))
+        else:
+            # Snap cut position to an active-speech syllable valley with natural falling slope
+            cut_idx = find_low_energy_cut_index(trimmed_full, raw_cut_idx, search_window_ms=160.0)
+            sliced = apply_natural_tail_taper(trimmed_full[:cut_idx], rng)
         # Mandatory post-slice symmetric edge reprocessing with identical threshold/margin
         user_wav, used_th, used_mg = reprocess_sliced_segment(sliced, rng, threshold_db=used_th, margin_ms=used_mg)
     else:
@@ -372,7 +499,9 @@ def _render_training_turn(
 
     # 3. Exact decision-point cutting per Rev.2 audit
     lead_ms = float(rng.uniform(60.0, 140.0)) if lead_ms is None else float(lead_ms)
-    if turn.action in (ActionType.ACT_SPEAK, ActionType.ACT_LISTEN):
+    if is_midspeech_listen:
+        trail_ms = 0.0
+    elif turn.action in (ActionType.ACT_SPEAK, ActionType.ACT_LISTEN):
         target_trail_ms = (
             float(turn.timing.decision_offset_ms or 150.0)
             if turn.action == ActionType.ACT_SPEAK
@@ -394,11 +523,11 @@ def _render_training_turn(
         )
         cut_n = max(int(SR * 0.08), int(SR * win_ms / 1000.0))
         if len(user_wav) >= cut_n:
-            user_wav = user_wav[:cut_n]
-            user_wav = fade_edges(user_wav, fade_ms=float(rng.uniform(6.0, 12.0)))
+            user_wav = _slice_playing_window_active_edge(user_wav, cut_n, max_shift_ms=160.0, edge_ms=25.0, step_ms=5.0)
+            user_wav = fade_edges(user_wav, fade_ms=float(rng.uniform(5.0, 9.0)))
             trail_ms = 0.0
         else:
-            user_wav = fade_edges(user_wav, fade_ms=float(rng.uniform(6.0, 12.0)))
+            user_wav = fade_edges(user_wav, fade_ms=float(rng.uniform(5.0, 9.0)))
             trail_ms = max(0.0, (cut_n - len(user_wav)) / SR * 1000.0)
     else:
         trail_ms = float(turn.timing.pause_ms or 500.0)
@@ -414,6 +543,7 @@ def _render_training_turn(
         echo_src=echo_wav,
         echo_snr_db=float(turn.echo_snr_db if turn.echo_snr_db is not None else 10.0),
         apply_degradation=True,
+        is_playing=(turn.event_type == EventType.EVT_PLAYING),
     )
 
     save_pcm16_wav(out_wav, mixed)
@@ -557,6 +687,18 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-sessions", type=int, default=0, help="0 means all sessions in shard")
     p.add_argument("--resume", action="store_true", help="Resume by skipping completed sessions and existing WAVs")
     p.add_argument(
+        "--rerender-actions",
+        type=str,
+        default="",
+        help="Comma-separated ActionType values to force re-render even when --resume is set (e.g. ACT_LISTEN,ACT_YIELD,ACT_CONTINUE)",
+    )
+    p.add_argument(
+        "--speak-dur-ref-jsonl",
+        type=Path,
+        default=None,
+        help="Optional rendered JSONL to extract empirical ACT_SPEAK speech-only durations for ACT_LISTEN target matching",
+    )
+    p.add_argument(
         "--allow-fallback-ai-voice",
         action="store_true",
         help="Allow falling back to AI voice_caption if ref_embed safetensors is missing",
@@ -648,6 +790,20 @@ def main() -> int:
         mode = "a" if (args.resume and out_jsonl.exists()) else "w"
         written = 0
 
+        rerender_actions: set[ActionType] = set()
+        if args.rerender_actions.strip():
+            for tok in args.rerender_actions.split(","):
+                tok_s = tok.strip()
+                if tok_s:
+                    rerender_actions.add(ActionType(tok_s))
+        speak_dur_pool = _load_speak_speech_durations(args.speak_dur_ref_jsonl)
+        if speak_dur_pool is not None:
+            print(
+                f"[render_v08_audio] Loaded {speak_dur_pool.size} empirical ACT_SPEAK speech durations "
+                f"(median={float(np.median(speak_dur_pool)):.3f}s) from {args.speak_dur_ref_jsonl}",
+                flush=True,
+            )
+
         # Stratified quantile lead_ms per action so small classes (e.g. ACT_YIELD vs ACT_CONTINUE) align
         lead_queues: dict[ActionType, list[float]] = {}
         lead_cursors: dict[ActionType, int] = {}
@@ -677,13 +833,15 @@ def main() -> int:
                 spk_meta = spk_map.get(sess.speaker_id, {})
                 for turn in sess.turns:
                     out_wav = wav_dir / f"{sess.session_id}_t{turn.turn_index:02d}_{turn.action.value.lower()}.wav"
-                    if args.resume and out_wav.exists() and out_wav.stat().st_size > 44:
-                        existing_wav = load_pcm16_wav(out_wav)
+                    force_rerender = turn.action in rerender_actions
+                    if (not force_rerender) and args.resume and out_wav.exists() and out_wav.stat().st_size > 44:
                         turn.audio_path = str(out_wav)
                         turn.timing.playback_fade_ms = 0.0
                         turn.timing.simulated_latency_ms = 0.0
                         turn.timing.is_training_clean = True
-                        turn.measured_audio_stats = measure_wav_stats(existing_wav)
+                        if not turn.measured_audio_stats:
+                            existing_wav = load_pcm16_wav(out_wav)
+                            turn.measured_audio_stats = measure_wav_stats(existing_wav)
                     else:
                         act_q = lead_queues.get(turn.action)
                         act_c = lead_cursors.get(turn.action, 0)
@@ -702,6 +860,7 @@ def main() -> int:
                             out_wav=out_wav,
                             rng=rng,
                             lead_ms=turn_lead_ms,
+                            speak_dur_pool=speak_dur_pool,
                         )
 
                 errs = sess.validate()

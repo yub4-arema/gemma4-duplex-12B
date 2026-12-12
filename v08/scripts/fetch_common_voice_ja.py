@@ -45,8 +45,14 @@ for _p in (_SRC_DIR, _SCRIPT_DIR):
 from lib_acoustics import (
     PROFILES,
     SR,
+    apply_natural_tail_taper,
+    cap_trailing_low_energy_ms,
+    fade_edges,
+    find_low_energy_cut_index,
+    measure_speech_tail_low_ms,
     measure_wav_stats,
     mix_training_turn,
+    normalize_leading_edge_symmetric,
     reprocess_sliced_segment,
     save_pcm16_wav,
     trim_tts_edges_symmetric,
@@ -444,12 +450,18 @@ def _build_real_anchor_session(
 
     # Turn 0: ACT_SPEAK (complete real human utterance + symmetric edge trim + room tone + RIR)
     speak_trimmed, speak_th_db, speak_mg_ms = trim_tts_edges_symmetric(wav_16k, rng)
+    speak_trimmed, speak_th_db, speak_mg_ms = normalize_leading_edge_symmetric(
+        speak_trimmed, rng, threshold_db=speak_th_db, margin_ms=speak_mg_ms
+    )
     speak_offset_ms = _sample_speak_offset_ms(rng)
+    # Same trailing-margin handling as the synthetic renderer (symmetric ACT_SPEAK / ACT_LISTEN path)
+    speak_trimmed = cap_trailing_low_energy_ms(speak_trimmed, min(55.0, max(15.0, speak_offset_ms - 15.0)), rng)
+    speak_trail_ms = max(0.0, speak_offset_ms - measure_speech_tail_low_ms(speak_trimmed))
     speak_lead_ms = float(rng.uniform(60.0, 140.0))
     speak_mixed, speak_meta = mix_training_turn(
         speech=speak_trimmed,
         lead_ms=speak_lead_ms,
-        trail_ms=speak_offset_ms,
+        trail_ms=speak_trail_ms,
         profile=profile,
         rng=rng,
         apply_degradation=True,
@@ -485,14 +497,32 @@ def _build_real_anchor_session(
     cut_samples = max(int(SR * 0.40), min(len(wav_16k) - int(SR * 0.15), int(len(wav_16k) * slice_ratio)))
     if cut_samples <= int(SR * 0.20):
         cut_samples = max(1, len(wav_16k) // 2)
-    sliced_raw = wav_16k[:cut_samples]
-    listen_trimmed, listen_th_db, listen_mg_ms = reprocess_sliced_segment(sliced_raw, rng)
-    listen_pause_ms = _sample_listen_pause_ms(rng, overlap_prob=0.45)
+    # Plan 3.2 (1): ~35% of LISTEN probes land inside active speech (trailing silence 0ms, pause_ms == 0)
+    is_midspeech = float(rng.random()) < 0.35
+    if is_midspeech:
+        listen_pause_ms = 0.0
+        mid_cut = max(int(SR * 0.4), min(len(wav_16k) - int(SR * 0.15), int(len(wav_16k) * float(rng.uniform(0.30, 0.90)))))
+        sliced_raw = fade_edges(wav_16k[:mid_cut], fade_ms=float(rng.uniform(6.0, 12.0)))
+        listen_trimmed, listen_th_db, listen_mg_ms = reprocess_sliced_segment(sliced_raw, rng)
+        listen_trail_ms = 0.0
+    else:
+        # Same valley snapping + natural taper + symmetric reprocessing as the synthetic renderer
+        cut_samples = find_low_energy_cut_index(wav_16k, cut_samples, search_window_ms=160.0)
+        sliced_raw = apply_natural_tail_taper(wav_16k[:cut_samples], rng)
+        listen_trimmed, listen_th_db, listen_mg_ms = reprocess_sliced_segment(sliced_raw, rng)
+        listen_trimmed, listen_th_db, listen_mg_ms = normalize_leading_edge_symmetric(
+            listen_trimmed, rng, threshold_db=listen_th_db, margin_ms=listen_mg_ms
+        )
+        listen_pause_ms = _sample_listen_pause_ms(rng, overlap_prob=0.45)
+        listen_trimmed = cap_trailing_low_energy_ms(
+            listen_trimmed, min(55.0, max(15.0, listen_pause_ms - 15.0)), rng
+        )
+        listen_trail_ms = max(0.0, listen_pause_ms - measure_speech_tail_low_ms(listen_trimmed))
     listen_lead_ms = float(rng.uniform(60.0, 140.0))
     listen_mixed, listen_meta = mix_training_turn(
         speech=listen_trimmed,
         lead_ms=listen_lead_ms,
-        trail_ms=listen_pause_ms,
+        trail_ms=listen_trail_ms,
         profile=profile,
         rng=rng,
         apply_degradation=True,
