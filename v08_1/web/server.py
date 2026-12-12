@@ -35,9 +35,9 @@ CTX_SOFT_LIMIT = 3000
 ap = argparse.ArgumentParser()
 ap.add_argument("--model", default=str(MODELS / "gemma-4-12b-it-qat-q4_0.gguf"))
 ap.add_argument("--mmproj", default=str(MODELS / "mmproj-gemma-4-12B-it-BF16.gguf"))
-ap.add_argument("--tts", default="irodori-tts-v5-mf:q8_0")
+ap.add_argument("--tts", default="irodori-tts-v5:q8_0")
 ap.add_argument("--asr", default="qwen3-asr-1.7b:q6_k")
-ap.add_argument("--voice", default=r"C:\Users\tsuch\dev\tofu\voice\tofu-v5-mf-20261212.voice.gguf", help="声ファイル(.gguf)か参照 WAV。空なら既定の声")
+ap.add_argument("--voice", default=r"C:\Users\tsuch\dev\tofu\voice\tofu-v5.voice.gguf", help="声ファイル(.gguf)か参照 WAV。空なら既定の声")
 ap.add_argument("--port", type=int, default=8000)
 ARGS = ap.parse_args()
 TTS_URL, ASR_URL = "http://127.0.0.1:18081", "http://127.0.0.1:18082"
