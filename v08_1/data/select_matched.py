@@ -16,17 +16,25 @@ rows = [json.loads(l) for l in open(HERE / "points_manifest_full.jsonl", encodin
 PAIRS = [("SPEAK", "LISTEN_gap"), ("YIELD", "LISTEN_play")]
 # 完結 LISTEN の除外（検査 5、PLAN §5: 完結 LISTEN ≤3%）。LISTEN（間・最中・頭）の heard が
 # 文末記号、または文を閉じる語尾で終わるものは、聞き手の途中でなくなるので使わない。
-COMPLETE_END = ("。", "！", "？", "!", "?", "w", "W", "…", "ー", "〜", "～", "」", "♪", "♫", "』")
-COMPLETE_TAIL = ("わ", "ね", "よ", "た", "だ", "ます", "です", "でした", "ました", "かな", "かも",
-                 "よね", "よな", "そう", "楽しみ", "ない", "ください", "ましょう", "う", "か", "な", "さ", "ぞ", "ぜ", "や",
-                 "ねん", "やねん", "ん", "ええ", "いい", "ありがと", "ありがとう", "ありがとね", "よ", "ね", "な", "わ", "ぞ", "た", "る", "ます", "した", "でした")
+from complete_rules import looks_complete  # noqa: E402
 LISTEN_NEEDS_INCOMPLETE = ("LISTEN_gap", "LISTEN_mid", "LISTEN_head")
 
 
-def looks_complete(text):
-    t = (text or "").rstrip()
-    return t.endswith(COMPLETE_END) or t.endswith(COMPLETE_TAIL)
-
+def pick_rr(rows_, idx, m, rng):
+    """話者（user_speaker）をラウンドロビンで m 件取る（検査 4 の話者の偏りを増やさないため。2026-12-12 夜）。"""
+    import collections as _c
+    by = _c.defaultdict(list)
+    for i in idx:
+        by[rows_[i].get("user_speaker")].append(i)
+    for v in by.values():
+        rng.shuffle(v)
+    spk = sorted(by); rng.shuffle(spk)
+    out = []
+    while len(out) < m and any(by[s] for s in spk):
+        for s in spk:
+            if by[s] and len(out) < m:
+                out.append(by[s].pop())
+    return out
 
 drop_complete = set()
 for r in rows:
@@ -47,7 +55,7 @@ for a, b, split in [(a, b, sp) for a, b in PAIRS for sp in ("train", "eval")]:
     for k in range(6):
         xa = [i for i in range(len(A)) if ia[i] == k]; xb = [i for i in range(len(B)) if ib[i] == k]
         m = min(len(xa), len(xb))
-        keep_a += rng.sample(xa, m); keep_b += rng.sample(xb, m)
+        keep_a += pick_rr(A, xa, m, rng); keep_b += pick_rr(B, xb, m, rng)
     ka = set(keep_a); kb = set(keep_b)
     drop |= {A[i]["pid"] for i in range(len(A)) if i not in ka}
     drop |= {B[i]["pid"] for i in range(len(B)) if i not in kb}

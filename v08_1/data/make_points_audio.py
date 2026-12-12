@@ -174,23 +174,18 @@ def make_yodas(r, rng):
 
 
 def apply_yodas(points, rng):
-    """points のうち LISTEN（ユーザーの番）の 282 点を、YODAS の実声に置き換える（分割ごとに同数を外す）。
-    外す点は合成の LISTEN（最中・間）から、分割の比率どおりに無作為に選ぶ。"""
+    """YODAS の実声（LISTEN 間）を足す。合成の LISTEN の枠は build_points_v2 が YODAS の分を引いて取ってある
+    （話者ごとのラウンドロビンを崩さないため、ここでは外さない）。完結して聞こえるものは使わない（complete_rules）。"""
+    from complete_rules import looks_complete
     sel = [json.loads(l) for l in open(HERE / "yodas_selected.jsonl", encoding="utf-8")]
-    n_by = {sp_: sum(1 for r in sel if r["split"] == sp_) for sp_ in ("train", "eval")}
-    drop_ids = set()
-    for sp_, n in n_by.items():
-        pool = [p for p in points if p["action"] == "LISTEN" and p["kind"] in ("gap", "mid") and p["split"] == sp_]
-        for p in rng.sample(pool, n):
-            drop_ids.add(p["pid"])
-    kept = [p for p in points if p["pid"] not in drop_ids]
+    sel = [r for r in sel if not looks_complete(r["text"])]
     added = []
     for j, r in enumerate(sel):
         added.append(dict(pid=f"LISTEN_yodas_{r['split']}_{j:04d}", split=r["split"], action="LISTEN", kind="gap_real",
                           heard=r["text"], utt=r["text"], user_speaker=f"yodas:{r['video']}", ai_speaker=None,
                           domain=f"yodas:{r['video']}", conv=None, turn=None, pause_ms=round(rng.uniform(160, 600)),
                           wav=r["wav"], yodas=True, video=r["video"], gap_next=r["gap_next"]))
-    return kept + added, len(drop_ids)
+    return points + added, 0
 
 
 def backchannel_durations(points, index):
