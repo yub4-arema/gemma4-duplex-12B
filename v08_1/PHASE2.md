@@ -137,3 +137,46 @@ PLAN.md を正とした上で、今の実装と PLAN の差。直せていない
 - **オーナーの判断**: (a) YODAS の動画ごとのライセンス確認の方法（上）。(b) AI 側・ユーザー側の参照音声の出どころ（商用・再配布に問題ないもの。候補: 自前の録音、CC0 の Common Voice JA（ただし実在の話者の声をクローンすることになる点は要確認）、Irodori v5 の MIT の合成を参照にする方法）。(c) 既存の v08 レンダラの扱い（#19）。
 - **GPU**: v5 MF の合成（約 3,000 本の台本の音声・AI の返答音声）は、参照音声が決まってから。今は始めていない。
 - **アラインメント**: pyopenjtalk / pydomino を venv に入れるか（検査 1 が通らないと、切り位置は決まらない）。
+
+## 進捗（2026-12-12 夜・声を v5 Small + SI に変更。MF の結果は無効）
+
+**オーナーの決定（2026-12-12）**: 計画書の声の指定を、MF から **Irodori-TTS v5 Small RF + 学習済みスピーカーインバージョン（SI）** に変える。モデル `irodori-tts-v5:q8_0`、steps 16、声は `voice/tofu-v5.voice.gguf`（SI。md5 72fb3419…、`voice/compare-20261212/si-v5small/` と同一）。**ゼロショットは使わない。** 変えたのは声の合成の指定だけ（PLAN.md 3 行: 28 行目の既定、79 行目の TTS、131 行目の合成の行）。PLAN の他の計画は変えていない。
+
+### PLAN との差（この決定のあと）
+| # | PLAN の箇所 | 状態 | 扱い |
+|---|---|---|---|
+| A | §4.3・§4.5 ユーザー側・AI 側の**複数話者** | **満たせない（ブロッカー）**。SI の声は Tofu 1 人分しかない。参照（SI の学習データ）のない話者は、ゼロショットでも説明文の指定でも作れない | 下の Needs you を参照（オーナーの判断） |
+| B | §4.3 YODAS の実声 282 点 | 選定は済み（下）。音声は未作成（話者の声とは関係ない実声なので、SI の制約の対象外） | 作る |
+| C | §4.2 切り位置・§5-1 検査 1 | 方法は同じ（強制アラインメント）。数字は MF の音で出たものだけ | v5 Small の音で測り直す |
+
+### 測り直しが要るもの（MF で作った・出した数字は無効）
+- `data/voice_bank.json`（77 声）: MF の説明文（instructions）から作った参照。**無効**（ゼロショット扱い）。`make_voice_bank.py` は使わないように止めた。
+- 判定点の音 2,000 点（`work/_mf_stale/points`・`points_user_only`）、`data/points_manifest.jsonl`: MF の声。**無効**。
+- 発話の合成（`work/_mf_stale/tts`、1,776 件）と履歴の合成（1,400 件）: MF。**無効**。
+- 履歴 ASR（`history_asr.jsonl`、30% の置き換え）: MF の音で作った。**無効**。
+- 検査 1 の数字（60 点で 46/46、編集距離 ≤ 1 が 100%）と全件の検査（途中で止まった。報告なし）: MF の音。**無効**。
+- 動作確認（smoke・tts_check の 9 本）の数字: MF。**無効**。
+- `tts_check/` の wav（`v5mf_*.wav`）は MF。別作業のファイルなので触っていない。
+
+### 残るもの（MF と無関係）
+- 台本（scripts_v4 まで）、判定点の表（points_v2.jsonl。音のない表）、検査の手順（check_points.py・検査 1 のアラインメント `align_lib.py`）。
+- YODAS の選定: `data/yodas_selected.jsonl`（282 点・学習 240 / 評価 42、動画 44 本）、`data/yodas_attribution.json`（帰属の一覧）。音声は `work/yodas/`（git 外）。字幕と音声の長さが合わない候補（28 秒の音声に 17 音素など）は、長さ 12 秒以下・音素 4〜16/秒で外した（私の決め）。外れた後の候補は 303 件。
+
+### v5 Small の実測（今回。SI の Tofu の声）
+- `irodori-tts-v5:q8_0 --add-voice tofu=... --voice tofu --seed 2 --steps 16`、`GGML_VK_DISABLE_COOPMAT2=1`: 4.36 秒の音声を 0.514 秒で合成（RTFx 8.5）。モデル読み込み 1.12 秒。出力 `work/tests/si_small_test.wav`（git 外）。
+- 参考の数字（voice/compare-20261212/si-v5small/RESULT.md）: 9〜36 字で 0.15〜0.53 秒、VRAM 約 2.0 GB 増。この 2 つ以外は、v5 Small の音で測るまで数字として書かない。
+
+### 変更したコード（v5 Small・SI に合わせた）
+- `data/tts_worker.py`: モデル `irodori-tts-v5:q8_0`、steps 16 を各リクエストに付ける。
+- `data/synth_points_utts.py`・`data/history_asr.py`: 説明と Tofu の声のパスを SI に。ただし話者の声（user・AI の非 Tofu）は SI がないので、このまま走らせても合成できない（`voice_bank.json` は無効）。
+- `data/make_voice_bank.py`: 使わないように止めた（ゼロショット扱い）。
+- `data/ai_speaker_pool.json`・`assign_ai_speakers.py`: Tofu の参照を SI のパスに。
+- `web/server.py` は既に `irodori-tts-v5:q8_0` と SI の Tofu の声を使っている（別担当のコミット。変更なし）。
+
+### Needs you（オーナーの判断）
+ユーザー側と AI 側（Tofu 以外）の声を、SI だけで作る方法がない。選択肢:
+1. 話者ごとに SI を学習する（各話者の音声が 44 本ほど要る。学習データは商用・再配布に問題ないものに限る）。時間がかかる。
+2. 自前・協力者の録音（同意つき）を話者にして SI を作る。少人数になるので、PLAN の「複数話者」の数を減らす必要がある。
+3. PLAN の複数話者の条項を変える（例: 実在しない話者は使わない。Tofu と録音した話者だけ）。
+
+私の推奨は **2** です。理由: 話者ごとに SI を学習するには実音声が要るので、1 でも結局は録音が必要になる。

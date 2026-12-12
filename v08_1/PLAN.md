@@ -25,7 +25,7 @@
 - AI 側からの相槌（ID 13）。FSM でマスクする
 - 「AI に向けていない声」（独り言・他人との会話・テレビ）の聞き分け。声がすれば AI に話しかけたものとして扱う
 - スピーカーの回り込み除去。**ヘッドセットか、OS・通話アプリのエコー除去を使うことを前提にする**
-- TTS の比較・最適化。既定は Irodori-TTS v5 MF（`speech.cpp`）。差し替えはできる作りにするが、速度は合格条件にしない
+- TTS の比較・最適化。既定は Irodori-TTS v5 Small RF（`speech.cpp`、モデル `irodori-tts-v5:q8_0`、steps 16）。声は学習済みスピーカーインバージョン（`voice/tofu-v5.voice.gguf`）だけを使い、ゼロショットは使わない（2026-12-12 オーナー決定）。差し替えはできる作りにするが、速度は合格条件にしない
 
 **合格条件**
 1. RTX 5070 Ti（16 GB）で、モデル＋KV＋TTS が載って動く。
@@ -76,7 +76,7 @@
 - 文脈の上限は 4,096 トークン。超えたら、古いターンから落とす。
 
 ### 2.3 VRAM の想定（Phase 1 で実測して確定）
-- 重みは Q4 系（Google 公式の QAT Q4_0、または Q4_K_M）。KV は FP16、n_ctx 4096、`swa_full=True`。TTS は Irodori v5 MF（`speech.cpp`）。
+- 重みは Q4 系（Google 公式の QAT Q4_0、または Q4_K_M）。KV は FP16、n_ctx 4096、`swa_full=True`。TTS は Irodori v5 Small RF（`speech.cpp`、`irodori-tts-v5:q8_0`、steps 16、声は SI の `voice/tofu-v5.voice.gguf`）。
 - 目安は 11 GiB 前後。下位層だけ Q8 にする混合量子化は、Gate 3 で判定がずれたときだけ検討する。
 
 ### 2.4 3 本の流れと FSM（v0.8 を継承）
@@ -128,7 +128,7 @@
 ### 4.3 データの出どころ（すべて商用・再配布に問題ないもの）
 | 出どころ | 何に使うか | ライセンス |
 |---|---|---|
-| Irodori-TTS v5 の合成（台本を LLM で作る） | 会話全体（SPEAK・LISTEN・YIELD・再生中の LISTEN・IDLE）の主力。ユーザー側・AI 側とも複数話者 | MIT（要確認: v5 MF の重み） |
+| Irodori-TTS v5 Small RF の合成（SI の声。台本を LLM で作る） | 会話全体（SPEAK・LISTEN・YIELD・再生中の LISTEN・IDLE）の主力。ユーザー側・AI 側とも複数話者 | MIT（要確認: v5 Small RF の重み。モデルの metadata は MIT） |
 | 公開の自然発話（YODAS 日本語・Emilia-YODAS） | **本物の言いよどみの LISTEN**: 間のあとに同じ話者が続けている箇所は、作りからして正解が LISTEN。話している最中の LISTEN にも使う | CC BY（**使う前に原文を確認し、帰属表示を残す**） |
 | 自前と協力者の録音（同意を取る） | 評価の実声（必須）。余裕があれば学習にも入れる | 自前 |
 | Common Voice JA | Gate 1（聞き取りが劣化していないか）の確認だけ | CC0 |

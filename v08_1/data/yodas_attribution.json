@@ -1,0 +1,263 @@
+{
+ "dataset": "YODAS（espnet/yodas1.1、ja000 シャード 00000000。元データは YouTube の動画の字幕と音声）",
+ "url": "https://huggingface.co/datasets/espnet/yodas1.1",
+ "license_on_dataset_card": "cc-by-4.0（カードのヘッダ）。本文は「原文の内容は CC BY 3.0 で公開された」と書く",
+ "decision": "公式の CC 表示を根拠に使う（オーナー決定 2026-12-12）。動画ごとの追加確認はしない",
+ "videos_used": [
+  {
+   "video_id": "01ujEQjolAy",
+   "url": "https://www.youtube.com/watch?v=01ujEQjolAy",
+   "clips": 3,
+   "split": "train"
+  },
+  {
+   "video_id": "05VdVl0f3ZA",
+   "url": "https://www.youtube.com/watch?v=05VdVl0f3ZA",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "0ZmNddrPyFg",
+   "url": "https://www.youtube.com/watch?v=0ZmNddrPyFg",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "0bCmJsDatkQ",
+   "url": "https://www.youtube.com/watch?v=0bCmJsDatkQ",
+   "clips": 7,
+   "split": "train"
+  },
+  {
+   "video_id": "0k-CedZj09g",
+   "url": "https://www.youtube.com/watch?v=0k-CedZj09g",
+   "clips": 5,
+   "split": "train"
+  },
+  {
+   "video_id": "0pTf6iDbbhI",
+   "url": "https://www.youtube.com/watch?v=0pTf6iDbbhI",
+   "clips": 3,
+   "split": "train"
+  },
+  {
+   "video_id": "1BwNPGkAjvg",
+   "url": "https://www.youtube.com/watch?v=1BwNPGkAjvg",
+   "clips": 2,
+   "split": "train"
+  },
+  {
+   "video_id": "1DiS9ajIx1c",
+   "url": "https://www.youtube.com/watch?v=1DiS9ajIx1c",
+   "clips": 15,
+   "split": "train"
+  },
+  {
+   "video_id": "1VayvpYBw2o",
+   "url": "https://www.youtube.com/watch?v=1VayvpYBw2o",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "1XcIjfnDth8",
+   "url": "https://www.youtube.com/watch?v=1XcIjfnDth8",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "1_dESRzsU04",
+   "url": "https://www.youtube.com/watch?v=1_dESRzsU04",
+   "clips": 10,
+   "split": "train"
+  },
+  {
+   "video_id": "1roA_UyEvno",
+   "url": "https://www.youtube.com/watch?v=1roA_UyEvno",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "2-ZPXBb96n0",
+   "url": "https://www.youtube.com/watch?v=2-ZPXBb96n0",
+   "clips": 22,
+   "split": "train"
+  },
+  {
+   "video_id": "20t3OyZWDBA",
+   "url": "https://www.youtube.com/watch?v=20t3OyZWDBA",
+   "clips": 7,
+   "split": "train"
+  },
+  {
+   "video_id": "24ndSvSYKdg",
+   "url": "https://www.youtube.com/watch?v=24ndSvSYKdg",
+   "clips": 16,
+   "split": "eval"
+  },
+  {
+   "video_id": "25jGGIkFmrc",
+   "url": "https://www.youtube.com/watch?v=25jGGIkFmrc",
+   "clips": 11,
+   "split": "train"
+  },
+  {
+   "video_id": "2Aw4PLPklAE",
+   "url": "https://www.youtube.com/watch?v=2Aw4PLPklAE",
+   "clips": 17,
+   "split": "train"
+  },
+  {
+   "video_id": "2G3DKKDuCJo",
+   "url": "https://www.youtube.com/watch?v=2G3DKKDuCJo",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "2I4p-OTTtLk",
+   "url": "https://www.youtube.com/watch?v=2I4p-OTTtLk",
+   "clips": 3,
+   "split": "train"
+  },
+  {
+   "video_id": "2Nw2cTBiQbk",
+   "url": "https://www.youtube.com/watch?v=2Nw2cTBiQbk",
+   "clips": 3,
+   "split": "train"
+  },
+  {
+   "video_id": "2hZj8O8QoGo",
+   "url": "https://www.youtube.com/watch?v=2hZj8O8QoGo",
+   "clips": 44,
+   "split": "train"
+  },
+  {
+   "video_id": "2pzDwphrCMI",
+   "url": "https://www.youtube.com/watch?v=2pzDwphrCMI",
+   "clips": 6,
+   "split": "train"
+  },
+  {
+   "video_id": "2uC3QvZOu0E",
+   "url": "https://www.youtube.com/watch?v=2uC3QvZOu0E",
+   "clips": 12,
+   "split": "eval"
+  },
+  {
+   "video_id": "2x_5bGkLdDo",
+   "url": "https://www.youtube.com/watch?v=2x_5bGkLdDo",
+   "clips": 2,
+   "split": "train"
+  },
+  {
+   "video_id": "35uhYVX6_UM",
+   "url": "https://www.youtube.com/watch?v=35uhYVX6_UM",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "3CE8lVg2lf8",
+   "url": "https://www.youtube.com/watch?v=3CE8lVg2lf8",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "3D4zCDo79K8",
+   "url": "https://www.youtube.com/watch?v=3D4zCDo79K8",
+   "clips": 6,
+   "split": "train"
+  },
+  {
+   "video_id": "3IZFPbj6Z5c",
+   "url": "https://www.youtube.com/watch?v=3IZFPbj6Z5c",
+   "clips": 12,
+   "split": "train"
+  },
+  {
+   "video_id": "3QihwEVwBTQ",
+   "url": "https://www.youtube.com/watch?v=3QihwEVwBTQ",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "3anGMZsjpro",
+   "url": "https://www.youtube.com/watch?v=3anGMZsjpro",
+   "clips": 2,
+   "split": "train"
+  },
+  {
+   "video_id": "3d5fjThbzJ0",
+   "url": "https://www.youtube.com/watch?v=3d5fjThbzJ0",
+   "clips": 4,
+   "split": "eval"
+  },
+  {
+   "video_id": "3eRwOeLnqxo",
+   "url": "https://www.youtube.com/watch?v=3eRwOeLnqxo",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "3jMGPLHmU98",
+   "url": "https://www.youtube.com/watch?v=3jMGPLHmU98",
+   "clips": 5,
+   "split": "train"
+  },
+  {
+   "video_id": "3k8lrQYKvj8",
+   "url": "https://www.youtube.com/watch?v=3k8lrQYKvj8",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "3xpfrBUV3iY",
+   "url": "https://www.youtube.com/watch?v=3xpfrBUV3iY",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "4uXKR08KEtk",
+   "url": "https://www.youtube.com/watch?v=4uXKR08KEtk",
+   "clips": 5,
+   "split": "eval"
+  },
+  {
+   "video_id": "4zGj3G069a8",
+   "url": "https://www.youtube.com/watch?v=4zGj3G069a8",
+   "clips": 4,
+   "split": "train"
+  },
+  {
+   "video_id": "Y2TsPxXGjKQ",
+   "url": "https://www.youtube.com/watch?v=Y2TsPxXGjKQ",
+   "clips": 24,
+   "split": "train"
+  },
+  {
+   "video_id": "YHU2n6FGBBu",
+   "url": "https://www.youtube.com/watch?v=YHU2n6FGBBu",
+   "clips": 5,
+   "split": "eval"
+  },
+  {
+   "video_id": "YNObqmgxgHc",
+   "url": "https://www.youtube.com/watch?v=YNObqmgxgHc",
+   "clips": 1,
+   "split": "train"
+  },
+  {
+   "video_id": "YXZSVRZ5uNc",
+   "url": "https://www.youtube.com/watch?v=YXZSVRZ5uNc",
+   "clips": 7,
+   "split": "train"
+  },
+  {
+   "video_id": "YnghRoaasAU",
+   "url": "https://www.youtube.com/watch?v=YnghRoaasAU",
+   "clips": 7,
+   "split": "train"
+  }
+ ],
+ "clips_total": 282,
+ "shortfall": 0,
+ "note": "音声本体は git に入れない（work/yodas/）。学習と評価は動画で分けた"
+}

@@ -19,7 +19,7 @@ with open(HERE / dst, "w", encoding="utf-8", newline="\n") as f:
 pool = {
     "note": "AI 側の話者プール。参照音声（voice GGUF の元）は未確保。商用・再配布に問題ないものだけを使い、出どころを source に書く。",
     "speakers": [{"speaker_id": s, "split": "train" if s in TR else "eval",
-                  "source": "proprietary-self-owned（Tofu の参照。v5 MF 用 tofu-v5-mf.voice.gguf）" if s == "ai_tofu_v5" else "未確保",
+                  "source": "proprietary-self-owned（Tofu の SI。v5 Small 用 voice/tofu-v5.voice.gguf）" if s == "ai_tofu_v5" else "未確保",
                   "status": "使用可（自前）" if s == "ai_tofu_v5" else "参照音声 未確保"}
                  for s in TR + EV]}
 json.dump(pool, open(HERE / "ai_speaker_pool.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)

@@ -20,7 +20,7 @@ import lib_points_audio as lp
 def cls(r):
     """判定の種類。LISTEN は間（gap）と再生中（backchannel）と最中（mid）に分ける。"""
     if r["action"] == "LISTEN":
-        return {"gap": "LISTEN_gap", "mid": "LISTEN_mid", "backchannel": "LISTEN_play"}.get(r.get("kind"), "LISTEN_other")
+        return {"gap": "LISTEN_gap", "gap_real": "LISTEN_gap", "mid": "LISTEN_mid", "backchannel": "LISTEN_play", "head": "LISTEN_head"}.get(r.get("kind"), "LISTEN_other")
     return r["action"]
 
 
@@ -90,12 +90,65 @@ def features(wav):
     return [sec, tail, rms_db, f0_slope(wav), env_slope]
 
 
-def check_align():
+def edit_distance(a, b):
+    """二つの列の編集距離（挿入・削除・置換が 1）。"""
+    prev = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        cur = [i]
+        for j, y in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x != y)))
+        prev = cur
+    return prev[-1]
+
+
+TAIL_PHONES = 10  # 末尾 4〜6 モーラ ≒ 音素 10 個（母音と子音の並び）
+
+
+def check_align(rows, audio_root, user_root=None):
+    """検査 1: 切った音を、台本の文で強制アラインメントし直して末尾を照合する。
+    - 音素: 末尾 10 音素の編集距離（台本の音素列 vs 整列の音素列）
+    - 時刻: 整列の最後の音素の終わり と 測った末尾無音の始まり のずれ（ms）
+    AI の再生音を重ねた点は、重ねる前のユーザーの音（wav_user_only）で照合する。
+    判定の閾値（私の決め。PLAN は数を書いていない）: 編集距離 ≤ 1 が 95% 以上、時刻ずれの中央値 ≤ 30 ms。"""
     try:
-        import pyopenjtalk, pydomino  # noqa: F401
-    except ImportError:
-        return dict(status="未実行", reason="pyopenjtalk / pydomino が未導入（PHASE2 #10）")
-    return dict(status="未実装", reason="アラインメント本体は未作成")
+        import align_lib as al
+    except Exception as e:  # pyopenjtalk / pydomino が無いとき
+        return dict(status="未実行", reason=f"import 失敗: {e}")
+    eds, errs, fails, per_kind = [], [], 0, collections.Counter()
+    for r in rows:
+        if r["action"] == "IDLE" or not r.get("heard"):
+            continue
+        path = None
+        if r.get("wav_user_only"):
+            path = audio_root / r["wav_user_only"]
+        elif r.get("wav"):
+            path = audio_root / r["wav"]
+        if path is None or not path.exists():
+            fails += 1; continue
+        try:
+            y = lp.read_wav_16k(path)
+            segs, ph = al.align(y, r["heard"])
+        except Exception:
+            fails += 1; continue
+        real = [(s_, e_, p_) for s_, e_, p_ in segs if p_ != "pau"]
+        if not real:
+            fails += 1; continue
+        ref = [p_ for p_ in ph if p_ != "pau"][-TAIL_PHONES:]
+        hyp = [p_ for _, _, p_ in real][-TAIL_PHONES:]
+        ed = edit_distance(ref, hyp)
+        tail = lp.trailing_silence_ms(y)
+        err_ms = (real[-1][1] - (len(y) / lp.SR - tail / 1000.0)) * 1000.0
+        eds.append(ed); errs.append(err_ms); per_kind[cls(r)] += 1
+    if not eds:
+        return dict(status="データ不足", n=0, failed=fails)
+    eds, errs = np.array(eds), np.array(errs)
+    rate = float(np.mean(eds <= 1))
+    med_abs = float(np.median(np.abs(errs)))
+    ok = rate >= 0.95 and med_abs <= 30.0
+    return dict(status="PASS" if ok else "FAIL", n=int(len(eds)), failed=fails,
+                edit_le1_rate=round(rate, 4), edit_median=float(np.median(eds)), edit_max=int(eds.max()),
+                timing_median_abs_ms=round(med_abs, 1), timing_p95_abs_ms=round(float(np.percentile(np.abs(errs), 95)), 1),
+                n_by_kind=dict(per_kind))
 
 
 def check_shortcut(rows, pairs, audio_root):
@@ -181,7 +234,7 @@ def main():
     root = pathlib.Path(a.audio_root)
     rows = [json.loads(l) for l in open(a.manifest, encoding="utf-8")]
     report = dict(n=len(rows), counts=dict(collections.Counter(cls(r) for r in rows)))
-    report["検査1 アラインメント"] = check_align()
+    report["検査1 アラインメント"] = check_align(rows, root)
     report["検査2 近道（AUC ≤ 0.55）"] = check_shortcut(rows, [("SPEAK", "LISTEN_gap"), ("YIELD", "LISTEN_play")], root)
     report["検査3 無音 KS（SPEAK vs LISTEN 間）"] = check_silence_ks(rows, root)
     report["検査4 偏り"] = check_bias(rows, root)

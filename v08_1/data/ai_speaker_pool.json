@@ -4,7 +4,7 @@
   {
    "speaker_id": "ai_tofu_v5",
    "split": "train",
-   "source": "proprietary-self-owned（Tofu の参照。v5 MF 用 tofu-v5-mf.voice.gguf）",
+   "source": "proprietary-self-owned（Tofu の SI。v5 Small 用 voice/tofu-v5.voice.gguf）",
    "status": "使用可（自前）"
   },
   {
