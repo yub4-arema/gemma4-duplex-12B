@@ -232,7 +232,7 @@ def main():
     n_dropped = 0
     if a.with_yodas:  # 2026-12-12 夜（3）: ミニ学習では YODAS を外す（オーナー決定）。既定は外す
         points, n_dropped = apply_yodas(points, random.Random(20261212))
-    scripts = {json.loads(l)["id"]: json.loads(l) for l in open(HERE / "scripts_v8.jsonl", encoding="utf-8")}  # 2026-12-12 夜（6）: v7 → v8（v8 は重複 id を直して混ぜたもの）
+    scripts = {json.loads(l)["id"]: json.loads(l) for l in open(HERE / "scripts_v11.jsonl", encoding="utf-8")}  # 2026-12-12 夜（6）: v7 → v8（v8 は重複 id を直して混ぜたもの）
     index = load_index()
     ref_rms = speech_ref_rms(points, index)
     bc_durs = backchannel_durations(points, index)

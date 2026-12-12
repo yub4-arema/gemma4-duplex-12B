@@ -1,0 +1,78 @@
+{
+ "n": 2429,
+ "counts": {
+  "SPEAK": 470,
+  "LISTEN_gap": 473,
+  "YIELD": 244,
+  "LISTEN_play": 240,
+  "LISTEN_mid": 473,
+  "LISTEN_head": 75,
+  "IDLE": 454
+ },
+ "検査1 アラインメント": {
+  "status": "PASS",
+  "n": 1975,
+  "failed": 0,
+  "edit_le1_rate": 0.9757,
+  "edit_median": 0.0,
+  "edit_max": 3,
+  "timing_median_abs_ms": 22.0,
+  "timing_p95_abs_ms": 233.9,
+  "n_by_kind": {
+   "SPEAK": 470,
+   "LISTEN_gap": 473,
+   "YIELD": 244,
+   "LISTEN_play": 240,
+   "LISTEN_mid": 473,
+   "LISTEN_head": 75
+  }
+ },
+ "検査2 近道（AUC ≤ 0.55）": {
+  "SPEAK_vs_LISTEN_gap": {
+   "status": "FAIL",
+   "auc_eval": 0.6,
+   "discriminability": 0.6,
+   "n_eval": 243
+  },
+  "YIELD_vs_LISTEN_play": {
+   "status": "FAIL",
+   "auc_eval": 0.689,
+   "discriminability": 0.689,
+   "n_eval": 134
+  }
+ },
+ "検査3 無音 KS（SPEAK vs LISTEN 間）": {
+  "status": "PASS",
+  "D": 0.057,
+  "p": 0.521,
+  "n_speak": 404,
+  "n_gap": 410
+ },
+ "検査4 偏り": {
+  "cramers_V_speaker_x_action": {
+   "value": 0.0416,
+   "status": "PASS"
+  },
+  "参考: cramers_V_domain_x_action（話題×判定、判定なし）": {
+   "value": 0.6399,
+   "status": "REFERENCE"
+  },
+  "欠けた WAV": {
+   "value": 0,
+   "status": "PASS"
+  },
+  "デジタルゼロ ≤0.1% の WAV の外れ": {
+   "value": 0,
+   "worst": 0.0,
+   "status": "PASS"
+  },
+  "学習と評価の話者の重なり": {
+   "value": 0,
+   "status": "PASS"
+  },
+  "学習と評価の話題の重なり": {
+   "value": 0,
+   "status": "PASS"
+  }
+ }
+}

@@ -1,0 +1,49 @@
+{
+ "検査2 SPEAK vs 間": {
+  "n": 943,
+  "n_eval": 243,
+  "official_linear_disc": 0.621,
+  "official_sd": 0.003,
+  "official_null_p95": 0.535,
+  "status": "FAIL",
+  "ref_gbdt_5features_disc": 0.643,
+  "ref_gbdt_7features_disc": 0.65,
+  "ref_eval_only_linear_disc": 0.6
+ },
+ "検査2 YIELD vs 再生中 LISTEN（相槌と曖昧な頭）": {
+  "n": 559,
+  "n_eval": 163,
+  "official_linear_disc": 0.781,
+  "official_sd": 0.003,
+  "official_null_p95": 0.547,
+  "status": "FAIL",
+  "ref_gbdt_5features_disc": 0.785,
+  "ref_gbdt_7features_disc": 0.829,
+  "ref_eval_only_linear_disc": 0.698
+ },
+ "検査3(a) 無音 KS（作るときと同じ測り方、160〜600 ms）": {
+  "D": 0.057,
+  "p": 0.521,
+  "n_speak": 404,
+  "n_gap": 410,
+  "status": "PASS"
+ },
+ "検査3(b) 無音 KS（雑音の床基準、160〜600 ms）": {
+  "D": 0.063,
+  "p": 0.459,
+  "n_speak": 355,
+  "n_gap": 374,
+  "status": "PASS"
+ },
+ "検査3 参考: 600 ms 超（作るときの測り方）": {
+  "speak": 65,
+  "gap": 62,
+  "assigned_speak": 67,
+  "assigned_gap": 63
+ },
+ "検査3 参考: 割り当てと測った値の一致": {
+  "speak_corr": 0.987,
+  "gap_corr": 0.987,
+  "gap_abs_diff_p90": 16.80000000000001
+ }
+}
