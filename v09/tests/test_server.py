@@ -9,8 +9,8 @@ import sys
 import time
 from typing import Any, Sequence
 
-from fastapi.testclient import TestClient
 import numpy as np
+import pytest
 
 V09_ROOT = Path(__file__).resolve().parents[1]
 V09_SRC = V09_ROOT / "src"
@@ -172,6 +172,7 @@ def test_clean_room_server_has_no_legacy_imports() -> None:
 
 
 def test_health_and_judge_endpoints() -> None:
+    TestClient = pytest.importorskip("fastapi.testclient").TestClient
     eng = _ServerFakeEngine()
     app = create_app(eng)
 
@@ -210,6 +211,7 @@ def test_health_and_judge_endpoints() -> None:
 
 
 def test_ws_duplex_lifecycle_yield_and_async_asr() -> None:
+    TestClient = pytest.importorskip("fastapi.testclient").TestClient
     eng = _ServerFakeEngine()
     asr_calls: list[int] = []
 
