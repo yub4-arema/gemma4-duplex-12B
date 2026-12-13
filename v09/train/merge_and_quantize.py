@@ -9,10 +9,6 @@ import subprocess
 import sys
 
 import numpy as np
-import torch
-from transformers import AutoProcessor
-from transformers.models.gemma4_unified.modeling_gemma4_unified import Gemma4UnifiedForConditionalGeneration
-from peft import PeftModel
 
 _V09_ROOT = Path(__file__).resolve().parents[1]
 _V09_SRC = _V09_ROOT / "src"
@@ -44,6 +40,11 @@ def merge_and_verify_adapter(
     merged_dir: Path,
 ) -> dict[str, object]:
     """Merge LoRA + `trainable_tokens_delta` into BF16 base weights and assert integrity."""
+    import torch
+    from peft import PeftModel
+    from transformers import AutoProcessor
+    from transformers.models.gemma4_unified.modeling_gemma4_unified import Gemma4UnifiedForConditionalGeneration
+
     print(f"[1/6] Loading base model {base_model} on CPU...", flush=True)
     model = Gemma4UnifiedForConditionalGeneration.from_pretrained(
         base_model,
@@ -155,6 +156,20 @@ def build_calibration_file(val_jsonl: Path | None, calib_txt: Path, min_bytes: i
     return n_bytes
 
 
+def _resolve_llama_bin(llama_cpp_dir: Path, name: str) -> Path:
+    """Resolve a `llama.cpp` binary across Linux (`build/bin/<name>`) and Windows (`.exe`)."""
+    candidates = [
+        llama_cpp_dir / "build" / "bin" / name,
+        llama_cpp_dir / "build" / "bin" / f"{name}.exe",
+        llama_cpp_dir / name,
+        llama_cpp_dir / f"{name}.exe",
+    ]
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return candidates[0]
+
+
 def _run_cmd(cmd: list[str], cwd: Path | None = None) -> None:
     print("RUN:", " ".join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, check=False)
@@ -171,6 +186,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--llama-cpp-dir", type=Path, default=Path("/data/t2511162/llama.cpp"))
     p.add_argument("--val-jsonl", type=Path, default=_V09_ROOT / "data" / "duplex_v1" / "val.jsonl")
     p.add_argument("--n-gpu-layers", type=int, default=99)
+    p.add_argument("--split-mode", choices=("none", "layer", "row", "tensor"), default="layer")
     p.add_argument("--threads", type=int, default=16)
     p.add_argument("--chunks", type=int, default=80)
     return p.parse_args()
@@ -195,29 +211,30 @@ def main() -> int:
 
     print("[5/6] Building imatrix calibration...", flush=True)
     build_calibration_file(args.val_jsonl, calib_txt)
-    llama_imatrix = args.llama_cpp_dir / "build" / "bin" / "llama-imatrix"
-    _run_cmd(
-        [
-            str(llama_imatrix),
-            "-m",
-            str(bf16_gguf),
-            "-f",
-            str(calib_txt),
-            "-o",
-            str(imatrix_gguf),
-            "-ngl",
-            str(args.n_gpu_layers),
-            "-c",
-            "512",
-            "--chunks",
-            str(args.chunks),
-            "-t",
-            str(args.threads),
-        ]
-    )
+    llama_imatrix = _resolve_llama_bin(args.llama_cpp_dir, "llama-imatrix")
+    imatrix_cmd = [
+        str(llama_imatrix),
+        "-m",
+        str(bf16_gguf),
+        "-f",
+        str(calib_txt),
+        "-o",
+        str(imatrix_gguf),
+        "-ngl",
+        str(args.n_gpu_layers),
+        "-sm",
+        str(args.split_mode),
+        "-c",
+        "512",
+        "--chunks",
+        str(args.chunks),
+        "-t",
+        str(args.threads),
+    ]
+    _run_cmd(imatrix_cmd)
 
     print("[6/6] Quantizing Q4_0 and Q4_K_M with F16 token embeddings & imatrix...", flush=True)
-    llama_quantize = args.llama_cpp_dir / "build" / "bin" / "llama-quantize"
+    llama_quantize = _resolve_llama_bin(args.llama_cpp_dir, "llama-quantize")
     for qtype, out_gguf in (("Q4_0", q4_0_gguf), ("Q4_K_M", q4_km_gguf)):
         _run_cmd(
             [

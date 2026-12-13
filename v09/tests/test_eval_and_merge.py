@@ -1,0 +1,366 @@
+"""Clean-room unit tests for `v09/scripts/eval_gates.py` and `v09/train/merge_and_quantize.py`."""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import sys
+import wave
+
+import numpy as np
+
+V09_ROOT = Path(__file__).resolve().parents[1]
+V09_SRC = V09_ROOT / "src"
+V09_SCRIPTS = V09_ROOT / "scripts"
+V09_TRAIN = V09_ROOT / "train"
+for p in (V09_SRC, V09_SCRIPTS, V09_TRAIN):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import eval_gates  # noqa: E402
+import merge_and_quantize  # noqa: E402
+from tofu_duplex.protocol import (  # noqa: E402
+    ACT_IDLE,
+    ACT_LISTEN,
+    ACT_SPEAK,
+    ACT_YIELD,
+    AUDIO_FRAME_SAMPLES,
+    AUDIO_PAD_ID,
+    BOA_ID,
+    CONTROL_SLOTS,
+    EOA_ID,
+    EVT_LISTENING,
+    EVT_PLAYING,
+    TURN_END,
+)
+
+
+def test_clean_room_imports_eval_and_merge() -> None:
+    forbidden = {"tofu_llm", "v08", "v08_1"}
+    for path in (V09_SCRIPTS / "eval_gates.py", V09_TRAIN / "merge_and_quantize.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".")[0] not in forbidden, f"Forbidden import {alias.name} in {path.name}"
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert node.module.split(".")[0] not in forbidden, f"Forbidden import {node.module} in {path.name}"
+
+
+def test_cer_normalization_and_computation() -> None:
+    assert eval_gates.normalize_ja_text("「スーパーより、八百屋のほうが安いです！」") == "スーパーより八百屋のほうが安いです"
+    rep = eval_gates.compute_cer(
+        refs=["スーパーより、八百屋が安い。"],
+        hyps=["スーパーより八百屋が安い"],
+    )
+    assert rep["cer"] == 0.0
+    assert rep["total_edits"] == 0
+
+    rep2 = eval_gates.compute_cer(
+        refs=["あいうえお"],
+        hyps=["あいうかき"],
+    )
+    assert rep2["total_edits"] == 2
+    assert abs(rep2["cer"] - 0.4) < 1e-6
+
+
+def test_tofulive_output_validation() -> None:
+    ok_res = eval_gates.check_tofulive_output(
+        text="[motion:smile][playful, teasing] こんにちは、ご学友！",
+        token_ids=[300, 301],
+        forbidden_set={0, 9, 12},
+        is_skip_target=False,
+    )
+    assert ok_res["leak_count"] == 0
+    assert ok_res["has_motion_tag"] is True
+    assert ok_res["has_voice_tag"] is True
+    assert ok_res["skip_correct"] is True
+
+    bad_res = eval_gates.check_tofulive_output(
+        text="<unused6> ◯秘密です",
+        token_ids=[12, 500],
+        forbidden_set={0, 9, 12},
+        is_skip_target=True,
+    )
+    assert bad_res["leak_count"] == 3  # tid=12, char=◯, <unused6>
+    assert bad_res["skip_correct"] is False
+
+    skip_res = eval_gates.check_tofulive_output(
+        text="[skip]",
+        token_ids=[400],
+        forbidden_set={0, 9, 12},
+        is_skip_target=True,
+    )
+    assert skip_res["leak_count"] == 0
+    assert skip_res["skip_correct"] is True
+
+
+def test_grid_search_decision_bias_improves_macro_f1() -> None:
+    # Construct validation logits where ACT_SPEAK and ACT_YIELD are systematically under-weighted by -2.5.
+    records = [
+        {
+            "evt_id": EVT_LISTENING,
+            "action_id": ACT_SPEAK,
+            "logits": {ACT_SPEAK: 1.0, ACT_LISTEN: 2.5, ACT_IDLE: -1.0, ACT_YIELD: -5.0},
+        },
+        {
+            "evt_id": EVT_LISTENING,
+            "action_id": ACT_LISTEN,
+            "logits": {ACT_SPEAK: -1.0, ACT_LISTEN: 2.5, ACT_IDLE: -1.0, ACT_YIELD: -5.0},
+        },
+        {
+            "evt_id": EVT_LISTENING,
+            "action_id": ACT_IDLE,
+            "logits": {ACT_SPEAK: -2.0, ACT_LISTEN: 0.0, ACT_IDLE: 1.5, ACT_YIELD: -5.0},
+        },
+        {
+            "evt_id": EVT_PLAYING,
+            "action_id": ACT_YIELD,
+            "logits": {ACT_SPEAK: -5.0, ACT_LISTEN: 2.5, ACT_IDLE: -1.0, ACT_YIELD: 1.0},
+        },
+        {
+            "evt_id": EVT_PLAYING,
+            "action_id": ACT_LISTEN,
+            "logits": {ACT_SPEAK: -5.0, ACT_LISTEN: 2.5, ACT_IDLE: -1.0, ACT_YIELD: -1.0},
+        },
+    ]
+    res = eval_gates.grid_search_decision_bias(records)
+    assert res["val_metrics"]["macro_f1"] == 1.0
+    assert res["val_metrics"]["false_fire_rate"] == 0.0
+    assert float(res["decision_bias"][str(ACT_SPEAK)]) >= 1.5
+    assert float(res["decision_bias"][str(ACT_YIELD)]) >= 1.5
+
+
+@dataclass
+class _FakeCfg:
+    max_audio_span_tokens: int = 500
+    n_ctx: int = 8192
+
+
+class _ReplayFakeEngine:
+    """Minimal AudioEngineLike mock that emits scripted decisions per audio span length."""
+
+    def __init__(self, script_by_call: list[list[int]]) -> None:
+        self.cfg = _FakeCfg()
+        self.vocab_size = 262144
+        self._id_to_piece = {
+            **CONTROL_SLOTS,
+            2: "<bos>",
+            100: "<|channel>",
+            101: "<channel|>",
+            105: "<|turn>",
+            106: "<turn|>",
+            BOA_ID: "<|audio>",
+            AUDIO_PAD_ID: "<|audio|>",
+            EOA_ID: "<audio|>",
+        }
+        self._piece_to_id = {v: k for k, v in self._id_to_piece.items()}
+        self._next_id = 300
+        for lit in ("\n", "system\n", "user\n", "model\n", "thought\n", "◯", "○", "●"):
+            self._intern(lit)
+        self.cur_pos = 0
+        self.in_audio_span = False
+        self.audio_span_tokens = 0
+        self._script_by_call = list(script_by_call)
+        self._sample_idx = -1
+        self._tick_idx = 0
+
+    def _intern(self, s: str) -> int:
+        if s not in self._piece_to_id:
+            tid = self._next_id
+            self._next_id += 1
+            self._piece_to_id[s] = tid
+            self._id_to_piece[tid] = s
+        return self._piece_to_id[s]
+
+    def tokenize(self, text: str, add_special: bool = False, parse_special: bool = False) -> list[int]:
+        if not text:
+            return []
+        if text in ("system\n", "user\n", "model\n", "thought\n", "\n"):
+            return [self._intern(text)]
+        return [self._intern(f"c:{ch}") for ch in text]
+
+    def token_to_piece(self, token_id: int, special: bool = False) -> str:
+        return self._id_to_piece.get(int(token_id), "")
+
+    def is_eog(self, token_id: int) -> bool:
+        return int(token_id) == TURN_END
+
+    def reset(self) -> None:
+        self.cur_pos = 0
+        self.in_audio_span = False
+        self.audio_span_tokens = 0
+        self._sample_idx += 1
+        self._tick_idx = 0
+
+    def checkpoint(self) -> int:
+        return self.cur_pos
+
+    def rollback(self, pos: int) -> None:
+        self.cur_pos = int(pos)
+
+    def decode_tokens(self, tokens, compute_last_logits: bool = False) -> int:
+        self.cur_pos += len(tokens)
+        return len(tokens)
+
+    def open_audio_span(self, prefix_ids) -> int:
+        self.in_audio_span = True
+        self.audio_span_tokens = 0
+        self.cur_pos += len(prefix_ids)
+        return len(prefix_ids)
+
+    def push_audio_pcm(self, pcm_f32: np.ndarray, flush_pad: bool = False) -> int:
+        n = int(pcm_f32.size // AUDIO_FRAME_SAMPLES)
+        self.audio_span_tokens += n
+        self.cur_pos += n
+        return n
+
+    def close_audio_span(self, tail_ids=(), compute_last_logits: bool = True) -> int:
+        self.in_audio_span = False
+        self.cur_pos += len(tail_ids)
+        return len(tail_ids)
+
+    def get_last_logits(self) -> np.ndarray:
+        lg = np.full(self.vocab_size, -20.0, dtype=np.float32)
+        seq = self._script_by_call[self._sample_idx]
+        dec = seq[min(self._tick_idx, len(seq) - 1)]
+        self._tick_idx += 1
+        lg[int(dec)] = 5.0
+        return lg
+
+
+def _write_wav_16k(path: Path, n_samples: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pcm16 = np.zeros(n_samples, dtype=np.int16)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(pcm16.tobytes())
+
+
+def test_evaluate_streaming_replay_gate25_metrics(tmp_path: Path) -> None:
+    wav_dir = tmp_path / "wavs"
+    _write_wav_16k(wav_dir / "spk.wav", 16000)     # 4.17 ticks -> 5 ticks
+    _write_wav_16k(wav_dir / "lst.wav", 11520)     # 3 ticks
+    _write_wav_16k(wav_dir / "idl.wav", 11520)     # 3 ticks
+    _write_wav_16k(wav_dir / "yld.wav", 7680)      # 2 ticks
+    _write_wav_16k(wav_dir / "ply.wav", 7680)      # 2 ticks
+
+    eval_records = [
+        {
+            "id": "s1",
+            "category": "speak",
+            "subtype": "speak_tts",
+            "evt_id": EVT_LISTENING,
+            "action_id": ACT_SPEAK,
+            "audio_path": "wavs/spk.wav",
+            "meta": {"lead_in_ms": 100.0, "speech_dur_ms": 700.0},
+        },
+        {
+            "id": "l1",
+            "category": "listen",
+            "subtype": "listen_mid_tts",
+            "evt_id": EVT_LISTENING,
+            "action_id": ACT_LISTEN,
+            "audio_path": "wavs/lst.wav",
+            "meta": {},
+        },
+        {
+            "id": "i1",
+            "category": "idle",
+            "subtype": "idle_listening",
+            "evt_id": EVT_LISTENING,
+            "action_id": ACT_IDLE,
+            "audio_path": "wavs/idl.wav",
+            "meta": {},
+        },
+        {
+            "id": "y1",
+            "category": "yield",
+            "subtype": "yield_stop",
+            "evt_id": EVT_PLAYING,
+            "action_id": ACT_YIELD,
+            "audio_path": "wavs/yld.wav",
+            "meta": {"lead_in_ms": 100.0},
+        },
+        {
+            "id": "p1",
+            "category": "play_listen",
+            "subtype": "play_bc_short",
+            "evt_id": EVT_PLAYING,
+            "action_id": ACT_LISTEN,
+            "audio_path": "wavs/ply.wav",
+            "meta": {},
+        },
+    ]
+    # Scripts for the 5 samples + 1 ambient stream call
+    scripts = [
+        [ACT_LISTEN, ACT_LISTEN, ACT_LISTEN, ACT_SPEAK],  # s1: fires at tick 3 (960ms -> 160ms after 800ms)
+        [ACT_LISTEN, ACT_LISTEN, ACT_LISTEN],             # l1: stays LISTEN
+        [ACT_IDLE, ACT_IDLE, ACT_IDLE],                   # i1: stays IDLE
+        [ACT_YIELD],                                      # y1: fires at tick 0 (240ms -> 140ms after 100ms)
+        [ACT_LISTEN, ACT_LISTEN],                         # p1: stays LISTEN
+        [ACT_IDLE],                                       # ambient stream: always IDLE
+    ]
+    eng = _ReplayFakeEngine(scripts)
+    report = eval_gates.evaluate_streaming_replay(
+        eng,
+        eval_records,
+        v09_root=tmp_path,
+        decision_bias={ACT_SPEAK: 0.0, ACT_LISTEN: 0.0, ACT_IDLE: 0.0, ACT_YIELD: 0.0},
+        ambient_target_seconds=2.4,
+    )
+    assert report["classification"]["macro_f1"] == 1.0
+    assert report["gate2_pass"] is True
+    assert report["gate2_5"]["mid_speech_false_interrupt_rate"] == 0.0
+    assert report["gate2_5"]["speak_latency_median_ms"] == 160.0
+    assert report["gate2_5"]["ambient_false_fires"] == 0
+    assert report["gate2_5"]["yield_recall"] == 1.0
+    assert report["gate2_5"]["yield_stop_latency_median_ms"] == 140.0
+    assert report["gate2_5"]["playing_listen_passthrough_rate"] == 1.0
+
+
+def test_gate3_comparison_markdown() -> None:
+    q4_0 = {
+        "gate0": {"probe_latency_240ms": {"median_ms": 21.5}, "vram_co_resident": {"used_mib": 11800}},
+        "gate1": {"common_voice_ja": {"cer": 0.045, "cer_delta_pt": 0.3}, "tofulive": {"total_leaks": 0, "skip_accuracy": 0.9}},
+        "gate2": {"classification": {"macro_f1": 0.89, "per_class": {"ACT_SPEAK": {"f1": 0.9}}}, "gate2_5": {"yield_recall": 0.92}, "gate2_pass": True},
+    }
+    q4_km = {
+        "gate0": {"probe_latency_240ms": {"median_ms": 24.0}, "vram_co_resident": {"used_mib": 13400}},
+        "gate1": {"common_voice_ja": {"cer": 0.042, "cer_delta_pt": 0.0}, "tofulive": {"total_leaks": 0, "skip_accuracy": 0.95}},
+        "gate2": {"classification": {"macro_f1": 0.91, "per_class": {"ACT_SPEAK": {"f1": 0.92}}}, "gate2_5": {"yield_recall": 0.94}, "gate2_pass": True},
+    }
+    md, summary = eval_gates.build_gate3_comparison_md(q4_0, q4_km)
+    assert "| Metric | Q4_0 | Q4_K_M |" in md
+    assert "11800" in md and "13400" in md
+    assert len(summary["rows"]) > 10
+
+
+def test_merge_build_calibration_file_and_resolve_bin(tmp_path: Path) -> None:
+    val_jsonl = tmp_path / "val.jsonl"
+    val_jsonl.write_text(
+        json.dumps(
+            {
+                "system_text": "トウフのシステムプロンプト",
+                "history": [{"user_text": "こんにちは", "ai_text": "こんにちは！"}],
+                "heard_text": "今日の天気は？",
+                "response_text": "[motion:smile] いい天気ですね！",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    calib = tmp_path / "calib.txt"
+    n_bytes = merge_and_quantize.build_calibration_file(val_jsonl, calib, min_bytes=4096)
+    assert n_bytes >= 4096
+    content = calib.read_text(encoding="utf-8")
+    assert "[motion:smile]" in content
+    assert "今日の天気は？" in content
+
+    bin_path = merge_and_quantize._resolve_llama_bin(tmp_path, "llama-imatrix")
+    assert bin_path.name == "llama-imatrix"
