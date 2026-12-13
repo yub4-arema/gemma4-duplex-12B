@@ -25,16 +25,19 @@ import re
 import shutil
 import sys
 import time
+import types
 from typing import Any
 
 import torch
 import torch.distributed as dist
+import torch.nn.functional as F
 from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
     CheckpointImpl,
     apply_activation_checkpointing,
     checkpoint_wrapper,
 )
 from torch.distributed.fsdp import (
+    BackwardPrefetch,
     FullStateDictConfig,
     FullyShardedDataParallel as FSDP,
     MixedPrecision,
@@ -50,6 +53,7 @@ from transformers.models.gemma4_unified.modeling_gemma4_unified import (
     Gemma4UnifiedTextDecoderLayer,
 )
 from peft import LoraConfig, get_peft_model
+from peft.tuners.trainable_tokens import TrainableTokensLayer
 
 _V09_ROOT = Path(__file__).resolve().parents[1]
 _V09_SRC = _V09_ROOT / "src"
@@ -143,6 +147,70 @@ def _init_semantic_anchors(peft_model: Any, tokenizer: Any) -> torch.Tensor:
                 raise RuntimeError(f"Degenerate zero norm anchor for {tid}")
             delta_param[row_idx].copy_((vec / norm * med_norm).to(delta_param.dtype))
     return delta_param.detach().clone().cpu()
+
+
+def _fast_trainable_tokens_forward_adapters(
+    self: TrainableTokensLayer,
+    x: torch.Tensor,
+    active_adapters: list[str],
+    *args: Any,
+    **kwargs: Any,
+) -> torch.Tensor:
+    """Zero-copy 6-row delta computation avoiding full `[262144, 3840]` `index_copy` clones."""
+    active = [name for name in active_adapters if name in self.trainable_tokens_delta]
+    if self.disable_adapters or not active:
+        if self.disable_adapters and self.merged:
+            self.unmerge()
+        return self.base_layer(x, *args, **kwargs)
+    if self.merged:
+        return self.base_layer(x, *args, **kwargs)
+
+    self._check_overlapping_tokens(active)
+    base_layer = self.base_layer
+    base_w = base_layer.weight
+
+    idx_parts: list[torch.Tensor] = []
+    delta_parts: list[torch.Tensor] = []
+    for name in active:
+        idx_parts.append(torch.as_tensor(self.token_indices[name], device=base_w.device, dtype=torch.long))
+        delta_parts.append(self.trainable_tokens_delta[name].to(dtype=base_w.dtype))
+    idx = torch.cat(idx_parts, dim=0)
+    deltas = torch.cat(delta_parts, dim=0)
+    diff = deltas - base_w.index_select(0, idx).detach()
+
+    if isinstance(base_layer, torch.nn.Embedding):
+        out = F.embedding(
+            input=x,
+            weight=base_w,
+            padding_idx=base_layer.padding_idx,
+            max_norm=base_layer.max_norm,
+            norm_type=base_layer.norm_type,
+            scale_grad_by_freq=base_layer.scale_grad_by_freq,
+            sparse=base_layer.sparse,
+        )
+        eq_mask = (x.unsqueeze(-1) == idx.to(x.device)).to(out.dtype)
+        out = out + torch.matmul(eq_mask, diff.to(device=out.device, dtype=out.dtype))
+        embed_scale = self._get_embed_scale()
+        if embed_scale is not None:
+            out = out * embed_scale.to(device=out.device, dtype=out.dtype)
+        return out
+
+    if isinstance(base_layer, torch.nn.Linear):
+        out = F.linear(input=x, weight=base_w, bias=base_layer.bias)
+        delta_logits = F.linear(input=x, weight=diff.to(device=x.device, dtype=x.dtype), bias=None)
+        return out.index_add(-1, idx.to(out.device), delta_logits.to(out.dtype))
+
+    raise ValueError(f"Unsupported TrainableTokensLayer base_layer: {type(base_layer).__name__}")
+
+
+def patch_memory_efficient_trainable_tokens(module: torch.nn.Module) -> int:
+    """Patch all `TrainableTokensLayer` instances to compute exact sparse row deltas."""
+    count = 0
+    for mod in module.modules():
+        if isinstance(mod, TrainableTokensLayer):
+            mod.forward_adapters = types.MethodType(_fast_trainable_tokens_forward_adapters, mod)
+            count += 1
+    return count
 
 
 def _assert_trainable_boundaries(peft_model: Any, freeze_until: int) -> tuple[int, int]:
@@ -423,8 +491,11 @@ def main() -> int:
     )
     peft_model = get_peft_model(base_model, lora_cfg).to(dtype=torch.bfloat16)
     init_anchor = _init_semantic_anchors(peft_model, hf_tok)
+    n_patched = patch_memory_efficient_trainable_tokens(peft_model)
+    if n_patched != 2:
+        raise RuntimeError(f"Expected 2 patched TrainableTokensLayer instances (embed + lm_head), got {n_patched}")
     n_train, n_tot = _assert_trainable_boundaries(peft_model, args.freeze_layers_until)
-    _log0(f"PEFT trainable params: {n_train:,} / {n_tot:,} ({100.0 * n_train / max(1, n_tot):.3f}%), freeze_until=L{args.freeze_layers_until}")
+    _log0(f"PEFT trainable params: {n_train:,} / {n_tot:,} ({100.0 * n_train / max(1, n_tot):.3f}%), freeze_until=L{args.freeze_layers_until}, sparse_tok_patched={n_patched}")
 
     auto_wrap_policy = functools.partial(
         transformer_auto_wrap_policy,
@@ -440,6 +511,7 @@ def main() -> int:
         auto_wrap_policy=auto_wrap_policy,
         sharding_strategy=ShardingStrategy.FULL_SHARD,
         mixed_precision=mp_policy,
+        backward_prefetch=BackwardPrefetch.BACKWARD_POST,
         device_id=device,
         use_orig_params=True,
         limit_all_gathers=True,
@@ -541,6 +613,7 @@ def main() -> int:
             if not torch.isfinite(loss):
                 raise RuntimeError(f"Non-finite training loss at opt_step={opt_step}: {loss.item()} ({stats})")
 
+            del ref_logits, cur_logits
             (loss / float(args.grad_accum)).backward()
             win_loss += float(loss.detach().item())
             win_dec += float(stats["dec_loss"]) * float(stats["dec_samples"])

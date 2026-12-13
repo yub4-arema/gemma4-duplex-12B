@@ -246,3 +246,66 @@ def test_duplex_dataset_and_collator_match_prompt_builder_on_real_val() -> None:
     finally:
         if tok_ctx is not None:
             tok_ctx.close()
+
+
+def test_fast_trainable_tokens_matches_peft_forward_and_backward() -> None:
+    if torch is None:
+        pytest.skip("torch not installed in local inference venv")
+    peft_other = pytest.importorskip("peft.utils.other")
+    train_fsdp = pytest.importorskip("train.train_fsdp")
+
+    class _ScaledEmbedding(torch.nn.Embedding):
+        def __init__(self, num_embeddings: int, embedding_dim: int, scale: float = 4.0) -> None:
+            super().__init__(num_embeddings, embedding_dim)
+            self.embed_scale = torch.tensor(scale)
+
+        def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+            return super().forward(input_ids) * self.embed_scale.to(self.weight.dtype)
+
+    torch.manual_seed(7)
+    emb = _ScaledEmbedding(64, 16, scale=4.0)
+    head = torch.nn.Linear(16, 64, bias=False)
+    head.weight = emb.weight
+
+    token_indices = [9, 10, 11, 12, 14, 15]
+    emb_wrap = peft_other.TrainableTokensWrapper(emb, "default", token_indices)
+    head_wrap = peft_other.TrainableTokensWrapper(head, "default", token_indices, tied_adapter=emb_wrap.token_adapter)
+    container = torch.nn.ModuleList([emb_wrap, head_wrap])
+
+    delta = emb_wrap.token_adapter.trainable_tokens_delta["default"]
+    with torch.no_grad():
+        delta.add_(0.25)
+
+    x_ids = torch.tensor([[2, 9, 12, 31, 14, 15, 20]])
+    hid = torch.randn(1, 7, 16, requires_grad=True)
+    hid_ref = hid.detach().clone().requires_grad_(True)
+    hid_fast = hid.detach().clone().requires_grad_(True)
+
+    # 1. Original PEFT forward + backward
+    e_ref = emb_wrap(x_ids)
+    l_ref = head_wrap(hid_ref)
+    (e_ref.sum() + l_ref[:, :, 12].sum() + 0.5 * l_ref[:, :, 25].sum()).backward()
+    g_delta_ref = delta.grad.detach().clone()
+    g_hid_ref = hid_ref.grad.detach().clone()
+    delta.grad.zero_()
+
+    # 2. Patched zero-copy delta forward + backward
+    patched = train_fsdp.patch_memory_efficient_trainable_tokens(container)
+    assert patched == 2
+    e_fast = emb_wrap(x_ids)
+    l_fast = head_wrap(hid_fast)
+    (e_fast.sum() + l_fast[:, :, 12].sum() + 0.5 * l_fast[:, :, 25].sum()).backward()
+    g_delta_fast = delta.grad.detach().clone()
+    g_hid_fast = hid_fast.grad.detach().clone()
+
+    assert torch.allclose(e_ref, e_fast, atol=1e-5)
+    assert torch.allclose(l_ref, l_fast, atol=1e-5)
+    assert torch.allclose(g_delta_ref, g_delta_fast, atol=1e-5)
+    assert torch.allclose(g_hid_ref, g_hid_fast, atol=1e-5)
+
+    # 3. Adapter disabled must match untouched base layers exactly
+    emb_wrap.token_adapter.disable_adapters = True
+    head_wrap.token_adapter.disable_adapters = True
+    with torch.no_grad():
+        assert torch.allclose(emb_wrap(x_ids), emb(x_ids), atol=1e-6)
+        assert torch.allclose(head_wrap(hid), head(hid), atol=1e-6)
