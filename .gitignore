@@ -43,3 +43,9 @@ wandb/
 .gtb/
 # 部品ファイルから作る結合コーパス
 v08/data/llm_corpus/llm_corpus_prod_merged.jsonl
+
+# v09 生成物（WAV・JSONL・学習出力・一時作業物）
+v09/data/
+v09/work/
+v09/outputs/
+
