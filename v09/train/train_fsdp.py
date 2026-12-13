@@ -119,13 +119,13 @@ def _init_semantic_anchors(peft_model: Any, tokenizer: Any) -> torch.Tensor:
     if "TrainableTokens" not in type(lm_head_wrap).__name__:
         raise RuntimeError(f"Expected TrainableTokensWrapper on tied lm_head, got {type(lm_head_wrap).__name__}")
 
-    base_w = embed_wrap.base_layer.weight.detach()
+    token_adapter = embed_wrap.token_adapter
+    base_w = token_adapter.base_layer.weight.detach()
     hi = min(10000, int(base_w.shape[0]))
     lo = min(1000, hi - 1)
     med_norm = float(base_w[lo:hi].float().norm(dim=-1).median().item())
 
-    token_adapter = embed_wrap.token_adapter
-    token_indices = list(token_adapter.token_indices["default"])
+    token_indices = [int(x) for x in token_adapter.token_indices["default"]]
     delta_param = token_adapter.trainable_tokens_delta["default"]
 
     with torch.no_grad():
