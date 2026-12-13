@@ -107,7 +107,7 @@
 | 区分 | 検査項目 | 合格基準 |
 | :--- | :--- | :--- |
 | **Hard Blocker** | ファイル欠損・音声長・デジタルゼロ | 欠損 WAV `0 件`、16 kHz float32、デジタルゼロ（`x == 0.0`）`0.0%` |
-| **Hard Blocker** | Train / Val / Eval 分離 | 話者重複 `0`、会話ドメイン重複 `0`（Tofulive 除く）、8-gram 文字重複 `0`（定型タグ文字列除く） |
+| **Hard Blocker** | Train / Val / Eval 分離 | 話者重複 `0`、会話ドメイン重複 `0`（Tofulive 除く）、**入力発話テキスト全数および Tofulive 応答文で 8-gram 文字重複 `0`**（定型タグ・12 文字以下相槌除く） |
 | **Hard Blocker** | `SPEAK` vs `LISTEN_gap` 末尾無音 | 160–600ms 帯の 2 標本 KS 検定 **`p >= 0.05`** |
 | **Hard Blocker** | リードイン・音響プロファイル近道 | リードイン長 / SNR / 末尾 RMS のみによる 5-fold 話者分離 CV AUC **`<= 0.55`**（両側 `max(AUC, 1-AUC)`） |
 | **Hard Blocker** | `YIELD` vs `PLAYING-LISTEN` 長さ近道 | 発話長・総長による両側 CV AUC **`<= 0.62`** |
