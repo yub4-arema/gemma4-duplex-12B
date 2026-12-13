@@ -364,3 +364,99 @@ def test_merge_build_calibration_file_and_resolve_bin(tmp_path: Path) -> None:
 
     bin_path = merge_and_quantize._resolve_llama_bin(tmp_path, "llama-imatrix")
     assert bin_path.name == "llama-imatrix"
+
+
+def test_streaming_val_calibration_selects_hysteresis_and_bias() -> None:
+    def _lg(s: float, l: float, i: float, y: float) -> dict[int, float]:
+        return {ACT_SPEAK: s, ACT_LISTEN: l, ACT_IDLE: i, ACT_YIELD: y}
+
+    # Construct trajectories where single-tick ACT_SPEAK / ACT_YIELD spikes appear mid-speech / backchannel,
+    # so confirm_ticks >= 2 eliminates false fires while keeping true end-of-speech / barge-in accurate.
+    trajs = [
+        {
+            "id": "v_spk",
+            "category": "speak",
+            "subtype": "speak_tts",
+            "evt_id": EVT_LISTENING,
+            "action_id": ACT_SPEAK,
+            "lead_in_ms": 0.0,
+            "speech_dur_ms": 480.0,
+            "total_ms": 960.0,
+            "measured_pause_ms": 480.0,
+            "tick_logits": [
+                _lg(-1.0, 2.0, -2.0, -5.0),
+                _lg(-1.0, 2.0, -2.0, -5.0),
+                _lg(2.5, 0.5, -2.0, -5.0),
+                _lg(3.0, 0.0, -2.0, -5.0),
+            ],
+        },
+        {
+            "id": "v_lst",
+            "category": "listen",
+            "subtype": "listen_mid_tts",
+            "evt_id": EVT_LISTENING,
+            "action_id": ACT_LISTEN,
+            "lead_in_ms": 0.0,
+            "speech_dur_ms": 720.0,
+            "total_ms": 720.0,
+            "measured_pause_ms": 0.0,
+            "tick_logits": [
+                _lg(-1.0, 2.0, -2.0, -5.0),
+                _lg(2.1, 2.0, -2.0, -5.0),  # 1-tick transient SPEAK blip!
+                _lg(-1.0, 2.0, -2.0, -5.0),
+            ],
+        },
+        {
+            "id": "v_idl",
+            "category": "idle",
+            "subtype": "idle_listening",
+            "evt_id": EVT_LISTENING,
+            "action_id": ACT_IDLE,
+            "lead_in_ms": 0.0,
+            "speech_dur_ms": 0.0,
+            "total_ms": 720.0,
+            "measured_pause_ms": 720.0,
+            "tick_logits": [
+                _lg(-2.0, 1.1, 1.0, -5.0),  # 1-tick transient LISTEN blip!
+                _lg(-2.0, -1.0, 2.0, -5.0),
+                _lg(-2.0, -1.0, 2.0, -5.0),
+            ],
+        },
+        {
+            "id": "v_yld",
+            "category": "yield",
+            "subtype": "yield_stop",
+            "evt_id": EVT_PLAYING,
+            "action_id": ACT_YIELD,
+            "lead_in_ms": 0.0,
+            "speech_dur_ms": 480.0,
+            "total_ms": 480.0,
+            "measured_pause_ms": 0.0,
+            "tick_logits": [
+                _lg(-5.0, 0.5, -2.0, 2.5),
+                _lg(-5.0, 0.0, -2.0, 3.0),
+            ],
+        },
+        {
+            "id": "v_ply",
+            "category": "play_listen",
+            "subtype": "play_bc_short",
+            "evt_id": EVT_PLAYING,
+            "action_id": ACT_LISTEN,
+            "lead_in_ms": 0.0,
+            "speech_dur_ms": 480.0,
+            "total_ms": 480.0,
+            "measured_pause_ms": 0.0,
+            "tick_logits": [
+                _lg(-5.0, 2.0, -2.0, 2.1),  # 1-tick transient YIELD blip!
+                _lg(-5.0, 2.0, -2.0, -1.0),
+            ],
+        },
+    ]
+    amb_logits = [_lg(-2.0, 1.1, 1.0, -5.0), _lg(-2.0, -1.0, 2.0, -5.0)] * 5
+    res = eval_gates.grid_search_streaming_params(trajs, amb_logits)
+    g25 = res["val_metrics"]["gate2_5"]
+    assert g25["mid_speech_false_interrupt_rate"] == 0.0
+    assert g25["ambient_false_fire_per_min"] == 0.0
+    assert g25["yield_recall"] == 1.0
+    assert g25["playing_listen_passthrough_rate"] == 1.0

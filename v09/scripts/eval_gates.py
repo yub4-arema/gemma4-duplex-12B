@@ -869,6 +869,9 @@ def evaluate_streaming_replay(
     v09_root: Path,
     decision_bias: dict[int, float],
     ambient_target_seconds: float = 300.0,
+    speech_onset_confirm_ticks: int = 1,
+    speak_confirm_ticks: int = 1,
+    yield_confirm_ticks: int = 1,
 ) -> dict[str, Any]:
     """Run continuous 240ms streaming replay via `DuplexSession` and compute Gate 2 & 2.5 metrics."""
     step_samples = STEP_FRAMES * AUDIO_FRAME_SAMPLES  # 3840 samples = 240 ms
@@ -918,7 +921,12 @@ def evaluate_streaming_replay(
             engine=engine,
             system_text=rec.get("system_text") or "",
             history=hist_turns,
-            cfg=SessionConfig(decision_bias=dict(decision_bias)),
+            cfg=SessionConfig(
+                decision_bias=dict(decision_bias),
+                speech_onset_confirm_ticks=speech_onset_confirm_ticks,
+                speak_confirm_ticks=speak_confirm_ticks,
+                yield_confirm_ticks=yield_confirm_ticks,
+            ),
             seed=3000 + idx,
         )
         has_audio_hist = any(h.user_text is None and h.user_audio_path for h in hist_turns)
@@ -1020,7 +1028,12 @@ def evaluate_streaming_replay(
             engine=engine,
             system_text="環境音や無音には反応せず待機してください。",
             history=[],
-            cfg=SessionConfig(decision_bias=dict(decision_bias)),
+            cfg=SessionConfig(
+                decision_bias=dict(decision_bias),
+                speech_onset_confirm_ticks=speech_onset_confirm_ticks,
+                speak_confirm_ticks=speak_confirm_ticks,
+                yield_confirm_ticks=yield_confirm_ticks,
+            ),
             seed=9999,
         )
         sess.start()
@@ -1077,6 +1090,370 @@ def evaluate_streaming_replay(
     }
 
 
+def _collect_val_streaming_trajectories(
+    engine: Any,
+    val_jsonl: Path,
+    v09_root: Path,
+    max_val: int = 0,
+    val_ambient_seconds: float = 60.0,
+) -> tuple[list[dict[str, Any]], list[dict[int, float]]]:
+    """Collect per-tick 240ms decision logits on `val.jsonl` ONLY (zero eval leakage)."""
+    records = [
+        json.loads(line)
+        for line in val_jsonl.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    audio_recs = [r for r in records if r.get("audio_path") is not None and r.get("evt_id") is not None]
+    if max_val > 0:
+        audio_recs = audio_recs[:max_val]
+
+    step_samples = STEP_FRAMES * AUDIO_FRAME_SAMPLES
+    trajectories: list[dict[str, Any]] = []
+    val_idle_clips: list[np.ndarray] = []
+
+    for idx, rec in enumerate(audio_recs):
+        evt_id = int(rec["evt_id"])
+        true_act = int(rec["action_id"])
+        category = str(rec.get("category", ""))
+        meta = rec.get("meta") or {}
+
+        pcm = _load_pcm_16k_floored(v09_root / str(rec["audio_path"]), seed=5000 + idx)
+        pcm = _pad_to_frame(pcm)
+        if category == "idle" and evt_id == EVT_LISTENING:
+            val_idle_clips.append(pcm)
+
+        hist_turns = [
+            HistoryTurn(
+                user_text=h.get("user_text"),
+                user_audio_n_tokens=h.get("user_audio_n_tokens"),
+                user_audio_path=h.get("user_audio_path"),
+                ai_text=h.get("ai_text") or "",
+                evt_id=int(h["evt_id"]) if h.get("evt_id") is not None else EVT_LISTENING,
+                ai_action_id=int(h["ai_action_id"]) if h.get("ai_action_id") is not None else None,
+            )
+            for h in (rec.get("history") or [])
+        ]
+        sess = DuplexSession(engine=engine, system_text=rec.get("system_text") or "", history=hist_turns, seed=6000 + idx)
+        has_audio_hist = any(h.user_text is None and h.user_audio_path for h in hist_turns)
+        if has_audio_hist:
+            engine.reset()
+            _decode_prefix_with_audio(engine, sess.prompt, sess.system_text, rec.get("history") or [], v09_root)
+            sess._turn_start = engine.checkpoint()
+            sess._open_span(evt_id)
+            sess.playing = (evt_id == EVT_PLAYING)
+        else:
+            sess.start()
+            if evt_id == EVT_PLAYING:
+                sess.playing = True
+                sess._open_new_turn(EVT_PLAYING)
+
+        tick_logits: list[dict[int, float]] = []
+        n_chunks = max(1, (pcm.size + step_samples - 1) // step_samples)
+        for t_idx in range(n_chunks):
+            chunk = pcm[t_idx * step_samples : (t_idx + 1) * step_samples]
+            if chunk.size < step_samples:
+                chunk = np.concatenate([chunk, np.zeros(step_samples - chunk.size, dtype=np.float32)])
+            # Force ACT_LISTEN so every 240ms tick is probed without dropping or early-stopping.
+            res = sess.step_audio(chunk, force_decision=ACT_LISTEN, auto=False)
+            if res is not None:
+                logits = engine.get_last_logits()
+                tick_logits.append({tid: float(logits[tid]) for tid in DECISION_CLASSES})
+
+        trajectories.append(
+            {
+                "id": rec.get("id"),
+                "category": category,
+                "subtype": str(rec.get("subtype", "")),
+                "evt_id": evt_id,
+                "action_id": true_act,
+                "lead_in_ms": float(meta.get("lead_in_ms") or 0.0),
+                "speech_dur_ms": float(meta.get("speech_dur_ms") or 0.0),
+                "total_ms": float(meta.get("total_ms") or (pcm.size / 16.0)),
+                "measured_pause_ms": float(meta.get("measured_pause_ms") or 0.0),
+                "tick_logits": tick_logits,
+            }
+        )
+
+    ambient_tick_logits: list[dict[int, float]] = []
+    if val_idle_clips and val_ambient_seconds > 0.0:
+        sess = DuplexSession(engine=engine, system_text="環境音や無音には反応せず待機してください。", history=[], seed=9998)
+        sess.start()
+        target_ticks = int(round(val_ambient_seconds / 0.24))
+        concat_idle = np.concatenate(val_idle_clips)
+        n_avail = max(1, concat_idle.size // step_samples)
+        for t in range(target_ticks):
+            c_idx = t % n_avail
+            chunk = concat_idle[c_idx * step_samples : (c_idx + 1) * step_samples]
+            res = sess.step_audio(chunk, force_decision=ACT_LISTEN, auto=False)
+            if res is not None:
+                logits = engine.get_last_logits()
+                ambient_tick_logits.append({tid: float(logits[tid]) for tid in DECISION_CLASSES})
+
+    return trajectories, ambient_tick_logits
+
+
+def simulate_streaming_fsm_on_trajectories(
+    trajectories: Sequence[dict[str, Any]],
+    ambient_tick_logits: Sequence[dict[int, float]],
+    decision_bias: dict[int, float],
+    speech_onset_confirm_ticks: int = 1,
+    speak_confirm_ticks: int = 1,
+    yield_confirm_ticks: int = 1,
+    fallback_ticks: int = 10,
+) -> dict[str, Any]:
+    """Offline exact simulation of `DuplexSession.step_audio` hysteresis over per-tick logits."""
+    y_true: list[int] = []
+    y_pred: list[int] = []
+    mid_total = 0
+    mid_false = 0
+    speak_lats: list[float] = []
+    yield_total = 0
+    yield_rec = 0
+    yield_lats: list[float] = []
+    play_total = 0
+    play_pass = 0
+
+    for traj in trajectories:
+        evt_id = int(traj["evt_id"])
+        true_act = int(traj["action_id"])
+        category = str(traj.get("category", ""))
+        ticks: list[int] = []
+
+        speech_seen = False
+        post_idle = 0
+        onset_streak = 0
+        speak_streak = 0
+        yield_streak = 0
+
+        for lg in traj["tick_logits"]:
+            allowed = PLAYING_ALLOWED if evt_id == EVT_PLAYING else USER_TURN_ALLOWED
+            best_id = allowed[0]
+            best_val = -float("inf")
+            for tid in allowed:
+                v = float(lg[tid]) + float(decision_bias.get(tid, 0.0))
+                if v > best_val:
+                    best_val = v
+                    best_id = tid
+
+            if evt_id == EVT_PLAYING:
+                if best_id == ACT_YIELD:
+                    yield_streak += 1
+                    if yield_streak >= yield_confirm_ticks:
+                        ticks.append(ACT_YIELD)
+                        break
+                    ticks.append(ACT_LISTEN)
+                else:
+                    yield_streak = 0
+                    ticks.append(best_id)
+            else:
+                if best_id == ACT_LISTEN:
+                    speak_streak = 0
+                    onset_streak += 1
+                    if onset_streak >= speech_onset_confirm_ticks:
+                        speech_seen = True
+                    post_idle = 0
+                    ticks.append(ACT_LISTEN)
+                elif best_id == ACT_IDLE:
+                    speak_streak = 0
+                    onset_streak = 0
+                    if not speech_seen:
+                        ticks.append(ACT_IDLE)
+                    else:
+                        post_idle += 1
+                        if post_idle >= fallback_ticks:
+                            ticks.append(ACT_SPEAK)
+                            break
+                        ticks.append(ACT_LISTEN)
+                else:  # ACT_SPEAK
+                    onset_streak = 0
+                    speak_streak += 1
+                    if speak_streak >= speak_confirm_ticks:
+                        ticks.append(ACT_SPEAK)
+                        break
+                    post_idle = 0
+                    ticks.append(ACT_LISTEN)
+
+        if evt_id == EVT_LISTENING:
+            pred_act = ACT_SPEAK if ACT_SPEAK in ticks else (ACT_LISTEN if ACT_LISTEN in ticks else (ticks[-1] if ticks else ACT_IDLE))
+        else:
+            pred_act = ACT_YIELD if ACT_YIELD in ticks else (ACT_LISTEN if ACT_LISTEN in ticks else (ticks[-1] if ticks else ACT_IDLE))
+
+        y_true.append(true_act)
+        y_pred.append(pred_act)
+
+        if category == "listen" and evt_id == EVT_LISTENING:
+            mid_total += 1
+            if pred_act == ACT_SPEAK:
+                mid_false += 1
+        if true_act == ACT_SPEAK and evt_id == EVT_LISTENING and pred_act == ACT_SPEAK:
+            fire_ms = (ticks.index(ACT_SPEAK) + 1) * 240.0
+            sdur = float(traj.get("speech_dur_ms") or 0.0)
+            send_ms = (float(traj.get("lead_in_ms") or 0.0) + sdur) if sdur > 0.0 else max(0.0, float(traj.get("total_ms") or 0.0) - float(traj.get("measured_pause_ms") or 0.0))
+            speak_lats.append(max(0.0, fire_ms - send_ms))
+        if true_act == ACT_YIELD and evt_id == EVT_PLAYING:
+            yield_total += 1
+            if pred_act == ACT_YIELD:
+                yield_rec += 1
+                fire_ms = (ticks.index(ACT_YIELD) + 1) * 240.0
+                yield_lats.append(max(0.0, fire_ms - float(traj.get("lead_in_ms") or 0.0)))
+        if category == "play_listen" and evt_id == EVT_PLAYING:
+            play_total += 1
+            if pred_act != ACT_YIELD:
+                play_pass += 1
+
+    # Simulate ambient stream
+    amb_fires = 0
+    speech_seen = False
+    post_idle = 0
+    onset_streak = 0
+    speak_streak = 0
+    for lg in ambient_tick_logits:
+        best_id = USER_TURN_ALLOWED[0]
+        best_val = -float("inf")
+        for tid in USER_TURN_ALLOWED:
+            v = float(lg[tid]) + float(decision_bias.get(tid, 0.0))
+            if v > best_val:
+                best_val = v
+                best_id = tid
+        fired = False
+        if best_id == ACT_LISTEN:
+            speak_streak = 0
+            onset_streak += 1
+            if onset_streak >= speech_onset_confirm_ticks:
+                speech_seen = True
+            post_idle = 0
+        elif best_id == ACT_IDLE:
+            speak_streak = 0
+            onset_streak = 0
+            if speech_seen:
+                post_idle += 1
+                if post_idle >= fallback_ticks:
+                    fired = True
+        else:
+            onset_streak = 0
+            speak_streak += 1
+            if speak_streak >= speak_confirm_ticks:
+                fired = True
+        if fired:
+            amb_fires += 1
+            speech_seen = False
+            post_idle = 0
+            onset_streak = 0
+            speak_streak = 0
+
+    cls = compute_classification_metrics(y_true, y_pred)
+    mid_rate = mid_false / max(1, mid_total)
+    spk_med = float(np.median(speak_lats)) if speak_lats else float("inf")
+    amb_rate = amb_fires / max(1e-6, (len(ambient_tick_logits) * 0.24) / 60.0) if ambient_tick_logits else 0.0
+    yld_rec = yield_rec / max(1, yield_total)
+    yld_med = float(np.median(yield_lats)) if yield_lats else float("inf")
+    ply_rate = play_pass / max(1, play_total)
+
+    return {
+        "classification": cls,
+        "gate2_5": {
+            "mid_speech_false_interrupt_rate": round(mid_rate, 4),
+            "speak_latency_median_ms": round(spk_med, 2) if np.isfinite(spk_med) else None,
+            "ambient_false_fire_per_min": round(amb_rate, 4),
+            "yield_recall": round(yld_rec, 4),
+            "yield_stop_latency_median_ms": round(yld_med, 2) if np.isfinite(yld_med) else None,
+            "playing_listen_passthrough_rate": round(ply_rate, 4),
+        },
+    }
+
+
+def grid_search_streaming_params(
+    trajectories: Sequence[dict[str, Any]],
+    ambient_tick_logits: Sequence[dict[int, float]],
+) -> dict[str, Any]:
+    """Select `(decision_bias, onset/speak/yield confirm ticks)` on `val` targeting all Gate 2.5 criteria."""
+    best_score = -1e9
+    best_cfg: dict[str, Any] = {}
+    best_sim: dict[str, Any] = {}
+
+    for b_idle in (-1.0, 0.0, 0.5, 1.0, 2.0):
+        # 1. Search EVT_LISTENING parameters for this b_idle
+        best_l_score = -1e9
+        best_l_params = (0.0, 1, 1)
+        l_trajs = [t for t in trajectories if int(t["evt_id"]) == EVT_LISTENING]
+        for b_speak in (-4.0, -3.0, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0):
+            for onset_k in (1, 2, 3):
+                for speak_k in (1, 2, 3):
+                    bias = {ACT_SPEAK: b_speak, ACT_LISTEN: 0.0, ACT_IDLE: b_idle, ACT_YIELD: 0.0}
+                    sim = simulate_streaming_fsm_on_trajectories(
+                        l_trajs, ambient_tick_logits, bias,
+                        speech_onset_confirm_ticks=onset_k, speak_confirm_ticks=speak_k, yield_confirm_ticks=1,
+                    )
+                    g = sim["gate2_5"]
+                    mid = float(g["mid_speech_false_interrupt_rate"])
+                    spk_lat = float(g["speak_latency_median_ms"] if g["speak_latency_median_ms"] is not None else 9999.0)
+                    amb = float(g["ambient_false_fire_per_min"])
+                    n_pass = int(mid <= 0.10) + int(spk_lat <= 480.0) + int(amb <= 0.2)
+                    pen = max(0.0, mid - 0.10) * 4.0 + max(0.0, amb - 0.2) * 0.5 + max(0.0, spk_lat - 480.0) * 0.005
+                    sc = n_pass * 10.0 + float(sim["classification"]["macro_f1"]) - pen - 1e-4 * (b_speak * b_speak + b_idle * b_idle)
+                    if sc > best_l_score:
+                        best_l_score = sc
+                        best_l_params = (b_speak, onset_k, speak_k)
+
+        # 2. Search EVT_PLAYING parameters for this b_idle
+        best_p_score = -1e9
+        best_p_params = (0.0, 1)
+        p_trajs = [t for t in trajectories if int(t["evt_id"]) == EVT_PLAYING]
+        for b_yield in (-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0):
+            for yield_k in (1, 2, 3):
+                bias = {ACT_SPEAK: 0.0, ACT_LISTEN: 0.0, ACT_IDLE: b_idle, ACT_YIELD: b_yield}
+                sim = simulate_streaming_fsm_on_trajectories(
+                    p_trajs, (), bias,
+                    speech_onset_confirm_ticks=1, speak_confirm_ticks=1, yield_confirm_ticks=yield_k,
+                )
+                g = sim["gate2_5"]
+                y_rec = float(g["yield_recall"])
+                y_lat = float(g["yield_stop_latency_median_ms"] if g["yield_stop_latency_median_ms"] is not None else 9999.0)
+                ply = float(g["playing_listen_passthrough_rate"])
+                n_pass = int(y_rec >= 0.85) + int(y_lat <= 600.0) + int(ply >= 0.85)
+                pen = max(0.0, 0.85 - y_rec) * 4.0 + max(0.0, 0.85 - ply) * 4.0 + max(0.0, y_lat - 600.0) * 0.005
+                sc = n_pass * 10.0 + float(sim["classification"]["macro_f1"]) - pen - 1e-4 * (b_yield * b_yield)
+                if sc > best_p_score:
+                    best_p_score = sc
+                    best_p_params = (b_yield, yield_k)
+
+        b_speak, onset_k, speak_k = best_l_params
+        b_yield, yield_k = best_p_params
+        full_bias = {ACT_SPEAK: float(b_speak), ACT_LISTEN: 0.0, ACT_IDLE: float(b_idle), ACT_YIELD: float(b_yield)}
+        full_sim = simulate_streaming_fsm_on_trajectories(
+            trajectories, ambient_tick_logits, full_bias,
+            speech_onset_confirm_ticks=onset_k, speak_confirm_ticks=speak_k, yield_confirm_ticks=yield_k,
+        )
+        g = full_sim["gate2_5"]
+        spk_lat = float(g["speak_latency_median_ms"] if g["speak_latency_median_ms"] is not None else 9999.0)
+        y_lat = float(g["yield_stop_latency_median_ms"] if g["yield_stop_latency_median_ms"] is not None else 9999.0)
+        n_pass = (
+            int(float(g["mid_speech_false_interrupt_rate"]) <= 0.10)
+            + int(spk_lat <= 480.0)
+            + int(float(g["ambient_false_fire_per_min"]) <= 0.2)
+            + int(float(g["yield_recall"]) >= 0.85)
+            + int(y_lat <= 600.0)
+            + int(float(g["playing_listen_passthrough_rate"]) >= 0.85)
+        )
+        total_score = n_pass * 10.0 + float(full_sim["classification"]["macro_f1"]) + (best_l_score + best_p_score) * 0.05
+        if total_score > best_score:
+            best_score = total_score
+            best_cfg = {
+                "decision_bias": {str(k): v for k, v in full_bias.items()},
+                "decision_bias_named": {CONTROL_NAMES[k]: v for k, v in full_bias.items()},
+                "speech_onset_confirm_ticks": onset_k,
+                "speak_confirm_ticks": speak_k,
+                "yield_confirm_ticks": yield_k,
+            }
+            best_sim = full_sim
+
+    return {
+        **best_cfg,
+        "objective_score": round(float(best_score), 6),
+        "val_metrics": best_sim,
+    }
+
+
 def run_gate2(args: argparse.Namespace) -> dict[str, Any]:
     cfg = EngineConfig(
         model_path=str(args.model),
@@ -1087,19 +1464,32 @@ def run_gate2(args: argparse.Namespace) -> dict[str, Any]:
         require_patched_tokens=args.require_patched,
     )
     with Gemma4AudioEngine(cfg) as eng:
+        onset_k = 1
+        speak_k = 1
+        yield_k = 1
         if args.bias_json:
-            raw_bias = json.loads(Path(args.bias_json).read_text(encoding="utf-8"))
-            if "decision_bias" in raw_bias:
-                raw_bias = raw_bias["decision_bias"]
+            raw_cfg = json.loads(Path(args.bias_json).read_text(encoding="utf-8"))
+            raw_bias = raw_cfg.get("decision_bias", raw_cfg)
             bias_int = {int(k): float(v) for k, v in raw_bias.items()}
+            onset_k = int(raw_cfg.get("speech_onset_confirm_ticks", 1))
+            speak_k = int(raw_cfg.get("speak_confirm_ticks", 1))
+            yield_k = int(raw_cfg.get("yield_confirm_ticks", 1))
             val_report: dict[str, Any] = {
                 "source": str(args.bias_json),
                 "decision_bias": {str(k): v for k, v in bias_int.items()},
+                "speech_onset_confirm_ticks": onset_k,
+                "speak_confirm_ticks": speak_k,
+                "yield_confirm_ticks": yield_k,
             }
         else:
-            val_logits = _collect_val_decision_logits(eng, Path(args.val_jsonl), V09_ROOT, max_val=args.max_val)
-            val_report = grid_search_decision_bias(val_logits)
+            trajs, amb_logits = _collect_val_streaming_trajectories(
+                eng, Path(args.val_jsonl), V09_ROOT, max_val=args.max_val
+            )
+            val_report = grid_search_streaming_params(trajs, amb_logits)
             bias_int = {int(k): float(v) for k, v in val_report["decision_bias"].items()}
+            onset_k = int(val_report["speech_onset_confirm_ticks"])
+            speak_k = int(val_report["speak_confirm_ticks"])
+            yield_k = int(val_report["yield_confirm_ticks"])
 
         eval_records = [
             json.loads(line)
@@ -1114,6 +1504,9 @@ def run_gate2(args: argparse.Namespace) -> dict[str, Any]:
             V09_ROOT,
             decision_bias=bias_int,
             ambient_target_seconds=args.ambient_seconds,
+            speech_onset_confirm_ticks=onset_k,
+            speak_confirm_ticks=speak_k,
+            yield_confirm_ticks=yield_k,
         )
         return {
             "mode": "gate2",
