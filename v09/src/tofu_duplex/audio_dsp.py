@@ -152,7 +152,7 @@ def generate_room_tone_bed(
 ) -> np.ndarray:
     if n <= 0:
         return np.zeros(0, dtype=np.float32)
-    clamped_snr = float(np.clip(snr_db, 15.0, 35.0))
+    clamped_snr = float(np.clip(snr_db, 18.0, 40.0))
     mix = float(rng.uniform(0.55, 0.85))
     bed = mix * pink_noise(n, rng) + (1.0 - mix) * brown_noise(n, rng)
     bed = band_limit(bed, 55.0, lp_hz)
@@ -212,8 +212,8 @@ def find_speech_bounds(wav: np.ndarray, frame_ms: float = 10.0, rel_db: float = 
     return int(act[0] * hop), int((act[-1] + 1) * hop)
 
 
-def trim_to_speech(wav: np.ndarray, margin_ms: float = 20.0) -> np.ndarray:
-    s, e = find_speech_bounds(wav)
+def trim_to_speech(wav: np.ndarray, margin_ms: float = 20.0, rel_db: float = -35.0) -> np.ndarray:
+    s, e = find_speech_bounds(wav, rel_db=rel_db)
     if e <= s:
         return wav.astype(np.float32)
     m = int(round(SAMPLE_RATE * margin_ms / 1000.0))
@@ -243,7 +243,7 @@ def measure_trailing_silence_ms(wav: np.ndarray, frame_ms: float = 10.0, rel_db:
 def pick_acoustic_profile(rng: np.random.Generator) -> AcousticProfile:
     """Sample acoustic degradation independently of class label to prevent shortcut leaks."""
     return AcousticProfile(
-        snr_db=float(rng.uniform(15.0, 35.0)),
+        snr_db=float(rng.uniform(20.0, 38.0)),
         rt60_s=float(rng.uniform(0.10, 0.30)),
         wet=float(rng.uniform(0.08, 0.22)),
         hp_hz=float(rng.uniform(95.0, 150.0)),
@@ -314,23 +314,30 @@ def render_point_audio(
             seg = micro_fade_tail(dry, fade_ms=3.0)
         else:
             seg = np.concatenate([dry, np.zeros(pause_samples, dtype=np.float32)])
+        added_pause_samples = pause_samples
         speech_end_in_seg = dry_len
     elif pause_samples == 0:
         # Cut mid-utterance at the exact target boundary so RIR tail does not create artificial pause.
         wet_speech = apply_synth_rir(band_limit(dry, prof.hp_hz, prof.lp_hz), prof.rt60_s, prof.wet, rng)
         wet_speech = micro_fade_tail(wet_speech[:dry_len], fade_ms=3.0)
+        added_pause_samples = 0
         speech_end_in_seg = wet_speech.size
         seg = wet_speech
     else:
-        # Preserve the entire `dry` speech (including quiet -15..-30dB Japanese endings); never re-chop.
+        # Preserve the entire `dry` speech (including quiet -15..-25dB Japanese endings); never re-chop.
+        # Subtract any pre-existing <-26dB tail from added pause so trailing silence never double-stacks.
         tail_buf = max(pause_samples + int(0.4 * SAMPLE_RATE), int(0.5 * SAMPLE_RATE))
         padded = np.concatenate([dry, np.zeros(tail_buf, dtype=np.float32)])
         wet_full = apply_synth_rir(band_limit(padded, prof.hp_hz, prof.lp_hz), prof.rt60_s, prof.wet, rng)
-        need_len = dry_len + pause_samples
+        existing_tail_samples = int(
+            round(measure_trailing_silence_ms(wet_full[:dry_len], frame_ms=10.0, rel_db=-26.0) * SAMPLE_RATE / 1000.0)
+        )
+        added_pause_samples = max(0, pause_samples - existing_tail_samples)
+        need_len = dry_len + added_pause_samples
         if wet_full.size < need_len:
             wet_full = np.concatenate([wet_full, np.zeros(need_len - wet_full.size, dtype=np.float32)])
         seg = wet_full[:need_len]
-        speech_end_in_seg = dry_len
+        speech_end_in_seg = max(0, dry_len - existing_tail_samples)
 
     lead_samples = max(0, int(round(SAMPLE_RATE * max(0.0, float(lead_in_ms)) / 1000.0)))
     y = np.concatenate([np.zeros(lead_samples, dtype=np.float32), seg])
@@ -356,6 +363,7 @@ def render_point_audio(
         "lp_hz": round(prof.lp_hz, 1),
         "lead_in_ms": round(lead_samples * 1000.0 / SAMPLE_RATE, 1),
         "target_pause_ms": round(float(pause_ms), 1),
+        "added_pause_ms": round(added_pause_samples * 1000.0 / SAMPLE_RATE, 1),
         "measured_pause_ms": round(measured_pause, 1),
         "hard_gate": bool(hard_gate),
         "skip_degradation": bool(skip_degradation),

@@ -111,3 +111,17 @@ def test_skip_degradation_preserves_length_and_zero_free() -> None:
     assert meta["skip_degradation"] is True
     assert dsp.digital_zero_ratio(y) == 0.0
     assert abs(meta["total_ms"] - (250.0 + 1100.0 + 350.0)) <= 5.0
+
+
+def test_preexisting_quiet_pause_does_not_stack_and_snr_in_bounds() -> None:
+    rng = np.random.default_rng(99)
+    prof = dsp.pick_acoustic_profile(rng)
+    assert 20.0 <= prof.snr_db <= 38.0
+    speech = np.concatenate(
+        [_synthetic_speech(0.8), np.zeros(int(0.25 * dsp.SAMPLE_RATE), dtype=np.float32)]
+    )
+    y, meta = dsp.render_point_audio(speech, lead_in_ms=300.0, pause_ms=400.0, rng=rng, profile=prof)
+    # 250ms pre-existing dead silence inside `speech` should be subtracted from the 400ms added pause.
+    assert meta["added_pause_ms"] <= 200.0
+    assert abs(meta["measured_pause_ms"] - 400.0) <= 60.0
+    assert y.size < int((0.30 + 0.80 + 0.65) * dsp.SAMPLE_RATE)

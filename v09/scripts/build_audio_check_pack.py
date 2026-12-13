@@ -153,8 +153,8 @@ def _slice_aligned(y16: np.ndarray, start_s: float, end_s: float) -> np.ndarray:
     a = min(a_al, a_ac) if start_s > 0.0 else a_ac
     b = max(a + int(0.08 * dsp.SAMPLE_RATE), int(round(end_s * dsp.SAMPLE_RATE)))
     sliced = y16[a : min(y16.size, b)].astype(np.float32)
-    # Strip any internal pause stretched into the last aligned phoneme while keeping speech down to -35dB.
-    return dsp.trim_to_speech(sliced, margin_ms=15.0)
+    # Strip pure TTS silence/breath (<-26dB) stretched into aligned boundaries while keeping speech intact.
+    return dsp.trim_to_speech(sliced, margin_ms=15.0, rel_db=-26.0)
 
 
 def _trim_cv_noisy_edges(wav: np.ndarray, margin_ms: float = 35.0) -> np.ndarray:
@@ -232,7 +232,12 @@ def _pick_yield_cut(al: dict, full_text: str, require_complete: bool = False) ->
     return None
 
 
-def _pick_ai_bleed(rng: np.random.Generator, ai_wav_pool: list[Path], n_samples_min: int) -> tuple[np.ndarray | None, float | None, float | None]:
+def _pick_ai_bleed(
+    rng: np.random.Generator,
+    ai_wav_pool: list[Path],
+    n_samples_min: int,
+    db_range: tuple[float, float] = (-46.0, -38.0),
+) -> tuple[np.ndarray | None, float | None, float | None]:
     if not ai_wav_pool:
         return None, None, None
     wav_p = ai_wav_pool[int(rng.integers(0, len(ai_wav_pool)))]
@@ -240,7 +245,7 @@ def _pick_ai_bleed(rng: np.random.Generator, ai_wav_pool: list[Path], n_samples_
     if ai.size < n_samples_min:
         reps = (n_samples_min // max(1, ai.size)) + 1
         ai = np.tile(ai, reps)
-    bleed_db = float(rng.uniform(-32.0, -24.0))
+    bleed_db = float(rng.uniform(db_range[0], db_range[1]))
     delay_ms = float(rng.uniform(20.0, 40.0))
     return ai, bleed_db, delay_ms
 
@@ -409,7 +414,7 @@ def _write_summary(rows: list[dict], out_path: Path) -> None:
         1
         for r in rows
         if r["speech_dur_ms"] > 0
-        and r["total_ms"] < r["lead_in_ms"] + r["speech_dur_ms"] + r["target_pause_ms"] - 50.0
+        and r["total_ms"] < r["lead_in_ms"] + r["speech_dur_ms"] + r.get("added_pause_ms", r["target_pause_ms"]) - 50.0
     )
     speak_pauses = [r["measured_pause_ms"] for r in rows if r["category"] in ("01_speak_synth", "02_speak_common_voice") and r["target_pause_ms"] <= 600]
     gap_pauses = [r["measured_pause_ms"] for r in rows if r["category"] == "05_listen_gap_bar"]
@@ -525,7 +530,7 @@ def main() -> int:
             u_clean = u_raw.replace("｜", "")
             if u_clean and (us, u_clean) in vt and u_clean not in used_utts:
                 entry = vt[(us, u_clean)]
-                if "｜" in u_raw and len(bar_cands) < 40:
+                if "｜" in u_raw and len(bar_cands) < 80:
                     prefix = u_raw.split("｜")[0].strip()
                     if len(prefix) >= 4:
                         bar_cands.append(
@@ -584,7 +589,7 @@ def main() -> int:
                     used_utts.add(b)
 
             bc = t.get("backchannel")
-            if bc and (us, bc) in vt and len(bc_cands) < 120:
+            if bc and not bc.startswith("ん") and bc != "そうが" and (us, bc) in vt and len(bc_cands) < 120:
                 entry = vt[(us, bc)]
                 bc_cands.append(
                     {
@@ -664,11 +669,17 @@ def main() -> int:
             sp.size * 1000.0 / dsp.SAMPLE_RATE,
         )
 
-    # 5. 05_listen_gap_bar (15)
+    # 5. 05_listen_gap_bar (15) — require clean bunsetsu boundary at `｜` (no mid-particle splits like 単語だけで|も)
     gap_n = 0
     for c in bar_cands:
         al = aligned.get(c["key"], {})
         if not (al.get("ok") and al.get("bar_phone_match") and al.get("bar_cut_s") and al.get("bar_dur_s", 0.0) >= 0.35):
+            continue
+        is_bunsetsu_bar = any(
+            w.get("text") == c["bar_prefix"] and w.get("is_bunsetsu")
+            for w in al.get("word_cuts", [])
+        )
+        if not is_bunsetsu_bar:
             continue
         y16 = dsp.read_wav_16k(c["wav"])
         sp = _slice_aligned(y16, al["speech_start_s"], al["bar_cut_s"])
@@ -736,15 +747,18 @@ def main() -> int:
         )
         yield_n += 1
 
-    # 7. 07_listen_play_bc_ambig (10 backchannels 200-1300ms + 5 ambiguous onsets)
+    # 7. 07_listen_play_bc_ambig (10 backchannels 180-1050ms + 5 ambiguous onsets)
     bc_measured = []
     seen_bc_text: set[str] = set()
     for c in bc_cands:
         if c["text"] in seen_bc_text:
             continue
-        sp = dsp.trim_to_speech(dsp.read_wav_16k(c["wav"]))
+        sp = dsp.trim_to_speech(dsp.read_wav_16k(c["wav"]), rel_db=-26.0)
         dur_ms = sp.size * 1000.0 / dsp.SAMPLE_RATE
-        if 180.0 <= dur_ms <= 1300.0:
+        char_ms = dur_ms / max(1, len(c["text"]))
+        if len(c["text"]) <= 6 and char_ms > 200.0:
+            continue
+        if 180.0 <= dur_ms <= 1050.0:
             bc_measured.append((dur_ms, c, sp))
             seen_bc_text.add(c["text"])
     bc_measured.sort(key=lambda x: x[0])
@@ -791,13 +805,13 @@ def main() -> int:
         if play_n >= 15:
             break
 
-    # 8. 08_idle (10)
+    # 8. 08_idle (10) — keep ACT_IDLE free of intelligible voice (even in EVT_PLAYING, max faint -50dB bleed)
     for i in range(10):
         dur = float(rng.uniform(1.0, 4.5))
         is_playing = i >= 8
         hard_gate = (i in (2, 6))
         click = (i in (1, 5))
-        bleed, bdb, bdel = _pick_ai_bleed(rng, ai_wav_pool, int(dur * dsp.SAMPLE_RATE) + 800) if is_playing else (None, None, None)
+        bleed, bdb, bdel = _pick_ai_bleed(rng, ai_wav_pool, int(dur * dsp.SAMPLE_RATE) + 800, db_range=(-52.0, -48.0)) if is_playing else (None, None, None)
         y, meta = dsp.render_idle_audio(
             dur, rng, hard_gate=hard_gate, transient_click=click,
             ai_bleed_16k=bleed, bleed_db=bdb, bleed_delay_ms=bdel,
