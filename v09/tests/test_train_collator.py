@@ -157,13 +157,35 @@ def test_duplex_dataset_and_collator_match_prompt_builder_on_real_val() -> None:
         pytest.skip("duplex_v1/val.jsonl not present")
 
     tok_fn = _make_dummy_tokenize()
+    max_len = 16384
     tok_ctx = None
     if GGUF_MODEL_PATH.exists():
         tok_ctx = Gemma4Tokenizer(GGUF_MODEL_PATH)
         tok_fn = tok_ctx.tokenize
+        max_len = 4096
+    else:
+        try:
+            from transformers import AutoProcessor  # type: ignore
+
+            hf_tok = AutoProcessor.from_pretrained("google/gemma-4-12B-it", local_files_only=True).tokenizer
+
+            def _hf_tokenize(text: str, add_special: bool = False, parse_special: bool = False) -> list[int]:
+                return [
+                    int(t)
+                    for t in hf_tok(
+                        text,
+                        add_special_tokens=bool(add_special),
+                        split_special_tokens=(not bool(parse_special)),
+                    )["input_ids"]
+                ]
+
+            tok_fn = _hf_tokenize
+            max_len = 4096
+        except Exception:
+            pass
 
     try:
-        ds = DuplexDataset(val_path, V09_ROOT, tok_fn, max_length=4096)
+        ds = DuplexDataset(val_path, V09_ROOT, tok_fn, max_length=max_len)
         assert len(ds) > 0
 
         # Pick diverse representative indices: audio SPEAK/LISTEN/IDLE/YIELD, >20s span, async_asr hist, text-only.
