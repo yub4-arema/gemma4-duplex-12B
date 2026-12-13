@@ -11,7 +11,7 @@
 - ローカル推論・サーバー・pytest（Windows）: `C:\Users\tsuch\dev\tofu\tofu-llm\.venv\Scripts\python.exe`
 - ローカル学習・DSP・評価（Windows CUDA）: `C:\Users\tsuch\dev\tofu\Irodori-TTS\.venv\Scripts\python.exe`
 - 強制アラインメント（WSL Ubuntu-26.04）: `v08_1/.venv/bin/python`（`pyopenjtalk` + `pydomino`）
-- リモート学習（UEC）: `ssh -J sol t2511162@gpu02.ced.cei.uec.ac.jp` ほか `gpu01`–`gpu04`（投入前に `nvidia-smi` で空き GPU を必ず確認し、`/data/t2511162/tofu-duplex/` に隔離配置する）
+- リモート学習（UEC）: `ssh -J sol t2511162@gpu02.ced.cei.uec.ac.jp` ほか `gpu01`–`gpu04`（投入前に `nvidia-smi` で空き GPU を必ず確認し、`/data/t2511162/tofu-llm-v09/` に隔離配置する）
 - `llama.cpp` build 12207: `%LOCALAPPDATA%\Programs\llama.cpp\current`
 - `speech.cpp` 0.17.0: `%LOCALAPPDATA%\Programs\speech.cpp\current\speech.exe`
 
