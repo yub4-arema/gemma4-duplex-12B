@@ -30,7 +30,6 @@ from tofu_duplex.protocol import (  # noqa: E402
     STEP_FRAMES,
     TURN_END,
 )
-from tofu_duplex.server import create_app  # noqa: E402
 
 
 @dataclass
@@ -173,6 +172,8 @@ def test_clean_room_server_has_no_legacy_imports() -> None:
 
 def test_health_and_judge_endpoints() -> None:
     TestClient = pytest.importorskip("fastapi.testclient").TestClient
+    from tofu_duplex.server import create_app
+
     eng = _ServerFakeEngine()
     app = create_app(eng)
 
@@ -212,6 +213,8 @@ def test_health_and_judge_endpoints() -> None:
 
 def test_ws_duplex_lifecycle_yield_and_async_asr() -> None:
     TestClient = pytest.importorskip("fastapi.testclient").TestClient
+    from tofu_duplex.server import create_app
+
     eng = _ServerFakeEngine()
     asr_calls: list[int] = []
 
