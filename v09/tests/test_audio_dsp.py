@@ -84,3 +84,30 @@ def test_ai_bleed_level_matches_faint_headset_leak() -> None:
     # Measured active RMS after delay should sit close to expected bleed + comfort floor
     measured = dsp.active_rms(y_idle[int(0.05 * dsp.SAMPLE_RATE) :])
     assert 0.5 * expected_rms <= measured <= 1.8 * expected_rms
+
+
+def test_soft_japanese_ending_is_never_chopped() -> None:
+    rng = np.random.default_rng(77)
+    n_main = int(1.4 * dsp.SAMPLE_RATE)
+    n_soft = int(0.6 * dsp.SAMPLE_RATE)
+    t_main = np.arange(n_main, dtype=np.float32) / dsp.SAMPLE_RATE
+    t_soft = np.arange(n_soft, dtype=np.float32) / dsp.SAMPLE_RATE
+    main = 0.2 * np.sin(2.0 * np.pi * 240.0 * t_main)
+    # Quiet ending -18 dB below main body (amplitude factor ~0.125)
+    soft = (0.2 * (10.0 ** (-18.0 / 20.0))) * np.sin(2.0 * np.pi * 200.0 * t_soft)
+    speech = np.concatenate([main, soft]).astype(np.float32)
+
+    y, meta = dsp.render_point_audio(speech, lead_in_ms=300.0, pause_ms=400.0, rng=rng)
+    assert abs(meta["total_ms"] - (300.0 + 2000.0 + 400.0)) <= 5.0
+    assert dsp.active_rms(y[int(1.8 * dsp.SAMPLE_RATE) : int(2.2 * dsp.SAMPLE_RATE)]) > 0.005
+
+
+def test_skip_degradation_preserves_length_and_zero_free() -> None:
+    rng = np.random.default_rng(88)
+    speech = _synthetic_speech(1.1)
+    y, meta = dsp.render_point_audio(
+        speech, lead_in_ms=250.0, pause_ms=350.0, rng=rng, skip_degradation=True
+    )
+    assert meta["skip_degradation"] is True
+    assert dsp.digital_zero_ratio(y) == 0.0
+    assert abs(meta["total_ms"] - (250.0 + 1100.0 + 350.0)) <= 5.0

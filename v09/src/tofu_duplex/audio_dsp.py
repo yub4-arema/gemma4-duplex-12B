@@ -298,6 +298,7 @@ def render_point_audio(
     ai_bleed_16k: np.ndarray | None = None,
     bleed_db: float | None = None,
     bleed_delay_ms: float | None = None,
+    skip_degradation: bool = False,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Render one training/evaluation clip with matched lead-in, RIR, room tone, and non-zero comfort floor."""
     prof = profile or pick_acoustic_profile(rng)
@@ -308,29 +309,39 @@ def render_point_audio(
 
     dry_len = dry.size
     pause_samples = max(0, int(round(SAMPLE_RATE * max(0.0, float(pause_ms)) / 1000.0)))
-    if pause_samples == 0:
+    if skip_degradation:
+        if pause_samples == 0:
+            seg = micro_fade_tail(dry, fade_ms=3.0)
+        else:
+            seg = np.concatenate([dry, np.zeros(pause_samples, dtype=np.float32)])
+        speech_end_in_seg = dry_len
+    elif pause_samples == 0:
         # Cut mid-utterance at the exact target boundary so RIR tail does not create artificial pause.
         wet_speech = apply_synth_rir(band_limit(dry, prof.hp_hz, prof.lp_hz), prof.rt60_s, prof.wet, rng)
         wet_speech = micro_fade_tail(wet_speech[:dry_len], fade_ms=3.0)
         speech_end_in_seg = wet_speech.size
         seg = wet_speech
     else:
+        # Preserve the entire `dry` speech (including quiet -15..-30dB Japanese endings); never re-chop.
         tail_buf = max(pause_samples + int(0.4 * SAMPLE_RATE), int(0.5 * SAMPLE_RATE))
         padded = np.concatenate([dry, np.zeros(tail_buf, dtype=np.float32)])
         wet_full = apply_synth_rir(band_limit(padded, prof.hp_hz, prof.lp_hz), prof.rt60_s, prof.wet, rng)
-        _, speech_end = find_speech_bounds(wet_full, frame_ms=10.0, rel_db=-10.0)
-        if speech_end == 0:
-            speech_end = dry_len
-        need_len = speech_end + pause_samples
+        need_len = dry_len + pause_samples
         if wet_full.size < need_len:
             wet_full = np.concatenate([wet_full, np.zeros(need_len - wet_full.size, dtype=np.float32)])
         seg = wet_full[:need_len]
-        speech_end_in_seg = speech_end
+        speech_end_in_seg = dry_len
 
     lead_samples = max(0, int(round(SAMPLE_RATE * max(0.0, float(lead_in_ms)) / 1000.0)))
     y = np.concatenate([np.zeros(lead_samples, dtype=np.float32), seg])
     bed = generate_room_tone_bed(y.size, TARGET_RMS, prof.snr_db, prof.lp_hz, rng)
-    if hard_gate:
+    if skip_degradation:
+        # Input already contains baked room-tone during speech; only fill added lead/tail outside speech.
+        if hard_gate:
+            bed = np.zeros_like(bed)
+        else:
+            bed = bed * (1.0 - _gate_mask(y.size, lead_samples, lead_samples + speech_end_in_seg))
+    elif hard_gate:
         bed = bed * _gate_mask(y.size, lead_samples, lead_samples + speech_end_in_seg)
     y = y + bed
     y = _apply_bleed(y, ai_bleed_16k, bleed_db, bleed_delay_ms)
@@ -347,6 +358,7 @@ def render_point_audio(
         "target_pause_ms": round(float(pause_ms), 1),
         "measured_pause_ms": round(measured_pause, 1),
         "hard_gate": bool(hard_gate),
+        "skip_degradation": bool(skip_degradation),
         "ai_bleed_db": round(float(bleed_db), 1) if (ai_bleed_16k is not None and bleed_db is not None) else None,
         "digital_zero_ratio": digital_zero_ratio(y),
         "total_ms": round(y.size * 1000.0 / SAMPLE_RATE, 1),
