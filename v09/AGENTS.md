@@ -15,6 +15,10 @@
 - `llama.cpp` build 12207: `%LOCALAPPDATA%\Programs\llama.cpp\current`
 - `speech.cpp` 0.17.0: `%LOCALAPPDATA%\Programs\speech.cpp\current\speech.exe`
 
+## リモート投入とワーカー委任
+- リモートで学習・smoke を投入する前に、投入先ノードの venv で `pytest v09/tests` を通す（ローカル Windows での結果で代用しない）。
+- ワーカーへの指示には直してよい範囲を明記する。依存ライブラリの API 名・属性名のずれ程度は、修正して続行してよい（修正は別コミットにする）。設計・ハイパーパラメータ・データに関わる変更が必要なときは、止まって報告する。
+
 ## レビュー成果物
 - ユーザーに音声・出力レビューを依頼する成果物を生成するときは、ブラウザ確認用の最小構成 `review.html` と、Web Gemini Task へそのまま渡せる自己完結 ZIP（`*_for_gemini.zip`、内部に `REVIEW_PROMPT.md` 同梱）の両方を毎回生成する。
 
