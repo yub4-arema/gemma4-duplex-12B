@@ -14,3 +14,7 @@
 - リモート学習（UEC）: `ssh -J sol t2511162@gpu02.ced.cei.uec.ac.jp` ほか `gpu01`–`gpu04`（投入前に `nvidia-smi` で空き GPU を必ず確認し、`/data/t2511162/tofu-duplex/` に隔離配置する）
 - `llama.cpp` build 12207: `%LOCALAPPDATA%\Programs\llama.cpp\current`
 - `speech.cpp` 0.17.0: `%LOCALAPPDATA%\Programs\speech.cpp\current\speech.exe`
+
+## レビュー成果物
+- ユーザーに音声・出力レビューを依頼する成果物を生成するときは、ブラウザ確認用の最小構成 `review.html` と、Web Gemini Task へそのまま渡せる自己完結 ZIP（`*_for_gemini.zip`、内部に `REVIEW_PROMPT.md` 同梱）の両方を毎回生成する。
+
