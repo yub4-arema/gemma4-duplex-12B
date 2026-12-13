@@ -304,8 +304,8 @@ def test_fast_trainable_tokens_matches_peft_forward_and_backward() -> None:
     assert torch.allclose(g_hid_ref, g_hid_fast, atol=1e-5)
 
     # 3. Adapter disabled must match untouched base layers exactly
-    emb_wrap.token_adapter.disable_adapters = True
-    head_wrap.token_adapter.disable_adapters = True
+    emb_wrap.token_adapter.enable_adapters(False)
+    head_wrap.token_adapter.enable_adapters(False)
     with torch.no_grad():
         assert torch.allclose(emb_wrap(x_ids), emb(x_ids), atol=1e-6)
         assert torch.allclose(head_wrap(hid), head(hid), atol=1e-6)
