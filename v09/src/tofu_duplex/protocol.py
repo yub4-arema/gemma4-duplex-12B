@@ -161,6 +161,7 @@ class HistoryTurn:
 
     user_text: str | None = None
     user_audio_n_tokens: int | None = None
+    user_audio_path: str | None = None
     ai_text: str = ""
     evt_id: int = EVT_LISTENING
     ai_action_id: int | None = None

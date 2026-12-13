@@ -127,10 +127,12 @@ def align_one(aligner: pydomino.Aligner, wav_path: Path, text: str, bar_prefix: 
         if 1 <= len(bp) <= len(real_segs):
             k = len(bp)
             out["bar_cut_s"] = round(real_segs[k - 1][1], 4)
+            out["bar_next_s"] = round(real_segs[k][0], 4) if k < len(real_segs) else None
             out["bar_dur_s"] = round(max(0.0, real_segs[k - 1][1] - speech_start), 4)
             out["bar_phone_match"] = full_real[:k] == bp
         else:
             out["bar_cut_s"] = None
+            out["bar_next_s"] = None
             out["bar_phone_match"] = False
     return out
 
