@@ -74,6 +74,9 @@ class SessionConfig:
     decision_bias: dict[int, float] = field(default_factory=dict)
     ctx_soft_limit: int = 6400
     in_gen_probe_token_interval: int = 8
+    speech_onset_confirm_ticks: int = 1
+    speak_confirm_ticks: int = 1
+    yield_confirm_ticks: int = 1
 
 
 @dataclass
@@ -149,6 +152,9 @@ class DuplexSession:
         self.speech_seen_in_playing_span: bool = False
         self.playing_speech_onset_idx: int | None = None
         self._yield_followup_pending: bool = False
+        self._listen_onset_streak: int = 0
+        self._speak_streak: int = 0
+        self._yield_streak: int = 0
 
         self._turn_start: int = 0
         self._audio_pos: int = 0
@@ -247,9 +253,15 @@ class DuplexSession:
         self.playing = False
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
+        self._listen_onset_streak = 0
+        self._speak_streak = 0
+        self._yield_streak = 0
         self.speech_seen_in_playing_span = False
         self.playing_speech_onset_idx = None
         self._yield_followup_pending = False
+        self._listen_onset_streak = 0
+        self._speak_streak = 0
+        self._yield_streak = 0
 
         prefix = self.prompt.build_prefix_ids(self.system_text, self.history, max_span=self._max_audio_span())
         self._decode_tokens(prefix, compute_last_logits=False)
@@ -319,6 +331,7 @@ class DuplexSession:
 
         if self.playing:
             if dec == ACT_LISTEN:
+                self._yield_streak = 0
                 self.speech_seen_in_playing_span = True
                 if self.playing_speech_onset_idx is None:
                     self.playing_speech_onset_idx = pre_len
@@ -326,18 +339,29 @@ class DuplexSession:
                 self.engine.in_audio_span = True
                 self.engine.audio_span_tokens = self._last_saved_audio_tokens
             elif dec == ACT_IDLE:
+                self._yield_streak = 0
                 self._rollback(self._audio_pos)
                 self.engine.in_audio_span = True
                 self.engine.audio_span_tokens = self._last_saved_audio_tokens
             elif dec == ACT_YIELD:
+                self._yield_streak += 1
                 self.speech_seen_in_playing_span = True
                 if self.playing_speech_onset_idx is None:
                     self.playing_speech_onset_idx = pre_len
+                if self._yield_streak < max(1, int(self.cfg.yield_confirm_ticks)):
+                    self._rollback(self._audio_pos)
+                    self.engine.in_audio_span = True
+                    self.engine.audio_span_tokens = self._last_saved_audio_tokens
+                    return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
+                self._yield_streak = 0
             return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
         # EVT_LISTENING state machine
         if dec == ACT_LISTEN:
-            self.speech_seen_in_span = True
+            self._speak_streak = 0
+            self._listen_onset_streak += 1
+            if self._listen_onset_streak >= max(1, int(self.cfg.speech_onset_confirm_ticks)):
+                self.speech_seen_in_span = True
             self.post_speech_idle_ticks = 0
             self._rollback(self._audio_pos)
             self.engine.in_audio_span = True
@@ -345,6 +369,8 @@ class DuplexSession:
             return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
         if dec == ACT_IDLE:
+            self._speak_streak = 0
+            self._listen_onset_streak = 0
             if not self.speech_seen_in_span:
                 self._drop_idle_span(evt_id)
                 return ProbeResult(dec, raw_dec, summary, dropped_idle=True, audio_tokens_in_turn=self._span_audio_total)
@@ -366,7 +392,16 @@ class DuplexSession:
             self.engine.audio_span_tokens = self._last_saved_audio_tokens
             return ProbeResult(ACT_LISTEN, raw_dec, summary, dropped_idle=False, audio_tokens_in_turn=audio_tokens)
 
-        # ACT_SPEAK: leave probe tail in KV so `generate_reply()` decodes ACT_SPEAK immediately next.
+        # ACT_SPEAK: require consecutive ticks if speak_confirm_ticks > 1; otherwise leave probe tail in KV.
+        self._listen_onset_streak = 0
+        self._speak_streak += 1
+        if self._speak_streak < max(1, int(self.cfg.speak_confirm_ticks)):
+            self.post_speech_idle_ticks = 0
+            self._rollback(self._audio_pos)
+            self.engine.in_audio_span = True
+            self.engine.audio_span_tokens = self._last_saved_audio_tokens
+            return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
+        self._speak_streak = 0
         self.post_speech_idle_ticks = 0
         return ProbeResult(ACT_SPEAK, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
@@ -539,6 +574,9 @@ class DuplexSession:
         self.playing = True
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
+        self._listen_onset_streak = 0
+        self._speak_streak = 0
+        self._yield_streak = 0
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
         self._open_new_turn(EVT_PLAYING)
@@ -594,6 +632,9 @@ class DuplexSession:
         self.playing = False
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
+        self._listen_onset_streak = 0
+        self._speak_streak = 0
+        self._yield_streak = 0
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
 

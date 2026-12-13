@@ -418,6 +418,63 @@ def test_lcp_kv_prefix_reuse_preserves_static_system_and_unchanged_history() -> 
     assert all(pos >= sys_prefix_len for pos, _ in eng.decode_calls)
 
 
+def test_streaming_hysteresis_onset_speak_and_yield_confirm() -> None:
+    eng = FakeAudioEngine()
+    sess = DuplexSession(
+        eng,
+        system_text="sys",
+        cfg=SessionConfig(
+            idle_lookback_frames=12,
+            speech_onset_confirm_ticks=2,
+            speak_confirm_ticks=2,
+            yield_confirm_ticks=2,
+        ),
+    )
+    sess.start()
+
+    # Single-tick transient ACT_LISTEN must NOT latch speech_seen_in_span
+    eng.push_logits_for_step({ACT_LISTEN: 5.0})
+    r1 = sess.step_audio(_pcm_frames(6))
+    assert r1 is not None and r1.decision == ACT_LISTEN
+    assert sess.speech_seen_in_span is False
+
+    # Following ACT_IDLE resets streak and drops span cleanly
+    eng.push_logits_for_step({ACT_IDLE: 5.0})
+    r2 = sess.step_audio(_pcm_frames(12))
+    assert r2 is not None and r2.decision == ACT_IDLE and r2.dropped_idle is True
+    assert sess.speech_seen_in_span is False
+
+    # Two consecutive ACT_LISTEN ticks latch speech_seen_in_span
+    eng.push_logits_for_step({ACT_LISTEN: 5.0})
+    sess.step_audio(_pcm_frames(6))
+    eng.push_logits_for_step({ACT_LISTEN: 5.0})
+    sess.step_audio(_pcm_frames(6))
+    assert sess.speech_seen_in_span is True
+
+    # Single ACT_SPEAK tick rolls back and returns ACT_LISTEN; 2nd consecutive fires ACT_SPEAK
+    eng.push_logits_for_step({ACT_SPEAK: 5.0})
+    rs1 = sess.step_audio(_pcm_frames(6))
+    assert rs1 is not None and rs1.decision == ACT_LISTEN and eng.in_audio_span is True
+
+    eng.push_logits_for_step({ACT_SPEAK: 5.0})
+    rs2 = sess.step_audio(_pcm_frames(6))
+    assert rs2 is not None and rs2.decision == ACT_SPEAK and eng.in_audio_span is False
+
+    # Enter playing: 1st ACT_YIELD rolls back -> ACT_LISTEN; 2nd consecutive fires ACT_YIELD
+    eng.push_logits_for_step({TURN_END: 5.0})
+    sess.generate_reply()
+    sess.enter_playing(user_turn_text="hi", user_audio_n_tokens=18, ai_text="hello")
+    assert sess.playing is True
+
+    eng.push_logits_for_step({ACT_YIELD: 5.0})
+    ry1 = sess.step_audio(_pcm_frames(6))
+    assert ry1 is not None and ry1.decision == ACT_LISTEN and eng.in_audio_span is True
+
+    eng.push_logits_for_step({ACT_YIELD: 5.0})
+    ry2 = sess.step_audio(_pcm_frames(6))
+    assert ry2 is not None and ry2.decision == ACT_YIELD and eng.in_audio_span is False
+
+
 @pytest.mark.skipif(not REAL_GGUF.exists(), reason="Local Gemma 4 GGUF not present")
 def test_real_gemma4_vocab_bijection_and_injection_guard() -> None:
     with Gemma4Tokenizer(REAL_GGUF, require_patched=False) as tok:
