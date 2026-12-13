@@ -1,6 +1,6 @@
 # 03. 学習・量子化・リリースゲート仕様
 
-**結論**: UEC `gpu01`–`gpu04`（投入前に空き確認）上で **BF16 FSDP1 LoRA + 制御トークン埋め込み学習 + Base KL 正則化** を 1.5 epoch 学習し、`Q4_0` と `Q4_K_M` の両方を `imatrix` 付きで生成して、Gate 0–4 を通過した方を本番採用する。
+**結論**: UEC `gpu01`–`gpu04`（投入前に空き確認）上で **BF16 FSDP2 (`fully_shard`) LoRA + 制御トークン埋め込み学習 + Base KL 正則化** を 1.5 epoch 学習し、`Q4_0` と `Q4_K_M` の両方を `imatrix` 付きで生成して、Gate 0–4 を通過した方を本番採用する。
 
 ---
 
@@ -8,7 +8,7 @@
 
 | 項目 | 設定 | 根拠（過去失敗の回避） |
 | --- | --- | --- |
-| ベースモデル | `google/gemma-4-12B-it` (BF16, キャッシュ済み) | `v0.5` の 4-bit QLoRA 単体では合成音声過学習（CER `0.6818`）が起きたため BF16 FSDP1 を採用 |
+| ベースモデル | `google/gemma-4-12B-it` (BF16, キャッシュ済み) | `v0.5` の 4-bit QLoRA 単体では合成音声過学習（CER `0.6818`）が起きたため BF16 FSDP2 (`fully_shard`) を採用（FSDP1 `FlatParameter` では凍結 `embed_tokens` 1.88 GiB / `L16..47` 基底重み分の `.grad` が確保され 16 GB A4000 で OOM するため、凍結層勾配 0 B の FSDP2 と FP32 マスタ重みを使用） |
 | LoRA | `r=16, alpha=16, dropout=0.05, target_modules=all-linear` | `v0.6`–`v0.8` 検証済み設定 |
 | 凍結境界 | 第1候補: `embed_vision`, `vision_tower`, `embed_audio`, `audio_tower`, `layers.0..15` | `embed_audio` と下位層を凍結して生波形音声認識の劣化を防ぐ。Gate 2.5 が不足時のみ `L0..7` 凍結を比較 |
 | 制御トークン埋め込み | `trainable_token_indices = [9, 10, 11, 12, 14, 15]`, `semantic_anchor` 初期化, `token_lr = 1.5e-4`, **`weight_decay = 0.01`** | `v0.7`/`v0.8` の `weight_decay=0.0` によるノルム膨張を防止 |
