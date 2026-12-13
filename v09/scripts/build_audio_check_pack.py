@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import zipfile
 
 import numpy as np
 
@@ -63,15 +64,25 @@ def _load_cv_train() -> list[dict]:
         if not line.strip():
             continue
         r = json.loads(line)
+        if r.get("acoustic_profile") != "headset_clean":
+            continue
+        md = r.get("metadata") or {}
+        if int(md.get("up_votes", 0)) < 2 or int(md.get("down_votes", 0)) != 0:
+            continue
         for t in r.get("turns", []):
             if t.get("action") == "ACT_SPEAK" and t.get("audio_path"):
+                txt = t.get("user_text") or ""
+                dur = float((t.get("measured_audio_stats") or {}).get("duration_s") or 0.0)
+                cps = (len(txt) / dur) if dur > 0 else 99.0
+                if not (1.4 <= dur <= 5.0 and 3.5 <= cps <= 7.8):
+                    continue
                 cand = REPO_ROOT / Path(t["audio_path"].replace("\\", "/"))
                 if cand.exists():
                     rows.append(
                         {
                             "speaker": r["speaker_id"],
                             "wav": cand,
-                            "text": t.get("user_text") or "",
+                            "text": txt,
                             "id": r["session_id"],
                         }
                     )
@@ -141,7 +152,28 @@ def _slice_aligned(y16: np.ndarray, start_s: float, end_s: float) -> np.ndarray:
     a_al = max(0, int(round((start_s - 0.015) * dsp.SAMPLE_RATE))) if start_s > 0.015 else a_ac
     a = min(a_al, a_ac) if start_s > 0.0 else a_ac
     b = max(a + int(0.08 * dsp.SAMPLE_RATE), int(round(end_s * dsp.SAMPLE_RATE)))
-    return y16[a : min(y16.size, b)].astype(np.float32)
+    sliced = y16[a : min(y16.size, b)].astype(np.float32)
+    # Strip any internal pause stretched into the last aligned phoneme while keeping speech down to -35dB.
+    return dsp.trim_to_speech(sliced, margin_ms=15.0)
+
+
+def _trim_cv_noisy_edges(wav: np.ndarray, margin_ms: float = 35.0) -> np.ndarray:
+    """Trim pre-baked room-tone lead/tail on v08 Common Voice WAVs above noise floor."""
+    hop = max(1, int(round(dsp.SAMPLE_RATE * 0.01)))
+    n_fr = wav.size // hop
+    if n_fr < 10:
+        return wav.astype(np.float32)
+    fr = np.sqrt(np.mean(wav[: n_fr * hop].reshape(n_fr, hop).astype(np.float64) ** 2, axis=1))
+    ref = float(np.percentile(fr, 95))
+    noise_floor = float(np.percentile(fr, 10))
+    thresh = max(ref * (10.0 ** (-28.0 / 20.0)), noise_floor * 1.8)
+    act = np.where(fr >= thresh)[0]
+    if act.size == 0:
+        return wav.astype(np.float32)
+    m = int(round(dsp.SAMPLE_RATE * margin_ms / 1000.0))
+    s = max(0, int(act[0] * hop) - m)
+    e = min(wav.size, int((act[-1] + 1) * hop) + m)
+    return wav[s:e].astype(np.float32)
 
 
 def _pick_yield_cut(al: dict, full_text: str, require_complete: bool = False) -> dict | None:
@@ -373,6 +405,12 @@ def _write_summary(rows: list[dict], out_path: Path) -> None:
         by_cat.setdefault(r["category"], []).append(r)
 
     zeros_max = max(r["digital_zero_ratio"] for r in rows) if rows else 1.0
+    chopped = sum(
+        1
+        for r in rows
+        if r["speech_dur_ms"] > 0
+        and r["total_ms"] < r["lead_in_ms"] + r["speech_dur_ms"] + r["target_pause_ms"] - 50.0
+    )
     speak_pauses = [r["measured_pause_ms"] for r in rows if r["category"] in ("01_speak_synth", "02_speak_common_voice") and r["target_pause_ms"] <= 600]
     gap_pauses = [r["measured_pause_ms"] for r in rows if r["category"] == "05_listen_gap_bar"]
     yield_durs = [r["speech_dur_ms"] for r in rows if r["category"] == "06_yield_barge"]
@@ -383,6 +421,7 @@ def _write_summary(rows: list[dict], out_path: Path) -> None:
         "",
         f"- 総クリップ数: **{len(rows)}**（すべて 16 kHz / `float32` + 試聴用 `PCM16`）",
         f"- デジタルゼロ率最大値: **`{zeros_max:.6f}`**（基準 `0.0`）",
+        f"- 発話末尾欠損クリップ数 (`lost > 50ms`): **`{chopped} / {len(rows)}`**（基準 `0`）",
         f"- `SPEAK` (160–600ms帯) 末尾無音 実測中央値 / 範囲: `{np.median(speak_pauses):.0f}ms` / `{min(speak_pauses):.0f}–{max(speak_pauses):.0f}ms`",
         f"- `LISTEN_gap` (`｜`) 末尾無音 実測中央値 / 範囲: `{np.median(gap_pauses):.0f}ms` / `{min(gap_pauses):.0f}–{max(gap_pauses):.0f}ms`",
         f"- `YIELD` 発話長 中央値 / 範囲: `{np.median(yield_durs):.0f}ms` / `{min(yield_durs):.0f}–{max(yield_durs):.0f}ms`",
@@ -403,6 +442,48 @@ def _write_summary(rows: list[dict], out_path: Path) -> None:
             f"{min(tl):.0f}–{np.median(tl):.0f}–{max(tl):.0f} |"
         )
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_gemini_review_prompt(out_path: Path, n_clips: int) -> None:
+    text = f"""# Web Gemini Task 音声検品プロンプト（そのまま指示として実行）
+
+この ZIP には Gemma 4 12B 全二重対話モデル (`v09`) 向けの学習データ抜き取りサンプル **{n_clips} 本** が入っています。
+`manifest.jsonl`（メタデータ）と `wavs_listen/**/*.wav`（16 kHz 音声本体）をすべて確認・聴取し、**異常・不自然なクリップだけ**を洗い出してください。
+
+## 検品チェック観点（カテゴリ別）
+1. **全般**:
+   - 語尾や発話の最後が不自然に途切れていないか（音が途中で切れて意味が欠けていないか）
+   - 音声崩れ・極端な早口/スロー・ロボット音・ノイズ過多・無音すぎがないか
+   - `heard_text` の文字と実際に聞こえる音声が一致しているか
+2. **`01_speak_synth` / `02_speak_common_voice` (`ACT_SPEAK`)**: 言い切って返事を待つ自然な発話＋間になっているか
+3. **`03_listen_mid_synth` / `04_listen_mid_common_voice` (`ACT_LISTEN` 途中)**: 発話の途中で切れており、末尾に不自然な無音ギャップが無いか
+4. **`05_listen_gap_bar` (`ACT_LISTEN` 間)**: `｜` の切れ目で「まだ続きを話しそう」に聞こえるか（完結して聞こえないか）
+5. **`06_yield_barge` (`ACT_YIELD`)**: 「あ、ちょっと待って」のように本当に割り込みと聞き取れるか（意味不明な単語途中のゴミ切れがないか）
+6. **`07_listen_play_bc_ambig` (`ACT_LISTEN` 再生中)**: 相槌が「割り込み」に誤解されない自然さか／曖昧頭が十分短く区別不能か
+7. **`08_idle` (`ACT_IDLE`)**: 声が入っておらず、無音フロア／環境音／クリック音が不快に大きすぎないか
+
+## 出力フォーマット（異常のみ報告・合格品は省略）
+1. **総評（3行以内）**: 全体として本生成に進んでよいか (`GO` / `FIX_NEEDED`) と最大の改善点
+2. **NG / 要修正クリップ一覧表**: `id | category | 問題種別(途切れ/崩壊/早口/切れ位置不自然/ノイズ) | 理由(1文)`
+3. **JSON ブロック**: `[{{"id": "...", "status": "NG", "reason": "..."}}]`（問題なしの場合は空配列 `[]`）
+"""
+    out_path.write_text(text, encoding="utf-8")
+
+
+def _build_gemini_zip(pack_root: Path, zip_path: Path) -> tuple[int, float]:
+    include_files = [
+        pack_root / "REVIEW_PROMPT.md",
+        pack_root / "summary.md",
+        pack_root / "manifest.jsonl",
+        pack_root / "review.html",
+    ]
+    include_files.extend(sorted((pack_root / "wavs_listen").rglob("*.wav")))
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for p in include_files:
+            zf.write(p, arcname=str(p.relative_to(pack_root)).replace("\\", "/"))
+    size_mb = zip_path.stat().st_size / (1024.0 * 1024.0)
+    return len(include_files), size_mb
 
 
 def main() -> int:
@@ -546,10 +627,12 @@ def main() -> int:
 
     # 2. 02_speak_common_voice (10)
     for i, c in enumerate(cv_rows[:10]):
-        sp = dsp.trim_to_speech(dsp.read_wav_16k(c["wav"]))
+        sp = _trim_cv_noisy_edges(dsp.read_wav_16k(c["wav"]))
         lead = float(rng.uniform(200.0, 600.0))
         pause = float(rng.uniform(160.0, 600.0))
-        y, meta = dsp.render_point_audio(sp, lead, pause, rng, hard_gate=(i % 4 == 0))
+        y, meta = dsp.render_point_audio(
+            sp, lead, pause, rng, hard_gate=(i % 4 == 0), skip_degradation=True
+        )
         _emit_clip(
             out_rows, f"spk_cv_{i:02d}", "02_speak_common_voice", "ACT_SPEAK", "EVT_LISTENING",
             "train", c["speaker"], c["text"], c["text"], y, meta, sp.size * 1000.0 / dsp.SAMPLE_RATE
@@ -569,10 +652,12 @@ def main() -> int:
 
     # 4. 04_listen_mid_common_voice (10)
     for i, c in enumerate(cv_rows[10:20]):
-        full_sp = dsp.trim_to_speech(dsp.read_wav_16k(c["wav"]))
+        full_sp = _trim_cv_noisy_edges(dsp.read_wav_16k(c["wav"]))
         sp, frac = _pick_active_mid_cut(full_sp, rng)
         lead = float(rng.uniform(200.0, 600.0))
-        y, meta = dsp.render_point_audio(sp, lead, 0.0, rng, hard_gate=(i % 4 == 0))
+        y, meta = dsp.render_point_audio(
+            sp, lead, 0.0, rng, hard_gate=(i % 4 == 0), skip_degradation=True
+        )
         _emit_clip(
             out_rows, f"mid_cv_{i:02d}", "04_listen_mid_common_voice", "ACT_LISTEN", "EVT_LISTENING",
             "train", c["speaker"], c["text"], f"[mid {frac:.0%}] {c['text']}", y, meta,
@@ -731,7 +816,11 @@ def main() -> int:
     )
     _write_summary(out_rows, OUT_ROOT / "summary.md")
     _write_review_html(out_rows, OUT_ROOT / "review.html")
+    _write_gemini_review_prompt(OUT_ROOT / "REVIEW_PROMPT.md", len(out_rows))
+    zip_path = OUT_ROOT.parent / "audio_check_pack_for_gemini.zip"
+    n_zip, zip_mb = _build_gemini_zip(OUT_ROOT, zip_path)
     print(f"Built {len(out_rows)} clips under {OUT_ROOT}")
+    print(f"Built Gemini review ZIP: {zip_path} ({n_zip} files, {zip_mb:.2f} MB)")
     return 0
 
 
