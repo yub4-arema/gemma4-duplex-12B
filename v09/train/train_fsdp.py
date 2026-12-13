@@ -1,4 +1,4 @@
-"""BF16 FSDP1 LoRA + semantic-anchor token embedding + Base KL training (`v09`).
+"""BF16 FSDP2 LoRA + semantic-anchor token embedding + Base KL training (`v09`).
 
 Clean-room training entrypoint targeting UEC `gpu01`–`gpu04` (16 GB RTX A4000 cluster)
 following `v09/docs/03-training-and-gates.md`:
@@ -36,15 +36,8 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
     apply_activation_checkpointing,
     checkpoint_wrapper,
 )
-from torch.distributed.fsdp import (
-    BackwardPrefetch,
-    FullStateDictConfig,
-    FullyShardedDataParallel as FSDP,
-    MixedPrecision,
-    ShardingStrategy,
-    StateDictType,
-)
-from torch.distributed.fsdp.wrap import transformer_auto_wrap_policy
+from torch.distributed.checkpoint.state_dict import StateDictOptions, get_model_state_dict
+from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from transformers import AutoProcessor
@@ -245,11 +238,11 @@ def _move_batch_to_device(batch: dict[str, Any], device: torch.device) -> dict[s
 
 
 def _forward_logits(
-    fsdp_model: FSDP,
+    model: Any,
     batch: dict[str, Any],
     logits_to_keep: int,
 ) -> torch.Tensor:
-    return fsdp_model(
+    return model(
         input_ids=batch["input_ids"],
         attention_mask=batch["attention_mask"],
         input_features=batch["input_features"],
@@ -275,12 +268,12 @@ def _update_lr(optimizer: torch.optim.Optimizer, mult: float) -> None:
 
 
 def _evaluate_val(
-    fsdp_model: FSDP,
+    model: Any,
     val_loader: DataLoader[dict[str, Any]],
     device: torch.device,
     args: argparse.Namespace,
 ) -> dict[str, Any]:
-    fsdp_model.eval()
+    model.eval()
     cls_to_idx = {cid: i for i, cid in enumerate(_DECISION_CLASS_ORDER)}
     conf = torch.zeros((4, 4), dtype=torch.long, device=device)
     acc_buf = torch.zeros(7, dtype=torch.float64, device=device)
@@ -290,9 +283,9 @@ def _evaluate_val(
         for raw_batch in val_loader:
             batch = _move_batch_to_device(raw_batch, device)
             keep = compute_logits_to_keep(batch["decision_labels"], batch["response_labels"])
-            with fsdp_model.module.disable_adapter():
-                ref_logits = _forward_logits(fsdp_model, batch, keep)
-            cur_logits = _forward_logits(fsdp_model, batch, keep)
+            with model.disable_adapter():
+                ref_logits = _forward_logits(model, batch, keep)
+            cur_logits = _forward_logits(model, batch, keep)
             loss, stats = compute_duplex_loss(
                 cur_logits,
                 batch["decision_labels"],
@@ -332,7 +325,7 @@ def _evaluate_val(
         dist.all_reduce(acc_buf, op=dist.ReduceOp.SUM)
         dist.all_reduce(conf, op=dist.ReduceOp.SUM)
 
-    fsdp_model.train()
+    model.train()
     n_b = max(1.0, float(acc_buf[6].item()))
     n_dec = max(1.0, float(acc_buf[2].item()))
     n_resp = max(1.0, float(acc_buf[4].item()))
@@ -370,7 +363,7 @@ def _evaluate_val(
 
 
 def _save_adapter_checkpoint(
-    fsdp_model: FSDP,
+    model: Any,
     processor: Any,
     ckpt_dir: Path,
     init_anchor: torch.Tensor,
@@ -383,30 +376,29 @@ def _save_adapter_checkpoint(
         dist.barrier()
 
     delta_stats: dict[str, float] = {}
-    with FSDP.state_dict_type(
-        fsdp_model,
-        StateDictType.FULL_STATE_DICT,
-        FullStateDictConfig(offload_to_cpu=True, rank0_only=True),
-    ):
-        full_sd = fsdp_model.state_dict()
-        if _rank() == 0:
-            fsdp_model.module.save_pretrained(str(ckpt_dir), state_dict=full_sd, safe_serialization=True)
-            processor.save_pretrained(str(ckpt_dir))
-            tok_key = next((k for k in full_sd if "trainable_tokens_delta" in k), None)
-            if tok_key is not None:
-                cur_delta = full_sd[tok_key].detach().cpu().float()
-                diff = (cur_delta - init_anchor.float()).abs().max().item()
-                delta_stats = {
-                    "tok_delta_max_move_from_anchor": round(float(diff), 6),
-                    "tok_delta_l2_med": round(float(cur_delta.norm(dim=-1).median().item()), 5),
-                }
+    full_sd = get_model_state_dict(
+        model,
+        options=StateDictOptions(full_state_dict=True, cpu_offload=True),
+    )
+    if _rank() == 0:
+        model.save_pretrained(str(ckpt_dir), state_dict=full_sd, safe_serialization=True)
+        processor.save_pretrained(str(ckpt_dir))
+        tok_key = next((k for k in full_sd if "trainable_tokens_delta" in k), None)
+        if tok_key is not None:
+            cur_delta = full_sd[tok_key].detach().cpu().float()
+            diff = (cur_delta - init_anchor.float()).abs().max().item()
+            delta_stats = {
+                "tok_delta_max_move_from_anchor": round(float(diff), 6),
+                "tok_delta_l2_med": round(float(cur_delta.norm(dim=-1).median().item()), 5),
+            }
+    del full_sd
     if dist.is_initialized():
         dist.barrier()
     return delta_stats
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="BF16 FSDP1 LoRA training for v09 duplex Gemma 4 12B")
+    p = argparse.ArgumentParser(description="BF16 FSDP2 LoRA training for v09 duplex Gemma 4 12B")
     p.add_argument("--model-name", default="google/gemma-4-12B-it")
     p.add_argument("--train-jsonl", type=Path, default=_V09_ROOT / "data" / "duplex_v1" / "train.jsonl")
     p.add_argument("--val-jsonl", type=Path, default=_V09_ROOT / "data" / "duplex_v1" / "val.jsonl")
@@ -497,34 +489,20 @@ def main() -> int:
     n_train, n_tot = _assert_trainable_boundaries(peft_model, args.freeze_layers_until)
     _log0(f"PEFT trainable params: {n_train:,} / {n_tot:,} ({100.0 * n_train / max(1, n_tot):.3f}%), freeze_until=L{args.freeze_layers_until}, sparse_tok_patched={n_patched}")
 
-    auto_wrap_policy = functools.partial(
-        transformer_auto_wrap_policy,
-        transformer_layer_cls={Gemma4UnifiedTextDecoderLayer},
-    )
-    mp_policy = MixedPrecision(
-        param_dtype=torch.bfloat16,
-        reduce_dtype=torch.float32,
-        buffer_dtype=torch.bfloat16,
-    )
-    fsdp_model = FSDP(
-        peft_model,
-        auto_wrap_policy=auto_wrap_policy,
-        sharding_strategy=ShardingStrategy.FULL_SHARD,
-        mixed_precision=mp_policy,
-        backward_prefetch=BackwardPrefetch.BACKWARD_POST,
-        device_id=device,
-        use_orig_params=True,
-        limit_all_gathers=True,
-    )
     apply_activation_checkpointing(
-        fsdp_model,
+        peft_model,
         checkpoint_wrapper_fn=functools.partial(checkpoint_wrapper, checkpoint_impl=CheckpointImpl.NO_REENTRANT),
         check_fn=lambda mod: isinstance(mod, Gemma4UnifiedTextDecoderLayer),
     )
+    mp_policy = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32)
+    for layer in peft_model.base_model.model.model.language_model.layers:
+        fully_shard(layer, mp_policy=mp_policy, reshard_after_forward=True)
+    fully_shard(peft_model, mp_policy=mp_policy, reshard_after_forward=True)
+    model = peft_model
 
     lora_params: list[torch.nn.Parameter] = []
     tok_params: list[torch.nn.Parameter] = []
-    for name, p in fsdp_model.named_parameters():
+    for name, p in model.named_parameters():
         if not p.requires_grad:
             continue
         if "trainable_tokens_delta" in name:
@@ -532,9 +510,9 @@ def main() -> int:
         else:
             lora_params.append(p)
 
-    # Maintain FP32 master weights on FSDP shards so small late-cosine updates never stall on BF16 ULP.
-    master_lora = [p.detach().float().clone().requires_grad_(True) for p in lora_params]
-    master_tok = [p.detach().float().clone().requires_grad_(True) for p in tok_params]
+    # Maintain FP32 master weights on FSDP2 local DTensor shards so small late-cosine updates never stall on BF16 ULP.
+    master_lora = [p.to_local().detach().float().clone().requires_grad_(True) for p in lora_params]
+    master_tok = [p.to_local().detach().float().clone().requires_grad_(True) for p in tok_params]
     param_pairs: list[tuple[torch.nn.Parameter, torch.Tensor]] = list(
         zip(lora_params + tok_params, master_lora + master_tok)
     )
@@ -574,12 +552,13 @@ def main() -> int:
             with metrics_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(obj, ensure_ascii=False) + "\n")
 
-    fsdp_model.train()
+    model.train()
     torch.cuda.reset_peak_memory_stats(device)
     t_start = time.time()
     opt_step = 0
     accum_idx = 0
     epoch = 0
+    checked_frozen_grads = False
     win_loss = 0.0
     win_dec = 0.0
     win_resp = 0.0
@@ -596,10 +575,10 @@ def main() -> int:
             batch = _move_batch_to_device(raw_batch, device)
             keep = compute_logits_to_keep(batch["decision_labels"], batch["response_labels"])
 
-            # Always execute disable_adapter() on every rank in lockstep so FSDP never deadlocks.
-            with torch.no_grad(), fsdp_model.module.disable_adapter():
-                ref_logits = _forward_logits(fsdp_model, batch, keep)
-            cur_logits = _forward_logits(fsdp_model, batch, keep)
+            # Always execute disable_adapter() on every rank in lockstep so distributed collectives never deadlock.
+            with torch.no_grad(), model.disable_adapter():
+                ref_logits = _forward_logits(model, batch, keep)
+            cur_logits = _forward_logits(model, batch, keep)
 
             loss, stats = compute_duplex_loss(
                 cur_logits,
@@ -615,6 +594,13 @@ def main() -> int:
 
             del ref_logits, cur_logits
             (loss / float(args.grad_accum)).backward()
+            if not checked_frozen_grads:
+                n_frozen_grads = sum(1 for p in model.parameters() if (not p.requires_grad) and (p.grad is not None))
+                if n_frozen_grads != 0:
+                    raise RuntimeError(f"Expected 0 frozen parameter gradients under FSDP2, got {n_frozen_grads}")
+                checked_frozen_grads = True
+                _log0("FSDP2 gradient check PASS: frozen_grads=0")
+
             win_loss += float(loss.detach().item())
             win_dec += float(stats["dec_loss"]) * float(stats["dec_samples"])
             win_dec_n += int(stats["dec_samples"])
@@ -626,16 +612,16 @@ def main() -> int:
 
             if accum_idx >= args.grad_accum:
                 mult = _cosine_lr_mult(opt_step, warmup_steps, total_opt_steps)
-                fsdp_model.clip_grad_norm_(args.grad_clip)
+                torch.nn.utils.clip_grad_norm_(lora_params + tok_params, args.grad_clip)
                 for p, mp in param_pairs:
-                    mp.grad = None if p.grad is None else p.grad.detach().float()
+                    mp.grad = None if p.grad is None else p.grad.to_local().detach().float()
                 _update_lr(optimizer, mult)
                 optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
                 with torch.no_grad():
                     for p, mp in param_pairs:
-                        p.data.copy_(mp.data.to(p.dtype))
-                fsdp_model.zero_grad(set_to_none=True)
+                        p.to_local().copy_(mp.data.to(p.dtype))
+                model.zero_grad(set_to_none=True)
                 accum_idx = 0
                 opt_step += 1
 
@@ -667,8 +653,8 @@ def main() -> int:
                 if args.smoke_steps == 0 and opt_step in ckpt_steps:
                     ep_tag = f"ep{round(float(opt_step) / steps_per_epoch_exact * 2) * 0.5:.1f}".replace(".", "")
                     ckpt_dir = args.output_dir / f"checkpoint-{ep_tag}-step{opt_step}"
-                    delta_stats = _save_adapter_checkpoint(fsdp_model, proc, ckpt_dir, init_anchor)
-                    val_stats = _evaluate_val(fsdp_model, val_loader, device, args)
+                    delta_stats = _save_adapter_checkpoint(model, proc, ckpt_dir, init_anchor)
+                    val_stats = _evaluate_val(model, val_loader, device, args)
                     val_rec = {"type": "val", "step": opt_step, "ckpt": ckpt_dir.name, **delta_stats, **val_stats}
                     _log0(
                         f"[VAL {ckpt_dir.name}] loss={val_rec['val_loss']:.4f} dec_loss={val_rec['val_dec_loss']:.4f} "
@@ -680,20 +666,20 @@ def main() -> int:
 
     if args.smoke_steps > 0:
         ckpt_dir = args.output_dir / "checkpoint-smoke"
-        delta_stats = _save_adapter_checkpoint(fsdp_model, proc, ckpt_dir, init_anchor)
+        delta_stats = _save_adapter_checkpoint(model, proc, ckpt_dir, init_anchor)
         val_rec: dict[str, Any] = {}
         val_loader_smoke = DataLoader(val_ds, batch_size=1, sampler=val_sampler, collate_fn=collator, num_workers=0)
         # Run 4 val batches only to verify eval collective path cleanly
-        fsdp_model.eval()
+        model.eval()
         with torch.no_grad():
             for v_i, raw_b in enumerate(val_loader_smoke):
                 if v_i >= 4:
                     break
                 b = _move_batch_to_device(raw_b, device)
                 k = compute_logits_to_keep(b["decision_labels"], b["response_labels"])
-                with fsdp_model.module.disable_adapter():
-                    rl = _forward_logits(fsdp_model, b, k)
-                cl = _forward_logits(fsdp_model, b, k)
+                with model.disable_adapter():
+                    rl = _forward_logits(model, b, k)
+                cl = _forward_logits(model, b, k)
                 lv, _ = compute_duplex_loss(cl, b["decision_labels"], b["response_labels"], ref_logits=rl)
                 val_rec[f"val_b{v_i}"] = round(float(lv.item()), 4)
         peak_mib = torch.cuda.max_memory_allocated(device) / (1024.0 * 1024.0)
