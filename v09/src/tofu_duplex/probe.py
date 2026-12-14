@@ -250,6 +250,9 @@ class _Head:
         frames = np.asarray(emb_frames, dtype=np.float32)
         if frames.ndim != 2 or frames.shape[0] == 0 or frames.shape[1] != self.dim:
             raise ValueError(f"Expected emb_frames [n>=1, {self.dim}], got {frames.shape}")
+        if not np.isfinite(frames).all():
+            # Why not run the members: "zs" clipping turns Inf into finite scores, and NaN would stay in their state.
+            return np.full(len(_HEAD_IDS[LISTENING]), np.nan, dtype=np.float32)
         feats = self._features(frames)
         logits = []
         for i, group in enumerate(self.groups):

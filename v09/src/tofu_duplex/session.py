@@ -137,8 +137,13 @@ class _LiveState:
 _CLAUSE_PUNCT_RE = re.compile(r"[、。！？!?]$")
 
 
+def _scores_are_finite(logits: np.ndarray, allowed: Sequence[int]) -> bool:
+    return all(np.isfinite(float(logits[int(tid)])) for tid in allowed)
+
+
 def _extract_logits_summary(logits: np.ndarray, allowed: Sequence[int]) -> dict[int, float]:
-    return {int(tid): round(float(logits[int(tid)]), 4) for tid in allowed}
+    # Why not report NaN/Inf: the server would serialize them into invalid JSON.
+    return {int(tid): round(float(logits[int(tid)]), 4) for tid in allowed if np.isfinite(float(logits[int(tid)]))}
 
 
 def _to_floor_frames(
@@ -570,10 +575,19 @@ class DuplexSession:
             self._last_saved_audio_tokens = saved_audio_tokens
         else:
             logits = self._span_scores
-        raw_dec = pick_decision(logits, allowed, self._bias_for(self.playing))
+        summary = _extract_logits_summary(logits, allowed)
+        if _scores_are_finite(logits, allowed):
+            raw_dec = pick_decision(logits, allowed, self._bias_for(self.playing))
+        else:
+            # Why not let `pick_decision` see NaN: it returns `allowed[0]`, which is `ACT_SPEAK`.
+            # Why not IDLE after speech: idle ticks add up to the fallback reply.
+            raw_dec = ACT_LISTEN if not self.playing and self.speech_seen_in_span else ACT_IDLE
+            # NaN stays in the EMA and in the recurrent state until both are cleared.
+            self._span_scores = None
+            if self.probe is not None:
+                self.probe.reset_state(self._span_state)
         default_dec = raw_dec if auto else ACT_LISTEN
         dec = int(force_decision) if force_decision is not None else default_dec
-        summary = _extract_logits_summary(logits, allowed)
         return dec, raw_dec, summary
 
     def _resume_span_after_probe(self) -> None:
@@ -715,16 +729,19 @@ class DuplexSession:
         if self.probe is None:
             self._push_frames(self._playing_frames)
             self._close_span_with_tail(self.prompt.build_probe_tail_ids(), compute_last_logits=True)
-            dec = pick_decision(self.engine.get_last_logits(), PLAYING_ALLOWED, self._bias_for(True))
+            scores = self.engine.get_last_logits()
         else:
             # The speculative span replays all playback audio, so the head starts from zero.
             saved_state, saved_scores = self._span_state, self._span_scores
             self._span_state, self._span_scores = PLAYING, None
             self.probe.reset_state(PLAYING)
             self._push_frames(self._playing_frames, observe=True)
-            dec = pick_decision(self._span_scores, PLAYING_ALLOWED, self._bias_for(True))
+            scores = self._span_scores
             self.probe.reset_state(PLAYING)
             self._span_state, self._span_scores = saved_state, saved_scores
+        # Non-finite scores must not interrupt the reply.
+        finite = _scores_are_finite(scores, PLAYING_ALLOWED)
+        dec = pick_decision(scores, PLAYING_ALLOWED, self._bias_for(True)) if finite else ACT_IDLE
         self._rollback(gen_pos)
         self.engine.audio_span_tokens = saved_engine_tokens
         self._current_span_id = saved_span_id
