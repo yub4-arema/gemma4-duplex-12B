@@ -317,7 +317,9 @@ class SessionRecorder:
         at = f"`{record['rel_s']:.1f}s` conn{record.get('conn')}"
         if kind in ("session.start", "session.config"):
             head = str(record.get("system_text_head") or "").replace("\n", "\n> ")
-            return f"## {at} {kind}(システムプロンプト {record.get('system_text_len')} 文字)\n\n> {head}\n"
+            used = record.get("audio_constraints")
+            mic = "音声加工: " + ", ".join(f"{k}={v}" for k, v in used.items()) + "\n\n" if used else ""
+            return f"## {at} {kind}(システムプロンプト {record.get('system_text_len')} 文字)\n\n{mic}> {head}\n"
         if kind == "reply.done":
             cut = ", interrupted" if record.get("interrupted") else ""
             return (
@@ -937,12 +939,14 @@ def create_app(
                         pcm_format = str(data.get("pcm_format") or pcm_format)
                         sys_txt = str(data.get("system_text") or "")
                         hist = _parse_history(data.get("history"))
+                        constraints = data.get("audio_constraints")
                         _log(
                             mtype,
                             system_text_len=len(sys_txt),
                             system_text_head=sys_txt[:200],
                             pcm_format=pcm_format,
                             history_turns=len(hist),
+                            **({"audio_constraints": constraints} if isinstance(constraints, dict) else {}),
                         )
 
                         def _start_sess() -> None:
