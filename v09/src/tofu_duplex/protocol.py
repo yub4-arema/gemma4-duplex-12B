@@ -168,10 +168,17 @@ class HistoryTurn:
 
 
 class PromptBuilder:
-    """Construct Gemma 4 prompt token IDs using `parse_special=False` for all external text."""
+    """Construct Gemma 4 prompt token IDs using `parse_special=False` for all external text.
 
-    def __init__(self, tokenize_fn: TokenizeFn) -> None:
+    `native=True` (Option C) emits the stock Gemma 4 layout: no `<EVT_*>` before audio and no
+    `<|channel>thought\n<ACT_*><channel|>` wrapper in history. The reply prefix
+    (`build_probe_tail_ids`) is the same in both modes: it is the stock non-thinking
+    generation prompt.
+    """
+
+    def __init__(self, tokenize_fn: TokenizeFn, native: bool = False) -> None:
         self._tokenize_fn = tokenize_fn
+        self.native = bool(native)
         self.nl_ids = self.tokenize_plain("\n")
         self.system_nl_ids = self.tokenize_plain("system\n")
         self.user_nl_ids = self.tokenize_plain("user\n")
@@ -197,16 +204,17 @@ class PromptBuilder:
             if turn.user_text is not None:
                 ids.extend(self.tokenize_plain(turn.user_text))
             elif turn.user_audio_n_tokens is not None:
-                if turn.evt_id not in ALLOWED_EVENT_IDS:
-                    raise ValueError(f"Unsupported event ID in audio history: {turn.evt_id}")
-                ids.extend([turn.evt_id, *self.nl_ids])
+                if not self.native:
+                    if turn.evt_id not in ALLOWED_EVENT_IDS:
+                        raise ValueError(f"Unsupported event ID in audio history: {turn.evt_id}")
+                    ids.extend([turn.evt_id, *self.nl_ids])
                 ids.extend(expand_audio_span_ids(turn.user_audio_n_tokens, max_span=max_span))
             else:
                 raise ValueError("HistoryTurn requires either `user_text` or `user_audio_n_tokens`")
             ids.extend([TURN_END, *self.nl_ids])
 
             ids.extend([TURN_START, *self.model_nl_ids])
-            if turn.ai_action_id is not None:
+            if turn.ai_action_id is not None and not self.native:
                 if turn.ai_action_id not in ALLOWED_DECISION_IDS:
                     raise ValueError(f"Unsupported action ID in history: {turn.ai_action_id}")
                 ids.extend([CHANNEL_START, *self.thought_nl_ids, CHANNEL_END, turn.ai_action_id])
@@ -218,6 +226,8 @@ class PromptBuilder:
         """Build token IDs that open a streaming user audio turn (`<|turn>user\\n<EVT>\\n<|audio>`)."""
         if evt_id not in ALLOWED_EVENT_IDS:
             raise ValueError(f"Invalid event ID {evt_id}; expected one of {sorted(ALLOWED_EVENT_IDS)}")
+        if self.native:
+            return [TURN_START, *self.user_nl_ids, BOA_ID]
         return [TURN_START, *self.user_nl_ids, int(evt_id), *self.nl_ids, BOA_ID]
 
     def build_probe_tail_ids(self) -> list[int]:
@@ -235,6 +245,8 @@ class PromptBuilder:
 
     def build_in_gen_playing_probe_open_ids(self) -> list[int]:
         """Open a transient `EVT_PLAYING` audio span mid-generation to detect barge-in (P0-3)."""
+        if self.native:
+            return [TURN_END, *self.nl_ids, TURN_START, *self.user_nl_ids, BOA_ID]
         return [TURN_END, *self.nl_ids, TURN_START, *self.user_nl_ids, EVT_PLAYING, *self.nl_ids, BOA_ID]
 
     def build_text_turn_open_ids(self, user_text: str) -> list[int]:

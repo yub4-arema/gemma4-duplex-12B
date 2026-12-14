@@ -9,6 +9,7 @@ from typing import Any, Callable, Protocol, Sequence
 import numpy as np
 
 from . import audio_dsp as dsp
+from .probe import LISTENING, PLAYING, OptionCProbe
 from .protocol import (
     ACT_IDLE,
     ACT_LISTEN,
@@ -158,7 +159,12 @@ def _to_floor_frames(
 
 
 class DuplexSession:
-    """Manage Gemma 4 KV prefix reuse, FSM probes, P0-1..P0-5 guards, and text/voice replies."""
+    """Manage Gemma 4 KV prefix reuse, FSM probes, P0-1..P0-5 guards, and text/voice replies.
+
+    With `probe=None` turn decisions are control tokens read from the model's own logits.
+    With an `OptionCProbe` the KV stays in stock Gemma 4 format and decisions come from the
+    hidden states of the audio frames; the span then stays open until `ACT_SPEAK`.
+    """
 
     def __init__(
         self,
@@ -167,10 +173,20 @@ class DuplexSession:
         history: Sequence[HistoryTurn] | None = None,
         cfg: SessionConfig | None = None,
         seed: int = 20261213,
+        probe: OptionCProbe | None = None,
     ) -> None:
         self.engine = engine
+        self.probe = probe
+        if probe is not None:
+            if not hasattr(engine, "get_last_n_embeddings"):
+                raise TypeError("Option C needs an engine that exposes `get_last_n_embeddings`")
+            n_embd = getattr(engine, "n_embd_out", probe.embedding_dim)
+            if n_embd != probe.embedding_dim:
+                raise ValueError(f"Probe expects embedding_dim {probe.embedding_dim}, engine gives {n_embd}")
+            if cfg is None:
+                cfg = SessionConfig(**probe.session_config_overrides())
         self.cfg = cfg or SessionConfig()
-        self.prompt = PromptBuilder(engine.tokenize)
+        self.prompt = PromptBuilder(engine.tokenize, native=probe is not None)
         self.forbidden_ids = build_forbidden_gen_ids(engine.tokenize, int(engine.vocab_size))
         self._rng = np.random.default_rng(seed)
 
@@ -198,6 +214,7 @@ class DuplexSession:
         self._current_span_id: int = 0
         self._span_audio_total: int = 0
         self._active_span_tokens: int = 0
+        self._span_state: str = LISTENING
         self._span_scores: dict[int, float] | None = None  # EMA over the ticks of the live span
 
         self._kv_tokens: list[Any] = []
@@ -270,22 +287,34 @@ class DuplexSession:
         self.engine.in_audio_span = False
         self.engine.audio_span_tokens = 0
 
-    def _open_span(self, evt_id: int) -> None:
+    def _open_span(self, evt_id: int, prefix_in_kv: bool = False) -> None:
         self._span_seq += 1
         self._current_span_id = self._span_seq
         self._span_audio_total = 0
         self._active_span_tokens = 0
+        self._span_state = PLAYING if evt_id == EVT_PLAYING else LISTENING
         self._span_scores = None
-        open_ids = self.prompt.build_audio_turn_open_ids(evt_id)
-        self.engine.open_audio_span(open_ids)
-        self._kv_tokens.extend(open_ids)
+        if self.probe is not None:
+            self.probe.reset_state()
+        if prefix_in_kv:
+            self.engine.in_audio_span = True
+            self.engine.audio_span_tokens = 0
+        else:
+            open_ids = self.prompt.build_audio_turn_open_ids(evt_id)
+            self.engine.open_audio_span(open_ids)
+            self._kv_tokens.extend(open_ids)
         self._audio_pos = self.engine.checkpoint()
 
-    def _push_frames(self, frames: Sequence[np.ndarray]) -> int:
+    def _push_frames(self, frames: Sequence[np.ndarray], observe: bool = False) -> int:
+        """Append frames to the open span; `observe` also lets the Option C probe hear them."""
         if not frames:
             return 0
         pcm = np.concatenate(frames)
-        pushed = self.engine.push_audio_pcm(pcm, flush_pad=False)
+        observe = observe and self.probe is not None
+        if observe:
+            pushed = self.engine.push_audio_pcm(pcm, flush_pad=False, compute_embeddings=True)
+        else:
+            pushed = self.engine.push_audio_pcm(pcm, flush_pad=False)
         max_span = self._max_audio_span()
         for _ in range(pushed):
             if self._active_span_tokens >= max_span:
@@ -296,7 +325,20 @@ class DuplexSession:
             self._active_span_tokens += 1
             self._span_audio_total += 1
         self._audio_pos = self.engine.checkpoint()
+        if observe:
+            self._observe(pushed)
         return pushed
+
+    def _observe(self, n_frames: int) -> None:
+        """Run one probe tick per `step_frames` of the frames just decoded, newest tick last."""
+        assert self.probe is not None
+        embeddings = self.engine.get_last_n_embeddings(n_frames)
+        step = max(1, int(self.cfg.step_frames))
+        start, end = 0, n_frames % step or step
+        while start < n_frames:
+            scores = self.probe.step(self._span_state, embeddings[start:end])
+            self._span_scores = self._smooth(scores, self._span_state == PLAYING)
+            start, end = end, end + step
 
     def _smooth(self, scores: dict[int, float], playing: bool) -> dict[int, float]:
         alpha = self.cfg.logit_ema_alpha_playing if playing else self.cfg.logit_ema_alpha_listening
@@ -497,10 +539,16 @@ class DuplexSession:
     def _drop_idle_span(self, evt_id: int) -> None:
         """Rewind an empty idle span while keeping the last 480 ms comfort/speech lead-in."""
         keep = self._listening_frames[-self.cfg.idle_lookback_frames :] if self.cfg.idle_lookback_frames > 0 else []
-        self._rollback(self._turn_start)
-        self._open_span(evt_id)
+        if self.probe is None:
+            self._rollback(self._turn_start)
+            self._open_span(evt_id)
+        else:
+            # Why not decode the unchanged open prefix again: a text-shaped batch between audio
+            # batches makes llama.cpp rebuild its graph twice on every idle tick.
+            self._rollback(self._turn_start + len(self.prompt.build_audio_turn_open_ids(evt_id)))
+            self._open_span(evt_id, prefix_in_kv=True)
         if keep:
-            self._push_frames(keep)
+            self._push_frames(keep, observe=True)
         self._listening_frames = list(keep)
 
     def _probe_current_span(
@@ -509,27 +557,44 @@ class DuplexSession:
         force_decision: int | None = None,
         auto: bool = True,
     ) -> tuple[int, int, dict[int, float]]:
-        saved_audio_tokens = self.engine.audio_span_tokens
-        tail = self.prompt.build_probe_tail_ids()
-        self._close_span_with_tail(tail, compute_last_logits=True)
-        logits: Any = self.engine.get_last_logits()
-        alpha = self.cfg.logit_ema_alpha_playing if self.playing else self.cfg.logit_ema_alpha_listening
-        if alpha < 1.0:
-            ids = sorted(ALLOWED_DECISION_IDS)
-            logits = self._smooth({tid: float(logits[tid]) for tid in ids}, self.playing)
-            self._span_scores = logits
+        if self.probe is None:
+            saved_audio_tokens = self.engine.audio_span_tokens
+            tail = self.prompt.build_probe_tail_ids()
+            self._close_span_with_tail(tail, compute_last_logits=True)
+            logits: Any = self.engine.get_last_logits()
+            alpha = self.cfg.logit_ema_alpha_playing if self.playing else self.cfg.logit_ema_alpha_listening
+            if alpha < 1.0:
+                ids = sorted(ALLOWED_DECISION_IDS)
+                logits = self._smooth({tid: float(logits[tid]) for tid in ids}, self.playing)
+                self._span_scores = logits
+            self._last_saved_audio_tokens = saved_audio_tokens
+        else:
+            logits = self._span_scores
         raw_dec = pick_decision(logits, allowed, self._bias_for(self.playing))
         default_dec = raw_dec if auto else ACT_LISTEN
         dec = int(force_decision) if force_decision is not None else default_dec
         summary = _extract_logits_summary(logits, allowed)
-        self._last_saved_audio_tokens = saved_audio_tokens
         return dec, raw_dec, summary
 
     def _resume_span_after_probe(self) -> None:
         """Rewind the transient probe tail so the audio span accepts further frames."""
+        if self.probe is not None:
+            return  # Option C reads hidden states in place: the span was never closed.
         self._rollback(self._audio_pos)
         self.engine.in_audio_span = True
         self.engine.audio_span_tokens = self._last_saved_audio_tokens
+
+    def _seal_span_for_reply(self) -> None:
+        """Option C: close the span with the stock generation prompt once `ACT_SPEAK` is confirmed.
+
+        In control-token mode the probe tail that chose `ACT_SPEAK` is already in the KV.
+        """
+        if self.probe is None:
+            return
+        set_embeddings = getattr(self.engine, "set_embeddings", None)
+        if set_embeddings is not None:
+            set_embeddings(False)
+        self._close_span_with_tail(self.prompt.build_probe_tail_ids(), compute_last_logits=True)
 
     def step_audio(
         self,
@@ -559,7 +624,7 @@ class DuplexSession:
             self._listening_frames.extend(frames)
             allowed = YIELD_FOLLOWUP_ALLOWED if self._yield_followup_pending else USER_TURN_ALLOWED
 
-        self._push_frames(frames)
+        self._push_frames(frames, observe=True)
         dec, raw_dec, summary = self._probe_current_span(allowed, force_decision=force_decision, auto=auto)
         audio_tokens = self._span_audio_total
         self._yield_followup_pending = False
@@ -604,6 +669,7 @@ class DuplexSession:
             self.post_speech_idle_ticks += 1
             if self.post_speech_idle_ticks >= self.cfg.post_speech_idle_fallback_ticks:
                 self.post_speech_idle_ticks = 0
+                self._seal_span_for_reply()
                 return ProbeResult(
                     ACT_SPEAK,
                     raw_dec,
@@ -624,6 +690,7 @@ class DuplexSession:
             return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
         self._speak_streak = 0
         self.post_speech_idle_ticks = 0
+        self._seal_span_for_reply()
         return ProbeResult(ACT_SPEAK, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
     def _run_in_gen_playing_probe(
@@ -645,10 +712,19 @@ class DuplexSession:
         self._active_span_tokens = 0
         self.engine.open_audio_span(open_ids)
         self._kv_tokens.extend(open_ids)
-        self._push_frames(self._playing_frames)
-        self._close_span_with_tail(self.prompt.build_probe_tail_ids(), compute_last_logits=True)
-
-        dec = pick_decision(self.engine.get_last_logits(), PLAYING_ALLOWED, self._bias_for(True))
+        if self.probe is None:
+            self._push_frames(self._playing_frames)
+            self._close_span_with_tail(self.prompt.build_probe_tail_ids(), compute_last_logits=True)
+            dec = pick_decision(self.engine.get_last_logits(), PLAYING_ALLOWED, self._bias_for(True))
+        else:
+            # The speculative span replays all playback audio, so the head starts from zero.
+            saved_state, saved_scores = self._span_state, self._span_scores
+            self._span_state, self._span_scores = PLAYING, None
+            self.probe.reset_state(PLAYING)
+            self._push_frames(self._playing_frames, observe=True)
+            dec = pick_decision(self._span_scores, PLAYING_ALLOWED, self._bias_for(True))
+            self.probe.reset_state(PLAYING)
+            self._span_state, self._span_scores = saved_state, saved_scores
         self._rollback(gen_pos)
         self.engine.audio_span_tokens = saved_engine_tokens
         self._current_span_id = saved_span_id
@@ -771,11 +847,15 @@ class DuplexSession:
         on_clause: Callable[[str], None] | None = None,
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
     ) -> GenerateResult:
-        """Decode `ACT_SPEAK (12)` (P0-1) and sample reply text with optional P0-3 probes."""
+        """Decode `ACT_SPEAK (12)` (P0-1) and sample reply text with optional P0-3 probes.
+
+        Option C samples straight from the sealed generation prompt: no control token is decoded.
+        """
         if self.engine.in_audio_span:
             raise RuntimeError("Audio span must be closed at probe tail before calling generate_reply()")
         self._reset_playing_speech()
-        self._decode_tokens([ACT_SPEAK], compute_last_logits=True)
+        if self.probe is None:
+            self._decode_tokens([ACT_SPEAK], compute_last_logits=True)
         return self._generate_tokens_loop(on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm)
 
     def enter_playing(
@@ -796,7 +876,7 @@ class DuplexSession:
             user_audio_n_tokens=user_audio_n_tokens,
             ai_text=ai_text,
             evt_id=EVT_LISTENING,
-            ai_action_id=ACT_SPEAK if user_turn_text is None else None,
+            ai_action_id=ACT_SPEAK if user_turn_text is None and self.probe is None else None,
         )
         self._commit_turn(turn)
         self.playing = True
@@ -809,7 +889,8 @@ class DuplexSession:
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
         if (
-            user_turn_text is None
+            self.probe is None
+            and user_turn_text is None
             and not self.engine.in_audio_span
             and bool(self._kv_tokens)
             and self._kv_tokens[-1] == TURN_END
@@ -820,11 +901,11 @@ class DuplexSession:
             self._open_span(EVT_PLAYING)
         else:
             self._open_new_turn(EVT_PLAYING)
-        self._push_frames(heard_in_generation)
+        self._push_frames(heard_in_generation, observe=True)
         if initial_playing_pcm is not None and initial_playing_pcm.size > 0:
             new_f, self._pending_pcm = _to_floor_frames(initial_playing_pcm, self._pending_pcm, self._rng)
             self._playing_frames.extend(new_f)
-            self._push_frames(new_f)
+            self._push_frames(new_f, observe=True)
 
     def replace_last_user_audio_with_asr(self, asr_text: str) -> bool:
         """Substitute the latest audio-placeholder history turn with finished CPU ASR text."""
@@ -868,7 +949,7 @@ class DuplexSession:
                 user_audio_n_tokens=interrupted_user_audio_n_tokens,
                 ai_text=spoken_prefix,
                 evt_id=EVT_LISTENING,
-                ai_action_id=ACT_SPEAK if interrupted_user_text is None else None,
+                ai_action_id=ACT_SPEAK if interrupted_user_text is None and self.probe is None else None,
             )
             self._commit_turn(turn)
         self.playing = False
@@ -902,7 +983,7 @@ class DuplexSession:
             self._open_new_turn(EVT_LISTENING)
         if carry_frames:
             self._listening_frames.extend(carry_frames)
-            return self._push_frames(carry_frames)
+            return self._push_frames(carry_frames, observe=True)
         return 0
 
     def _suspend_live_state(self) -> _LiveState | None:
@@ -926,7 +1007,7 @@ class DuplexSession:
         frames = live.frames + arrived
         self._sync_history_prefix()
         self._open_new_turn(EVT_PLAYING if live.playing else EVT_LISTENING)
-        self._push_frames(frames)
+        self._push_frames(frames, observe=True)
         if live.playing:
             self._playing_frames = frames
             self.speech_seen_in_playing_span = live.heard
@@ -937,7 +1018,10 @@ class DuplexSession:
             return
         self._listening_frames = frames
         if live.pending_reply:
-            self._close_span_with_tail(self.prompt.build_probe_tail_ids(), compute_last_logits=False)
+            # Option C samples from these logits; control mode decodes `ACT_SPEAK` first.
+            self._close_span_with_tail(
+                self.prompt.build_probe_tail_ids(), compute_last_logits=self.probe is not None
+            )
 
     def generate_text_turn(
         self,
