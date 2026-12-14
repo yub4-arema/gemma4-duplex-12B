@@ -26,7 +26,7 @@
 | データ構築・監査 (`scripts/audit_dataset.py`) | `02` | 反テンプレ Hard Blocker（T1〜T6, T10, T11）実装済み・`build_duplex_v2.py` コミット済み | **`duplex_v2` 全 15 Hard Blocker PASS**（5,143 / 555 / 872） | 必要時、長尺 8 秒発話・言いよどみ学習補強 |
 | v09 初回モデル (`run_v09_ep15`) | `03` | 学習・量子化・HF 退避・`gpu02` 撤収完了 | Gate 0/1/2.5 **FAIL**（不採用確定） | 履歴として保持 |
 | v09.1 Option C v3 (`probe_bundles/option_c_v3`) | `01`, `03` | `pool6_mean_last` 純 NumPy バンドル凍結完了（52MB・CPU 0.34ms） | **公式 Gate 0 / 1 / 2・2.5 / 3 全 PASS**（cosine `0.999489`・14.2ms・TTS 同居 13.2 GB・CER 劣化 `0.00pt`・F1 `0.911`・実聴 ZIP 作成済み） | Gate 4（`Tofu` `:8083` 統合・10 分耐久） |
-| Tofulive 統合（`Tofu` `:8083` / Gate 4） | `01`, `03` | 統合実装着手（`Tofu` 作業ブランチ `feat/v09-duplex-option-c`） | 未（Gate 4 実施中） | `AudioCapture.cs` 16kHz 化・WS/HTTP 接続・10 分耐久 |
+| Tofulive 統合（`Tofu` `:8083` / Gate 4） | `01`, `03` | `Tofu` `feat/v09-duplex-option-c` 4 コミット（115/115 PASS）・`server.py` 5 修正完了 | **UNCONFIRMED（未確定）**: 3 回目 10 分完走（例外/5xx/切断/KV 破綻 0・VRAM 13.7 GB 安定）、4 回目は低 RAM 停止 | 再生中無音 YIELD 抑止・無音 P0-3 スキップ・本番 `tofu.md` プロンプト対応（v4）→ 最終 10 分耐久＆`:3137` 実機確認 |
 
 ---
 
