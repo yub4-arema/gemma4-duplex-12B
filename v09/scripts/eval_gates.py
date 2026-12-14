@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
@@ -1192,6 +1192,63 @@ def _collect_val_streaming_trajectories(
     return trajectories, ambient_tick_logits
 
 
+def _run_streaming_fsm(
+    raw_decisions: Iterable[int],
+    evt_id: int,
+    speech_onset_confirm_ticks: int,
+    speak_confirm_ticks: int,
+    yield_confirm_ticks: int,
+    fallback_ticks: int = 10,
+) -> list[int]:
+    """Apply `DuplexSession.step_audio` hysteresis to raw per-tick picks; stop at SPEAK / YIELD."""
+    ticks: list[int] = []
+    speech_seen = False
+    post_idle = 0
+    onset_streak = 0
+    speak_streak = 0
+    yield_streak = 0
+
+    for best_id in raw_decisions:
+        if evt_id == EVT_PLAYING:
+            if best_id == ACT_YIELD:
+                yield_streak += 1
+                if yield_streak >= yield_confirm_ticks:
+                    ticks.append(ACT_YIELD)
+                    break
+                ticks.append(ACT_LISTEN)
+            else:
+                yield_streak = 0
+                ticks.append(best_id)
+        else:
+            if best_id == ACT_LISTEN:
+                speak_streak = 0
+                onset_streak += 1
+                if onset_streak >= speech_onset_confirm_ticks:
+                    speech_seen = True
+                post_idle = 0
+                ticks.append(ACT_LISTEN)
+            elif best_id == ACT_IDLE:
+                speak_streak = 0
+                onset_streak = 0
+                if not speech_seen:
+                    ticks.append(ACT_IDLE)
+                else:
+                    post_idle += 1
+                    if post_idle >= fallback_ticks:
+                        ticks.append(ACT_SPEAK)
+                        break
+                    ticks.append(ACT_LISTEN)
+            else:  # ACT_SPEAK
+                onset_streak = 0
+                speak_streak += 1
+                if speak_streak >= speak_confirm_ticks:
+                    ticks.append(ACT_SPEAK)
+                    break
+                post_idle = 0
+                ticks.append(ACT_LISTEN)
+    return ticks
+
+
 def simulate_streaming_fsm_on_trajectories(
     trajectories: Sequence[dict[str, Any]],
     ambient_tick_logits: Sequence[dict[int, float]],
@@ -1217,61 +1274,15 @@ def simulate_streaming_fsm_on_trajectories(
         evt_id = int(traj["evt_id"])
         true_act = int(traj["action_id"])
         category = str(traj.get("category", ""))
-        ticks: list[int] = []
-
-        speech_seen = False
-        post_idle = 0
-        onset_streak = 0
-        speak_streak = 0
-        yield_streak = 0
-
-        for lg in traj["tick_logits"]:
-            allowed = PLAYING_ALLOWED if evt_id == EVT_PLAYING else USER_TURN_ALLOWED
-            best_id = allowed[0]
-            best_val = -float("inf")
-            for tid in allowed:
-                v = float(lg[tid]) + float(decision_bias.get(tid, 0.0))
-                if v > best_val:
-                    best_val = v
-                    best_id = tid
-
-            if evt_id == EVT_PLAYING:
-                if best_id == ACT_YIELD:
-                    yield_streak += 1
-                    if yield_streak >= yield_confirm_ticks:
-                        ticks.append(ACT_YIELD)
-                        break
-                    ticks.append(ACT_LISTEN)
-                else:
-                    yield_streak = 0
-                    ticks.append(best_id)
-            else:
-                if best_id == ACT_LISTEN:
-                    speak_streak = 0
-                    onset_streak += 1
-                    if onset_streak >= speech_onset_confirm_ticks:
-                        speech_seen = True
-                    post_idle = 0
-                    ticks.append(ACT_LISTEN)
-                elif best_id == ACT_IDLE:
-                    speak_streak = 0
-                    onset_streak = 0
-                    if not speech_seen:
-                        ticks.append(ACT_IDLE)
-                    else:
-                        post_idle += 1
-                        if post_idle >= fallback_ticks:
-                            ticks.append(ACT_SPEAK)
-                            break
-                        ticks.append(ACT_LISTEN)
-                else:  # ACT_SPEAK
-                    onset_streak = 0
-                    speak_streak += 1
-                    if speak_streak >= speak_confirm_ticks:
-                        ticks.append(ACT_SPEAK)
-                        break
-                    post_idle = 0
-                    ticks.append(ACT_LISTEN)
+        ticks = _run_streaming_fsm(
+            (pick_decision(lg, PLAYING_ALLOWED if evt_id == EVT_PLAYING else USER_TURN_ALLOWED, decision_bias)
+             for lg in traj["tick_logits"]),
+            evt_id,
+            speech_onset_confirm_ticks=speech_onset_confirm_ticks,
+            speak_confirm_ticks=speak_confirm_ticks,
+            yield_confirm_ticks=yield_confirm_ticks,
+            fallback_ticks=fallback_ticks,
+        )
 
         if evt_id == EVT_LISTENING:
             pred_act = ACT_SPEAK if ACT_SPEAK in ticks else (ACT_LISTEN if ACT_LISTEN in ticks else (ticks[-1] if ticks else ACT_IDLE))
