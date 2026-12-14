@@ -69,8 +69,9 @@ class GuardConfig:
     # Why a cap: an open span grows by 25 tokens/s and `n_ctx` does not.
     max_listen_seconds: float = 45.0  # 0 disables
     recovery_history_turns: int = 6
-    # Uses the silence threshold above; the CLI turns it on.
+    # Both use the silence threshold above; the CLI turns them on.
     playing_silence_guard: bool = False  # a silent tick never yields the playback
+    in_gen_silence_skip: bool = False  # no P0-3 probe on silence while a reply is written
 
 
 class ListeningGuard:
@@ -420,8 +421,11 @@ def create_app(
             guard.reset()
             await _send_json({"type": "session.recovered", "during": during})
 
+        in_gen_voiced = True  # whether the PCM last popped mid-generation holds any sound
+
         def _pop_in_gen_pcm() -> np.ndarray | None:
             """Hand whole 240 ms steps to the P0-3 probe; a partial step stays queued."""
+            nonlocal in_gen_voiced
             with in_gen_pcm_lock:
                 if not in_gen_pcm_queue:
                     return None
@@ -430,8 +434,8 @@ def create_app(
                 usable = arr.size - arr.size % STEP_SAMPLES
                 if usable < arr.size:
                     in_gen_pcm_queue.append(arr[usable:])
-                for start in range(0, usable, STEP_SAMPLES):
-                    guard.observe(arr[start : start + STEP_SAMPLES])
+                silent = [guard.observe(arr[start : start + STEP_SAMPLES]) for start in range(0, usable, STEP_SAMPLES)]
+                in_gen_voiced = not all(silent)
                 return arr[:usable] if usable else None
 
         async def _next_message() -> Any:
@@ -477,6 +481,7 @@ def create_app(
                 gen_res = runtime.session.generate_reply(
                     on_clause=clauses.append,
                     pop_incoming_pcm=_pop_in_gen_pcm,
+                    probe_gate=(lambda _pcm: in_gen_voiced) if runtime.guard_cfg.in_gen_silence_skip else None,
                 )
                 if gen_res.interrupted:
                     # No clause has been sent yet, so the user has heard none of this reply.
@@ -739,6 +744,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     flag = argparse.BooleanOptionalAction
     p.add_argument("--playing-silence-guard", action=flag, default=True, help="Never yield on a silent tick.")
+    p.add_argument("--in-gen-silence-skip", action=flag, default=True, help="No P0-3 probe on silent PCM.")
     return p.parse_args(argv)
 
 
@@ -783,6 +789,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             silence_ticks=args.silence_ticks,
             max_listen_seconds=args.max_listen_seconds,
             playing_silence_guard=args.playing_silence_guard,
+            in_gen_silence_skip=args.in_gen_silence_skip,
         ),
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")

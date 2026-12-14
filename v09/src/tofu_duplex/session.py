@@ -769,6 +769,7 @@ class DuplexSession:
         self,
         on_clause: Callable[[str], None] | None = None,
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
+        probe_gate: Callable[[np.ndarray], bool] | None = None,
     ) -> GenerateResult:
         gen_tokens: list[int] = []
         clause_buf = ""
@@ -838,7 +839,13 @@ class DuplexSession:
                     if new_f:
                         pre_len = len(self._playing_frames)
                         self._playing_frames.extend(new_f)
-                        unprobed_frames.extend(new_f)
+                        if probe_gate is not None and not probe_gate(raw_pcm):
+                            # Why keep the frames but skip the probe: a later probe replays all of
+                            # `_playing_frames`, and silence cannot be a barge-in.
+                            self._note_playing_idle()
+                            unprobed_frames.clear()
+                        else:
+                            unprobed_frames.extend(new_f)
                         if len(unprobed_frames) >= self.cfg.step_frames:
                             # Cache current logits before speculative rollback (`llama_memory_seq_rm` clears KV only).
                             saved_logits = self.engine.get_last_logits()
@@ -863,17 +870,20 @@ class DuplexSession:
         self,
         on_clause: Callable[[str], None] | None = None,
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
+        probe_gate: Callable[[np.ndarray], bool] | None = None,
     ) -> GenerateResult:
         """Decode `ACT_SPEAK (12)` (P0-1) and sample reply text with optional P0-3 probes.
 
         Option C samples straight from the sealed generation prompt: no control token is decoded.
+        `probe_gate` is asked about the PCM popped mid-generation; `False` keeps the audio without
+        spending a P0-3 probe on it.
         """
         if self.engine.in_audio_span:
             raise RuntimeError("Audio span must be closed at probe tail before calling generate_reply()")
         self._reset_playing_speech()
         if self.probe is None:
             self._decode_tokens([ACT_SPEAK], compute_last_logits=True)
-        return self._generate_tokens_loop(on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm)
+        return self._generate_tokens_loop(on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm, probe_gate=probe_gate)
 
     def enter_playing(
         self,
