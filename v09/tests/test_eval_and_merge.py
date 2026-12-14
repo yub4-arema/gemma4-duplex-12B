@@ -612,7 +612,6 @@ def test_replay_keeps_every_audio_history_turn_as_embeddings(tmp_path: Path, evt
         ambient_target_seconds=0.0,
         speak_confirm_ticks=speak_confirm,
     )
-    assert report["samples"][0]["replay_path"] == "session"
     assert engine.violations == [] and engine.literal_pad_decodes == 0
     blocks = engine.audio_blocks()
     # Two spoken history turns plus the live clip; the silence used to commit text turns is gone.
@@ -621,7 +620,7 @@ def test_replay_keeps_every_audio_history_turn_as_embeddings(tmp_path: Path, evt
     assert _span_event(engine) == evt_id
 
 
-def test_replay_of_playback_without_history_runs_on_the_engine(tmp_path: Path) -> None:
+def test_replay_of_playback_without_history_starts_the_session_playing(tmp_path: Path) -> None:
     _write_tone_wav(tmp_path / "now.wav", 12, 3)
     record = {"id": "p", "evt_id": EVT_PLAYING, "action_id": ACT_IDLE, "audio_path": "now.wav", "history": []}
     engine = _StrictReplayEngine()
@@ -629,7 +628,7 @@ def test_replay_of_playback_without_history_runs_on_the_engine(tmp_path: Path) -
         engine, [record], v09_root=tmp_path, decision_bias={}, ambient_target_seconds=0.0
     )
     sample = report["samples"][0]
-    assert (sample["replay_path"], sample["pred_action"], sample["n_ticks"]) == ("engine", ACT_IDLE, 2)
+    assert (sample["pred_action"], sample["n_ticks"]) == (ACT_IDLE, 2)
     assert engine.violations == [] and _span_event(engine) == EVT_PLAYING
     assert [len(b) for b in engine.audio_blocks()] == [12]
     assert sum(kind == AUDIO for kind, _ in engine.slots) == 12

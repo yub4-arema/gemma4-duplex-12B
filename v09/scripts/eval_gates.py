@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
@@ -441,7 +441,9 @@ def _prime_session(
     """
     turns = _history_turns(history)
     if playing and not turns:
-        raise ValueError("DuplexSession cannot enter playback without a turn to commit")
+        sess = DuplexSession(engine=engine, system_text=system_text, cfg=cfg, seed=seed)
+        sess.start(playing=True)
+        return sess
     live_from = next((i for i, t in enumerate(turns) if t.user_text is None), len(turns))
     if playing:
         live_from = min(live_from, len(turns) - 1)
@@ -463,30 +465,6 @@ def _prime_session(
         if not (playing and i == len(turns) - 1):
             sess.transition_playing_to_listening(spoken_prefix=turn.ai_text, triggered_by_yield=False)
     return sess
-
-
-def _probe_playing_without_history(
-    engine: Any, system_text: str, chunks: Sequence[np.ndarray], seed: int
-) -> Iterator[np.ndarray]:
-    """Yield per-tick decision logits for playback that has no prior turn.
-
-    `DuplexSession` cannot express this state (`enter_playing` always appends a history turn, which
-    would change the prompt), so the same probe / rollback cycle runs on the engine directly.
-    """
-    pb = PromptBuilder(engine.tokenize)
-    rng = np.random.default_rng(seed)
-    engine.reset()
-    engine.decode_tokens(pb.build_prefix_ids(system_text, []), compute_last_logits=False)
-    engine.open_audio_span(pb.build_audio_turn_open_ids(EVT_PLAYING))
-    for chunk in chunks:
-        engine.push_audio_pcm(dsp.ensure_comfort_floor(chunk, rng), flush_pad=False)
-        pos, span_tokens = engine.checkpoint(), engine.audio_span_tokens
-        engine.close_audio_span(pb.build_probe_tail_ids(), compute_last_logits=True)
-        logits = engine.get_last_logits()
-        engine.rollback(pos)
-        engine.in_audio_span = True
-        engine.audio_span_tokens = span_tokens
-        yield logits
 
 
 def check_multi_turn_audio_history(
@@ -1058,30 +1036,18 @@ def evaluate_streaming_replay(
         history = rec.get("history") or []
         system_text = rec.get("system_text") or ""
         chunks = _step_chunks(pcm)
-        if evt_id == EVT_PLAYING and not history:
-            replay_path = "engine"
-            logits_stream = _probe_playing_without_history(engine, system_text, chunks, seed=3000 + idx)
-            ticks, latched = _run_streaming_fsm(
-                (pick_decision(lg, PLAYING_ALLOWED, decision_bias) for lg in logits_stream),
-                EVT_PLAYING,
-                speech_onset_confirm_ticks=speech_onset_confirm_ticks,
-                speak_confirm_ticks=speak_confirm_ticks,
-                yield_confirm_ticks=yield_confirm_ticks,
-            )
-        else:
-            replay_path = "session"
-            sess = _prime_session(engine, system_text, history, v09_root, evt_id == EVT_PLAYING, cfg, 3000 + idx)
-            ticks = []
-            for chunk in chunks:
-                res = sess.step_audio(chunk, auto=True)
-                if res is None:
-                    continue
-                ticks.append(res.decision)
-                if evt_id == EVT_LISTENING and res.decision == ACT_SPEAK:
-                    break
-                if evt_id == EVT_PLAYING and res.decision == ACT_YIELD:
-                    break
-            latched = sess.speech_seen_in_playing_span if evt_id == EVT_PLAYING else sess.speech_seen_in_span
+        sess = _prime_session(engine, system_text, history, v09_root, evt_id == EVT_PLAYING, cfg, 3000 + idx)
+        ticks: list[int] = []
+        for chunk in chunks:
+            res = sess.step_audio(chunk, auto=True)
+            if res is None:
+                continue
+            ticks.append(res.decision)
+            if evt_id == EVT_LISTENING and res.decision == ACT_SPEAK:
+                break
+            if evt_id == EVT_PLAYING and res.decision == ACT_YIELD:
+                break
+        latched = sess.speech_seen_in_playing_span if evt_id == EVT_PLAYING else sess.speech_seen_in_span
 
         pred_act = _confirmed_action(evt_id, ticks, latched)
 
@@ -1130,7 +1096,6 @@ def evaluate_streaming_replay(
                 "true_action": true_act,
                 "pred_action": pred_act,
                 "n_ticks": len(ticks),
-                "replay_path": replay_path,
             }
         )
 
@@ -1240,19 +1205,15 @@ def _collect_val_streaming_trajectories(
         system_text = rec.get("system_text") or ""
         chunks = _step_chunks(pcm)
         tick_logits: list[dict[int, float]] = []
-        if evt_id == EVT_PLAYING and not history:
-            for logits in _probe_playing_without_history(engine, system_text, chunks, seed=6000 + idx):
+        sess = _prime_session(
+            engine, system_text, history, v09_root, evt_id == EVT_PLAYING, SessionConfig(), 6000 + idx
+        )
+        for chunk in chunks:
+            # Force ACT_LISTEN so every 240ms tick is probed without dropping or early-stopping.
+            res = sess.step_audio(chunk, force_decision=ACT_LISTEN, auto=False)
+            if res is not None:
+                logits = engine.get_last_logits()
                 tick_logits.append({tid: float(logits[tid]) for tid in DECISION_CLASSES})
-        else:
-            sess = _prime_session(
-                engine, system_text, history, v09_root, evt_id == EVT_PLAYING, SessionConfig(), 6000 + idx
-            )
-            for chunk in chunks:
-                # Force ACT_LISTEN so every 240ms tick is probed without dropping or early-stopping.
-                res = sess.step_audio(chunk, force_decision=ACT_LISTEN, auto=False)
-                if res is not None:
-                    logits = engine.get_last_logits()
-                    tick_logits.append({tid: float(logits[tid]) for tid in DECISION_CLASSES})
 
         trajectories.append(
             {
