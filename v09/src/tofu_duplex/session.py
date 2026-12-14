@@ -769,6 +769,7 @@ class DuplexSession:
         self,
         on_clause: Callable[[str], None] | None = None,
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
+        on_token: Callable[[str], None] | None = None,
         probe_gate: Callable[[np.ndarray], bool] | None = None,
     ) -> GenerateResult:
         gen_tokens: list[int] = []
@@ -815,6 +816,8 @@ class DuplexSession:
             piece = self.engine.token_to_piece(tok, special=False)
             full_pieces.append(piece)
             clause_buf += piece
+            if on_token is not None and piece:
+                on_token(piece)
 
             if has_token_ngram_loop(gen_tokens) or has_sentence_repetition_loop("".join(full_pieces)):
                 _flush_clause(force=True)
@@ -870,20 +873,23 @@ class DuplexSession:
         self,
         on_clause: Callable[[str], None] | None = None,
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
+        on_token: Callable[[str], None] | None = None,
         probe_gate: Callable[[np.ndarray], bool] | None = None,
     ) -> GenerateResult:
         """Decode `ACT_SPEAK (12)` (P0-1) and sample reply text with optional P0-3 probes.
 
         Option C samples straight from the sealed generation prompt: no control token is decoded.
-        `probe_gate` is asked about the PCM popped mid-generation; `False` keeps the audio without
-        spending a P0-3 probe on it.
+        `on_token` gets each sampled piece as it is decoded. `probe_gate` is asked about the PCM
+        popped mid-generation; `False` keeps the audio without spending a P0-3 probe on it.
         """
         if self.engine.in_audio_span:
             raise RuntimeError("Audio span must be closed at probe tail before calling generate_reply()")
         self._reset_playing_speech()
         if self.probe is None:
             self._decode_tokens([ACT_SPEAK], compute_last_logits=True)
-        return self._generate_tokens_loop(on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm, probe_gate=probe_gate)
+        return self._generate_tokens_loop(
+            on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm, on_token=on_token, probe_gate=probe_gate
+        )
 
     def enter_playing(
         self,
@@ -933,6 +939,20 @@ class DuplexSession:
             new_f, self._pending_pcm = _to_floor_frames(initial_playing_pcm, self._pending_pcm, self._rng)
             self._playing_frames.extend(new_f)
             self._push_frames(new_f, observe=True)
+
+    def amend_interrupted_reply(self, spoken_prefix: str) -> bool:
+        """Record what was heard of a reply that P0-3 cut off while it was still being written.
+
+        The session is already listening to the barge-in by then, so the live span is rebuilt on the
+        amended history.
+        """
+        if self.playing or not spoken_prefix or not self.history or self.history[-1].ai_text:
+            return False
+        live = self._suspend_live_state()
+        self._replace_turn(len(self.history) - 1, replace(self.history[-1], ai_text=spoken_prefix))
+        if live is not None:
+            self._restore_live_state(live)
+        return True
 
     def replace_last_user_audio_with_asr(self, asr_text: str) -> bool:
         """Substitute the latest audio-placeholder history turn with finished CPU ASR text."""

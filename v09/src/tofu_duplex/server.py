@@ -10,6 +10,11 @@ cap, and rebuild the session after a failed decode; each trigger is counted in `
 
 A voice reply carries `utterance_id` (`clause`, `reply.done`, `transcript.ready`) and is played back under
 `playback_id = "u<utterance_id>"`; a text turn is played back under the id its `playback.started` names.
+
+With reply streaming (on from the CLI) a voice reply is sent while it is written: `reply.start`, one
+`reply.delta` per token, a `clause` per sentence (the cut rules of Tofu's `sentences.ts`), then `reply.done`.
+A barge-in mid-reply ends it with a `yield` carrying `playback_id` instead; the client answers with
+`playback.stopped` and its `spokenPrefix`.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ import itertools
 import json
 import logging
 from pathlib import Path
+import re
 import threading
 from typing import Any, Callable, Sequence
 import urllib.request
@@ -53,6 +59,54 @@ AsrFn = Callable[[np.ndarray], str]
 EngineOrFactory = AudioEngineLike | Callable[[], AudioEngineLike]
 
 logger = logging.getLogger("tofu_duplex")
+
+_SENTENCE_END_RE = re.compile("[。！？!?\n]")
+_COMPOUND_END = "！？!?"
+_AVATAR_TAG_RE = re.compile(r"\[(?:motion|expr):[^\]]*\]")
+# Why 11: the same threshold as Tofu's `sentences.ts`, so both cut the first sentence alike.
+_FIRST_COMMA_MIN_CHARS = 11
+
+
+class SentenceCutter:
+    """Cut a token stream into the sentences TTS speaks, as Tofu's `lib/live/sentences.ts` does.
+
+    A sentence ends at `。！？!?` or a newline; the first one may also end at a `、` after 11 characters.
+    """
+
+    def __init__(self) -> None:
+        self._pending = ""
+        self._first = True
+
+    def push(self, text: str) -> list[str]:
+        self._pending += text
+        sentences: list[str] = []
+        while self._pending:
+            found = _SENTENCE_END_RE.search(self._pending)
+            punctuation = found.start() if found else -1
+            comma = self._pending.find("、")
+            # Why not count avatar tags: Tofu takes them out before it cuts.
+            early = (
+                self._first
+                and comma >= 0
+                and len(_AVATAR_TAG_RE.sub("", self._pending[:comma])) >= _FIRST_COMMA_MIN_CHARS
+                and (punctuation < 0 or comma < punctuation)
+            )
+            end = comma if early else punctuation
+            if end < 0:
+                break
+            if not early and self._pending[end] in _COMPOUND_END:
+                while end + 1 < len(self._pending) and self._pending[end + 1] in _COMPOUND_END:
+                    end += 1
+            sentence = self._pending[: end + 1].strip()
+            self._pending = self._pending[end + 1 :]
+            if sentence:
+                sentences.append(sentence)
+                self._first = False
+        return sentences
+
+    def flush(self) -> list[str]:
+        rest, self._pending = self._pending.strip(), ""
+        return [rest] if rest else []
 
 
 @dataclass
@@ -330,10 +384,12 @@ def create_app(
     session_cfg: SessionConfig | None = None,
     probe: OptionCProbe | None = None,
     guard_cfg: GuardConfig | None = None,
+    stream_reply: bool = False,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
 
-    `probe` selects Option C; without it decisions are control tokens.
+    `probe` selects Option C; without it decisions are control tokens. `stream_reply` sends a voice
+    reply while it is written instead of after its end.
     """
     runtime = DuplexRuntime(
         engine_factory_or_engine, asr_fn=asr_fn, session_cfg=session_cfg, probe=probe, guard_cfg=guard_cfg
@@ -374,6 +430,7 @@ def create_app(
         recv_task: asyncio.Task[Any] | None = None
         yield_sent = False
         playback_id: str | None = None  # what the client is playing while the session is `playing`
+        cut_off_id: str | None = None  # a streamed reply P0-3 stopped, waiting for what was heard of it
         utterance_ids = itertools.count(1)
         guard = ListeningGuard(runtime.guard_cfg)
 
@@ -414,10 +471,11 @@ def create_app(
 
         async def _recovered(during: str) -> None:
             """The session was rebuilt: forget what was pending on the old one and say so."""
-            nonlocal pcm_buf, yield_sent, playback_id
+            nonlocal pcm_buf, yield_sent, playback_id, cut_off_id
             pcm_buf = np.zeros(0, dtype=np.float32)
             yield_sent = False
             playback_id = None
+            cut_off_id = None
             guard.reset()
             await _send_json({"type": "session.recovered", "during": during})
 
@@ -468,10 +526,35 @@ def create_app(
                     break
             return await job
 
+        async def _forward_stream(
+            pieces: asyncio.Queue[str | None], cutter: SentenceCutter, ids: dict[str, Any], sent: list[str]
+        ) -> int:
+            """Send each piece as it is decoded, and each sentence as it closes; return the next clause index."""
+            index = 0
+            alive = True
+            while (piece := await pieces.get()) is not None:
+                sent.append(piece)
+                if not alive:
+                    continue
+                try:
+                    await _send_json({"type": "reply.delta", "delta": piece, **ids})
+                    for clause in cutter.push(piece):
+                        await _send_json({"type": "clause", "index": index, "text": clause, **ids})
+                        index += 1
+                except (WebSocketDisconnect, RuntimeError):
+                    alive = False  # the disconnect is handled after the generation
+            return index
+
         async def _reply(audio_tokens: int, utt_arr: np.ndarray) -> None:
-            nonlocal pcm_buf, yield_sent, playback_id
-            turn: asyncio.Future[int | None] = asyncio.get_running_loop().create_future()
+            nonlocal pcm_buf, yield_sent, playback_id, cut_off_id
+            loop = asyncio.get_running_loop()
+            turn: asyncio.Future[int | None] = loop.create_future()
             utterance_id = next(utterance_ids)
+            cut_off_id = None
+            pieces: asyncio.Queue[str | None] = asyncio.Queue()
+            cutter = SentenceCutter()
+            stream_ids = {"utterance_id": utterance_id, "playback_id": f"u{utterance_id}"}
+            sent: list[str] = []
             _spawn_asr(utt_arr, turn, utterance_id)
             clauses: list[str] = []
 
@@ -481,10 +564,12 @@ def create_app(
                 gen_res = runtime.session.generate_reply(
                     on_clause=clauses.append,
                     pop_incoming_pcm=_pop_in_gen_pcm,
+                    on_token=(lambda p: loop.call_soon_threadsafe(pieces.put_nowait, p)) if stream_reply else None,
                     probe_gate=(lambda _pcm: in_gen_voiced) if runtime.guard_cfg.in_gen_silence_skip else None,
                 )
                 if gen_res.interrupted:
-                    # No clause has been sent yet, so the user has heard none of this reply.
+                    # Nothing is recorded as heard here: a streaming client reports what it played with
+                    # `playback.stopped`, and without streaming no clause has been sent yet.
                     runtime.session.transition_playing_to_listening(
                         spoken_prefix="",
                         triggered_by_yield=True,
@@ -504,6 +589,11 @@ def create_app(
                 in_gen_pcm_queue.append(pcm_buf)
             turn_id: int | None = None
             guard.reset()
+            forward: asyncio.Task[int] | None = None
+            clause_index = 0
+            if stream_reply:
+                await _send_json({"type": "reply.start", **stream_ids})
+                forward = asyncio.create_task(_forward_stream(pieces, cutter, stream_ids, sent))
             try:
                 result, recovered = await _run_while_receiving(
                     lambda: runtime.run_recovering("reply", _generate_sync)
@@ -511,6 +601,10 @@ def create_app(
                 gen_res, turn_id = result if not recovered else (None, None)
             finally:
                 turn.set_result(turn_id)
+                if forward is not None:
+                    # Every piece was queued before the generation job resolved.
+                    pieces.put_nowait(None)
+                    clause_index = await forward
             # Not reset: what arrived during the generation belongs to the playback or the next span.
             guard.pause()
             with in_gen_pcm_lock:
@@ -525,18 +619,24 @@ def create_app(
                 return
             if gen_res.interrupted:
                 playback_id = None
+                cut_off_id = f"u{utterance_id}" if sent else None
                 await _send_json(
                     {
                         "type": "yield",
                         "reason": "in_gen_barge_in",
                         "text": gen_res.text,
                         "utterance_id": utterance_id,
+                        **({"playback_id": cut_off_id} if cut_off_id else {}),
                     }
                 )
                 return
             playback_id = f"u{utterance_id}"
-            for c_idx, clause in enumerate(clauses):
-                await _send_json({"type": "clause", "index": c_idx, "text": clause, "utterance_id": utterance_id})
+            if stream_reply:
+                for c_idx, clause in enumerate(cutter.flush(), start=clause_index):
+                    await _send_json({"type": "clause", "index": c_idx, "text": clause, **stream_ids})
+            else:
+                for c_idx, clause in enumerate(clauses):
+                    await _send_json({"type": "clause", "index": c_idx, "text": clause, "utterance_id": utterance_id})
             await _send_json(
                 {
                     "type": "reply.done",
@@ -570,6 +670,7 @@ def create_app(
                         pcm_buf = np.zeros(0, dtype=np.float32)
                         yield_sent = False
                         playback_id = None
+                        cut_off_id = None
                         guard.reset()
                         await _send_json(
                             {
@@ -602,6 +703,7 @@ def create_app(
                             await _recovered("playback.started")
                         if accepted:
                             playback_id = wanted or None
+                            cut_off_id = None
                             yield_sent = False
                             guard.reset()
                         await _send_json(
@@ -609,6 +711,21 @@ def create_app(
                         )
                     elif mtype == "playback.stopped":
                         stopped_id = str(data.get("playback_id") or "")
+                        if stopped_id and stopped_id == cut_off_id:
+                            cut_off_id = None
+                            heard_part = str(data.get("spokenPrefix") or data.get("spoken_prefix") or "")
+
+                            def _amend() -> None:
+                                assert runtime.session is not None
+                                runtime.session.amend_interrupted_reply(heard_part)
+
+                            _, recovered = await asyncio.to_thread(
+                                runtime.run_recovering, "playback.stopped", _amend
+                            )
+                            if recovered:
+                                await _recovered("playback.stopped")
+                            await _send_json({"type": "listening.resumed", "carryover_tokens": 0})
+                            continue
                         if stopped_id and stopped_id != playback_id:
                             # A stop for a playback that is already over must not end the current one.
                             await _send_json({"type": "listening.resumed", "carryover_tokens": 0})
@@ -743,6 +860,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--max-listen-seconds", type=float, default=defaults.max_listen_seconds, help="0 disables the span cap."
     )
     flag = argparse.BooleanOptionalAction
+    p.add_argument("--stream-reply", action=flag, default=True, help="Send a voice reply while it is written.")
     p.add_argument("--playing-silence-guard", action=flag, default=True, help="Never yield on a silent tick.")
     p.add_argument("--in-gen-silence-skip", action=flag, default=True, help="No P0-3 probe on silent PCM.")
     return p.parse_args(argv)
@@ -791,6 +909,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             playing_silence_guard=args.playing_silence_guard,
             in_gen_silence_skip=args.in_gen_silence_skip,
         ),
+        stream_reply=args.stream_reply,
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
