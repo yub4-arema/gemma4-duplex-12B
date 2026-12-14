@@ -22,7 +22,7 @@
 
 | 領域 | 正本 | 実装状態 | 検証状態 | 残課題 |
 | --- | --- | --- | --- | --- |
-| ランタイム・FSM・サーバー (`src/tofu_duplex/`) | `01` | 実装済み（欠陥 11+ 件修正中） | 監査テスト CPU 165 pass / 14 欠陥修正を監査確認中 | 監査の `xfail` 解除＋Option C 統合 |
+| ランタイム・FSM・サーバー (`src/tofu_duplex/`) | `01` | 実装・14 欠陥修正・`v09` 統合済み | **CPU 200 passed / 2 skipped / 0 failed / 0 xfailed** | Option C 統合・実機 Gate 0–4 |
 | データ構築・監査 (`scripts/audit_dataset.py`) | `02` | 反テンプレ Hard Blocker（T1〜T6, T10, T11）実装済み | 現行 `duplex_v1` は監査 FAIL（想定どおり遮断） | 機械テンプレ全廃・`long20s`/`idle_playing`/`play_ambig` 刷新 |
 | v09 初回モデル (`run_v09_ep15`) | `03` | 学習・量子化・HF 退避・`gpu02` 撤収完了 | Gate 0/1/2.5 **FAIL**（不採用確定） | 履歴として保持 |
 | v09.1 Option C 検証 (`v09/work/option_c_exp/`) | `01`, `03` | 特徴抽出・プローブ検証スクリプト稼働中 | ブラインド Gate 2.5 計測待ち | 結果を見てプロトコル確定・本番組み込み |
@@ -32,7 +32,7 @@
 
 ## 3. ロードマップ
 
-1. **ランタイム確定（進行中）**: 監査ワーカーの 14 欠陥修正確認と `xfail` 解除、FSM・サーバー回帰テスト全 PASS を `v09` へ統合。
+1. **ランタイム確定（完了）**: Maker/Auditor 分離で 14 件のランタイム欠陥修正＋FSM/サーバー回帰テスト（200 passed / 0 failed）を `v09` へ統合済み。
 2. **Option C 採否判定（進行中）**: 凍結 Gemma 4 12B QAT 隠れ状態プローブのブラインド Gate 2.5 結果で Option C 本番採用か Option B 検証かを確定し、`01` のプロトコル正本を固定。
 3. **データ刷新と監査通過**: 機械テンプレを全廃し、LLM（コスト効率の高い Web Gemini Task を主力候補とし、作成元は限定しない）または人間・実コーパスで `listen_long20s`・`idle_playing`・対照 `EVT_PLAYING` 等を刷新、`audit_dataset.py` 全 Hard Blocker PASS を確認。
 4. **Gate 0–3 合格＆音声実聴レビュー**: 採用モデルで Gate 0–3 を全 PASS させ、音声実聴レビューパックで人間感覚の自然さを最終確認。

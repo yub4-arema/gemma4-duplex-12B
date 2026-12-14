@@ -49,11 +49,11 @@ Option B / 修正版 Option A を採用する場合、および現行回帰テ�
    - 発話内容・相槌 vs 割り込み・言いよどみ判定は引き続き Gemma 側が担う（まずは実用ベースラインを確実に達成し、将来的に純モデル側へ寄せる）。
 2. **非対称ヒステリシス（`LISTENING` / `PLAYING` 共通原則）**:
    - 単発ティックのブレによる誤遷移を防ぐため、方向別に連続確認回数（`speech_onset_confirm_ticks` / `speak_confirm_ticks` / `yield_confirm_ticks`）を適用する。
-   - 無音→発話開始（`IDLE -> LISTEN`）や再生中の未確定 1 ティックノイズは即発話扱いせず、明確な高確信度割り込みや発話終了時は低遅延で遷移させる。
+   - 聴取中・再生中とも、`speech_onset_confirm_ticks` 未満の単発ノイズは最初の `ACT_IDLE` で即失効する。再生終了時点で継続中のランのみ `_listen_onset_streak` へ持ち越し、聴取再開後の連続確認へ引き継ぐ（S7 確定仕様）。
    - `LISTENING` だけでなく `PLAYING` および生成中プローブ（P0-3）にも一貫してヒステリシスを適用する。
 3. **P0-3（生成中の割り込み盲目区間解消）**:
    - 音声応答の最大長を `max_voice_tokens = 128`（Tofulive 2〜3 文＋タグ）に制限する。
-   - 生成中に新規音声が 240ms 溜まった境界で `gen_pos` を退避し、一時的に `EVT_PLAYING` プローブで `{LISTEN, YIELD, IDLE}` を判定する。`YIELD` 確定なら生成を中断、`LISTEN/IDLE` なら `rollback(gen_pos)` で生成を継続する。
+   - 生成中に新規音声が 240ms 溜まった文節境界（および 8 トークン周期）で `gen_pos` を退避し、一時的に `EVT_PLAYING` プローブで `{LISTEN, YIELD, IDLE}` を判定する。`YIELD` 確定なら生成を中断、`LISTEN/IDLE` なら `rollback(gen_pos)` で生成を継続する。
    - ※ 現 `server.py` は生成完了後に clause を送出する実装のため、逐次文節配信へ移行する際は `playback.stopped` の `spokenPrefix` と履歴整合を合わせる。
 4. **P0-4（`IDLE` によるユーザー発話消去ガード）**:
    - 現音声スパン内で発話開始が確定（`speech_seen_in_span == True`）した後は `drop_idle_span(lookback=480ms)` を禁止する。
@@ -65,7 +65,7 @@ Option B / 修正版 Option A を採用する場合、および現行回帰テ�
 ### 非同期 ASR・PCM キャリーオーバー・KV 整合
 - **投機的非同期 CPU ASR**: 発話終了時に裏スレッドで CPU `qwen3-asr-1.7b:q6_k` を走らせ、各ジョブに一意なターン ID を紐付けて該当ターンのみを安全に置換し、`transcript.ready` を返す。再生中の未確定音声は ASR 入力（`utterance_pcm`）へ混ぜない。
 - **生音声 KV の保護**: 履歴トリムや `enter_playing` 時に音声ターンを `AUDIO_PAD` 平文へ再デコードして音声内容を消失させてはならない。一意な音声 ID で KV スロットとフレームを対応付ける。
-- **PCM キャリーオーバー**: `PLAYING -> LISTENING` 遷移時に再生中スパンで発話が検知されていた場合、該当 PCM を `LISTENING` へ引き継ぐ。`YIELD` 直後の初回プローブは `{ACT_SPEAK, ACT_LISTEN}` に限定し `IDLE` を禁止する。
+- **PCM キャリーオーバー**: `PLAYING -> LISTENING` 遷移時に再生中スパンで発話が確定していた場合、onset の 480ms 前（プリロール）から該当 PCM を `LISTENING` へ引き継ぐ。`YIELD` 直後の初回プローブは `{ACT_SPEAK, ACT_LISTEN}` に限定し `IDLE` を禁止する。
 - **LCP KV 再利用**: `n_ctx = 8192` とし、静的システムプロンプト＋不変履歴を KV 上で再利用する。
 
 ### 将来拡張予約（`v09.2`）
