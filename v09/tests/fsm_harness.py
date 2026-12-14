@@ -3,6 +3,10 @@
 The fake keeps one entry per KV position and remembers *which* audio frame sits there, so a test
 can tell apart a real audio embedding, a literal `AUDIO_PAD_ID` text token, and audio that belongs
 to another turn. The reference model is written from `v09/docs/01` and never reads session state.
+
+Onset rule, listening and playback alike: speech latches only after `onset` consecutive non-idle
+ticks (or a confirmed YIELD). A shorter run expires on the first IDLE. A run still in progress when
+playback stops does not latch by itself; it continues into listening.
 """
 
 from __future__ import annotations
@@ -249,18 +253,23 @@ class Ref:
     followup: bool = False
     heard_playing: bool = False
     asr_done: bool = True
+    play_run: int = 0
+    confirmed: bool = False  # speech heard during playback passed the onset rule
 
     def tick(self, act: int, p: Params) -> tuple["Ref", int, bool, bool]:
         """Return `(next_state, returned_decision, dropped_idle, fallback_speak)`."""
-        if self.mode == "play":
-            if act == ACT_LISTEN:
-                return replace(self, yield_run=0, heard_playing=True), ACT_LISTEN, False, False
+        if self.mode in ("play", "yielded"):
+            # After a YIELD the session keeps listening until the client confirms the stop.
             if act == ACT_IDLE:
-                return replace(self, yield_run=0), ACT_IDLE, False, False
-            run = self.yield_run + 1
-            if run < p.yield_:
-                return replace(self, yield_run=run, heard_playing=True), ACT_LISTEN, False, False
-            return replace(self, mode="yielded", yield_run=0, heard_playing=True), ACT_YIELD, False, False
+                return replace(self, yield_run=0, play_run=0), ACT_IDLE, False, False
+            run = min(self.play_run + 1, p.onset)
+            s = replace(self, heard_playing=True, play_run=run, confirmed=self.confirmed or run >= p.onset)
+            if act == ACT_LISTEN:
+                return replace(s, yield_run=0), ACT_LISTEN, False, False
+            streak = self.yield_run + 1
+            if streak < p.yield_:
+                return replace(s, yield_run=streak), ACT_LISTEN, False, False
+            return replace(s, mode="yielded", yield_run=0, confirmed=True), ACT_YIELD, False, False
 
         s = replace(self, followup=False)
         if act == ACT_LISTEN:
@@ -315,13 +324,15 @@ class Harness:
     def actions(self) -> list[str]:
         r = self.ref
         if r.mode == "spoken":
-            return ["reply"]
+            return ["reply", "text"]
         if r.mode == "yielded":
-            return ["stop_yield", "stop_yield_trunc"]
-        if r.mode == "play":
+            acts = ["L", "I", "Y", "stop_yield", "stop_yield_trunc"]
+        elif r.mode == "play":
             acts = ["L", "I", "Y", "stop", "stop_trunc"]
         else:
             acts = ["L", "S"] if r.followup else ["L", "I", "S"]
+            acts += ["dup_stop", "dup_stop_yield"]
+        acts.append("text")
         return acts if r.asr_done else acts + ["asr"]
 
     def apply(self, action: str, check: bool = True) -> None:
@@ -329,6 +340,18 @@ class Harness:
             self._tick(_TICKS[action])
         elif action == "reply":
             self._reply()
+        elif action == "text":
+            # A `/v1/judge` turn borrows the KV; `check` then requires the live stream to be back.
+            was_open = self.engine.in_audio_span
+            self.session.generate_text_turn("コメ")
+            # A YIELD awaiting its stop leaves the probe tail seated; the rebuild reopens the span.
+            assert self.engine.in_audio_span is (was_open or self.ref.mode == "yielded")
+        elif action.startswith("dup_stop"):
+            before = list(self.engine.slots)
+            pushed = self.session.transition_playing_to_listening(
+                spoken_prefix="x", triggered_by_yield=action.endswith("yield")
+            )
+            assert pushed == 0 and self.engine.slots == before
         elif action == "asr":
             assert self.session.replace_last_user_audio_with_asr("も") is True
             self.turns[-1].replaced = True
@@ -342,6 +365,8 @@ class Harness:
         nxt, want_dec, want_drop, want_fallback = self.ref.tick(act, self.p)
         engine = self.engine
         before = list(engine.slots)
+        if not engine.in_audio_span:  # resuming after a YIELD: the probe tail is rewound first
+            before = before[: -len(self.session.prompt.build_probe_tail_ids())]
         pushed_from = len(engine.push_log)
         engine.decisions.append(act)
         self.counter += 1
@@ -355,7 +380,7 @@ class Harness:
         )
         assert res.raw_decision == act
 
-        if self.ref.mode == "play":
+        if self.ref.mode in ("play", "yielded"):
             pre = len(self.playing)
             self.playing += new
             if act in (ACT_LISTEN, ACT_YIELD) and self.onset is None:
@@ -363,7 +388,7 @@ class Harness:
         self.span += new
         if want_drop:
             self.span = self.span[-self.p.lookback :]
-        closed = nxt.mode in ("spoken", "yielded")
+        closed = nxt.mode == "spoken" or want_dec == ACT_YIELD
         assert engine.in_audio_span is (not closed)
         if not closed:
             parts = self.p.max_span
@@ -396,7 +421,12 @@ class Harness:
         )
         assert pushed == len(carry)
         self.span, self.playing, self.onset = list(carry), [], None
-        self.ref = Ref(latched=by_yield or bool(carry), followup=by_yield, asr_done=self.ref.asr_done)
+        self.ref = Ref(
+            latched=by_yield or self.ref.confirmed,
+            onset_run=self.ref.play_run,
+            followup=by_yield,
+            asr_done=self.ref.asr_done,
+        )
 
     def check(self) -> None:
         engine = self.engine

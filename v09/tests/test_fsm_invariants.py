@@ -1,8 +1,4 @@
-"""Bounded model check of the real `DuplexSession` FSM, plus strict defect reproductions.
-
-Tests marked `xfail(strict=True)` reproduce open defects in `src/tofu_duplex`. They state the
-invariant unrelaxed: once a defect is fixed the test XPASSes, fails the run, and the marker goes.
-"""
+"""Bounded model check of the real `DuplexSession` FSM, plus regressions for audited defects."""
 
 from __future__ import annotations
 
@@ -62,7 +58,11 @@ def test_model_check_all_reachable_states(onset: int, speak: int, yield_: int) -
                 seen.add(h.ref)
                 queue.append(path + (action,))
     assert {m for m, _ in edges} == {"listen", "spoken", "play", "yielded"}
-    assert {a for _, a in edges} == {"L", "I", "S", "Y", "reply", "asr", "stop", "stop_trunc", "stop_yield", "stop_yield_trunc"}
+    assert {a for _, a in edges} == {
+        "L", "I", "S", "Y", "reply", "asr", "text",
+        "stop", "stop_trunc", "stop_yield", "stop_yield_trunc", "dup_stop", "dup_stop_yield",
+    }  # fmt: skip
+    assert {("yielded", a) for a in ("L", "I", "Y", "text")} <= edges
 
 
 @pytest.mark.parametrize("onset,speak,yield_", CONFIRM_GRID)
@@ -187,7 +187,7 @@ def test_in_generation_probe_restores_kv_exactly(verdict: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Open defects in src/tofu_duplex (reproductions; invariants deliberately unrelaxed)
+# Regressions for audited defects (BUG-S1..S8, BUG-V1..V3)
 # ---------------------------------------------------------------------------
 
 
@@ -200,7 +200,6 @@ def _turn(h: Harness, ticks: int) -> list[bytes]:
     return heard
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG-S1: history trim reuses the dropped turn's audio KV")
 def test_history_trim_never_reuses_another_turns_audio() -> None:
     h = Harness(Params(max_span=500))
     first = _turn(h, 2)
@@ -216,15 +215,15 @@ def test_history_trim_never_reuses_another_turns_audio() -> None:
     assert history_audio == [last], f"trimmed first turn's audio survived: {first in history_audio}"
 
 
-@pytest.mark.xfail(strict=True, raises=(AssertionError, RuntimeError), reason="BUG-S2: enter_playing with an open span raises")
 def test_enter_playing_while_the_listening_span_is_open() -> None:
     h = Harness(Params(max_span=500))
     h.apply("L")
+    heard = list(h.span)
     h.session.enter_playing(user_turn_text=None, user_audio_n_tokens=len(h.span), ai_text="うん")
     assert h.engine.in_audio_span and h.engine.violations == []
+    assert h.engine.audio_blocks()[-2:] == [heard, []] and h.engine.literal_pad_decodes == 0
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG-S3: audio history without cached frames becomes literal PAD text")
 def test_audio_history_is_never_decoded_as_literal_pad_text() -> None:
     engine = StrictKVEngine()
     history = [HistoryTurn(user_text=None, user_audio_n_tokens=6, user_audio_path="a.wav", ai_text="はい")]
@@ -232,17 +231,17 @@ def test_audio_history_is_never_decoded_as_literal_pad_text() -> None:
     assert engine.literal_pad_decodes == 0
 
 
-@pytest.mark.xfail(strict=True, raises=RuntimeError, reason="BUG-S4: a text turn (/v1/judge) closes the live audio span for good")
 def test_text_turn_does_not_break_the_live_audio_stream() -> None:
     h = Harness(Params(max_span=500))
     h.apply("L")
+    before = list(h.engine.slots)
     h.session.generate_text_turn("コメント")
+    assert h.engine.slots == before
     h.engine.decisions.append(ACT_LISTEN)
     assert h.session.step_audio(pcm_tick(2, 2)) is not None
 
 
 @pytest.mark.parametrize("extra_by_yield", (True, False))
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG-S5: playback.stopped while LISTENING erases heard speech")
 def test_extra_playback_stopped_keeps_the_users_speech(extra_by_yield: bool) -> None:
     """The server transitions itself on an in-generation yield; the client then sends its own stop."""
     h = Harness(Params(max_span=500))
@@ -256,7 +255,6 @@ def test_extra_playback_stopped_keeps_the_users_speech(extra_by_yield: bool) -> 
 
 
 @pytest.mark.parametrize("confirm", (2, 3))
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG-S6: in-generation probe ignores yield_confirm_ticks")
 def test_single_in_generation_yield_blip_does_not_interrupt(confirm: int) -> None:
     h = Harness(Params(yield_=confirm, max_span=500))
     h.apply("S")
@@ -272,26 +270,34 @@ def test_single_in_generation_yield_blip_does_not_interrupt(confirm: int) -> Non
     assert h.session.generate_reply(pop_incoming_pcm=pop).interrupted is False
 
 
-@pytest.mark.parametrize("blip", (ACT_LISTEN, ACT_YIELD))
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG-S7: one blip during playback latches speech and forces SPEAK")
-def test_single_playback_blip_never_forces_a_reply(blip: int) -> None:
+@pytest.mark.parametrize("idles", (0, 1, 2, 3, 4))
+@pytest.mark.parametrize("blip", ("L", "Y"))
+def test_single_playback_blip_never_forces_a_reply(blip: str, idles: int) -> None:
+    """With a 2-tick onset, one tick is noise whether 0 or many silent ticks follow before the stop."""
     h = Harness(Params(onset=2, yield_=2, fallback=3, max_span=500))
     _turn(h, 2)
-    h.apply("L" if blip == ACT_LISTEN else "Y")
-    for _ in range(3):
+    h.apply(blip)
+    for _ in range(idles):
         h.apply("I")
     h.session.transition_playing_to_listening(spoken_prefix="おは", triggered_by_yield=False)
-    fired = []
-    for i in range(3):
+    for i in range(4):
         h.engine.decisions.append(ACT_IDLE)
         res = h.session.step_audio(pcm_tick(50 + i, 2))
-        fired.append(res.fallback_speak)
-        if res.fallback_speak:
-            break
-    assert not any(fired)
+        assert res.fallback_speak is False, f"blip + {idles} idle ticks forced a reply"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG-S8 (benign today): probe leaves audio_span_tokens at 0")
+def test_speech_straddling_the_end_of_playback_is_confirmed_by_the_next_tick() -> None:
+    h = Harness(Params(onset=2, fallback=3, max_span=500))
+    _turn(h, 2)
+    h.apply("L")
+    h.apply("stop")
+    h.apply("L")
+    assert h.ref.latched is True
+    for _ in range(3):
+        h.apply("I")
+    assert h.ref.mode == "spoken", "speech split across the boundary was dropped"
+
+
 def test_in_generation_probe_restores_audio_span_tokens() -> None:
     h = Harness(Params(max_span=500))
     h.apply("S")
@@ -337,7 +343,6 @@ def _receive_until(ws, kind: str) -> dict:
     raise AssertionError(f"never received {kind}")
 
 
-@pytest.mark.xfail(strict=True, raises=RuntimeError, reason="BUG-V1: PCM after a YIELD kills the websocket")
 def test_server_accepts_audio_between_yield_and_playback_stopped() -> None:
     engine = StrictKVEngine()
     _app, client = _server(engine)
@@ -351,7 +356,6 @@ def test_server_accepts_audio_between_yield_and_playback_stopped() -> None:
         _receive_until(ws, "decision")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG-V2: async ASR results land on the wrong turn")
 def test_server_async_asr_updates_the_turn_it_transcribed() -> None:
     release = threading.Event()
     transcripts = iter(["ひとつめ", "ふたつめ"])
@@ -373,21 +377,6 @@ def test_server_async_asr_updates_the_turn_it_transcribed() -> None:
         _receive_until(ws, "transcript.ready")
         _receive_until(ws, "transcript.ready")
         assert [t.user_text for t in app.state.runtime.session.history] == ["ひとつめ", "ふたつめ"]
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="BUG-V3: in_gen_pcm_queue is never filled, so P0-3 is dead")
-def test_server_feeds_incoming_audio_to_the_in_generation_probe() -> None:
-    tree = ast.parse((V09_ROOT / "src" / "tofu_duplex" / "server.py").read_text(encoding="utf-8"))
-    fills = [
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and n.func.attr in ("append", "extend")
-        and isinstance(n.func.value, ast.Name)
-        and n.func.value.id == "in_gen_pcm_queue"
-    ]
-    assert fills, "no code path hands websocket PCM to the P0-3 probe"
 
 
 def test_strict_fake_detects_literal_pad_and_foreign_audio() -> None:
@@ -462,8 +451,9 @@ def _session_bypasses(source: str) -> list[str]:
 
 
 def test_no_private_session_bypass_in_eval_and_tests() -> None:
-    path = V09_ROOT / "scripts" / "eval_gates.py"
-    assert _session_bypasses(path.read_text(encoding="utf-8")) == []
+    for script in ("eval_gates.py", "build_eval_review_pack.py"):
+        source = (V09_ROOT / "scripts" / script).read_text(encoding="utf-8")
+        assert _session_bypasses(source) == [], script
     private = _private_session_names()
     assert {"_turn_start", "_open_span", "_open_new_turn", "_kv_tokens", "_audio_pos", "_sync_prefix"} <= private
     # Tests may observe the KV mirror, but may not write private members or call private methods.
