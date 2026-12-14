@@ -9,7 +9,7 @@
 | 項目 | 仕様（実モデル GGUF / `modeling_gemma4_unified.py` 確認値） | 運用上の制約 |
 | --- | --- | --- |
 | 音声入力 | `16 kHz` モノラル float32、**640 サンプル = 40 ms（25 tok/s）** | 外部音声エンコーダなし。毎フレーム `RMSNorm(640, eps=1e-6) -> Linear(640, 3840)`。全 48 層で音声意味を処理する |
-| 因果性 | 音声・テキストともに全 48 層で**完全因果マスク**（双方向は画像のみ） | 240ms（6 フレーム）ごとの連続 KV 追記が一括入力と一致する |
+| 因果性 | 音声・テキストともに全 48 層で**完全因果マスク**（双方向は画像のみ） | 240ms（6 フレーム）ごとの連続追記で `mmproj` 入力は一括入力と一致（cos ≥ 0.999999、文字起こし一致）。ただし 48 層出力の隠れ状態は入力の `3e-7` 程度の丸め誤差で 5〜17% 揺れる（ログ 16） |
 | Attention | 40 層 SWA（`sliding_window=1024`, KV 8 heads×256）+ 8 層 Global（`kv_heads=1, dim=512, k_eq_v=True`） | `llama_memory_seq_rm` 巻き戻しには `swa_full=True` が必須 |
 | 音声長上限 | 単一 `<\|audio>...<audio\|>` が 30 秒（750 tok）超で崩壊 | 20 秒（500 tok）で `<audio\|><\|audio>` 分割を自動挿入 |
 | 配置順 | テキストが音声より**前**（後置きで認識精度低下） | `user` ターン先頭にテキスト、その後ろに音声を配置 |
@@ -20,7 +20,7 @@
 
 ### 2.1 第 1 候補: Option C ネイティブプロトコル（検証完了後に正本確定）
 - **KV 内は 100% 純正 Gemma 4 フォーマット**: `<EVT_*>`・`<ACT_*>` 等の独自制御トークンを KV に一切挿入せず、`ACT_SPEAK (12)` デコードや `<unused>` トークン型パッチも不要にする。
-- **240ms 判定**: `llama.dll` から取得した最新ティックの隠れ状態埋め込み（＋再生状態フラグ等のコンテキスト）を軽量因果プローブへ入力し、`{ACT_IDLE, ACT_LISTEN, ACT_SPEAK, ACT_YIELD}`（および `v09.2` 予約枠 `ACT_BACKCHANNEL`）を出力する。
+- **240ms 判定**: `llama.dll` から取得した最新 6 フレームの隠れ状態埋め込み（`pool6_mean_last`）を軽量因果プローブ（純 NumPy）へ入力し、現在の状態（`LISTENING` / `PLAYING`）に応じた出力ヘッドで `{ACT_IDLE, ACT_LISTEN, ACT_SPEAK, ACT_YIELD}`（および `v09.2` 予約枠 `ACT_BACKCHANNEL`）を出力する。
 - **応答生成**: `ACT_SPEAK` 確定後は、そのまま凍結純正 Gemma 4 12B が通常どおり日本語応答・Tofulive タグを生成する。
 
 ### 2.2 レガシー／フォールバック契約: 制御トークン整数 ID（Option A / B 用）
@@ -44,9 +44,12 @@ Option B / 修正版 Option A を採用する場合、および現行回帰テ�
 
 ## 3. 2 状態 FSM・前段ゲート・ヒステリシス・P0 修正
 
-1. **軽量 RMS / CPU VAD 前段ゲート（v09.1 正式採用）**:
-   - 240ms プローブ前段に **VRAM 0 MiB・レイテンシ `< 2ms`** の RMS 下限＋軽量 CPU VAD ゲートを配置し、完全無音区間（例: `-48 dBFS` の T01 コールドスタート）での `ACT_LISTEN` / `ACT_YIELD` / `ACT_SPEAK` 誤発火を遮断する。
-   - 発話内容・相槌 vs 割り込み・言いよどみ判定は引き続き Gemma 側が担う（まずは実用ベースラインを確実に達成し、将来的に純モデル側へ寄せる）。
+1. **軽量 RMS 無音ガード（`server.py` `ListeningGuard`）**:
+   - CPU VAD は未導入で、`server.py` の適応 RMS しきい値（`clamp(直近 30 秒中央値 + 6 dB, -48, -38) dBFS`）による 4 種のガードを実装している（CLI 既定で有効）：
+     - 聴取中：無音が 10 ティック（2.4 秒）連続または聴取スパンが 45 秒上限に達したら強制終了（発話あり＋有音 2 ティックなら `ACT_SPEAK`、なければ `ACT_IDLE`）。
+     - 発話開始前：無音が 2 ティック連続かつ未発話なら、プローブの `ACT_LISTEN` を `ACT_IDLE` 扱いにして発話ラッチも解除（無音 `speaking` 固着防止）。
+     - 再生中（`playing_silence_guard`）：無音ティックでは `ACT_YIELD` を出さず `ACT_IDLE` 扱い。
+     - 生成中（`in_gen_silence_skip`）：生成中に届いた無音では P0-3 プローブを省く。
 2. **非対称ヒステリシス（`LISTENING` / `PLAYING` 共通原則）**:
    - 単発ティックのブレによる誤遷移を防ぐため、方向別に連続確認回数（`speech_onset_confirm_ticks` / `speak_confirm_ticks` / `yield_confirm_ticks`）を適用する。
    - 聴取中・再生中とも、`speech_onset_confirm_ticks` 未満の単発ノイズは最初の `ACT_IDLE` で即失効する。再生終了時点で継続中のランのみ `_listen_onset_streak` へ持ち越し、聴取再開後の連続確認へ引き継ぐ（S7 確定仕様）。
@@ -54,7 +57,7 @@ Option B / 修正版 Option A を採用する場合、および現行回帰テ�
 3. **P0-3（生成中の割り込み盲目区間解消）**:
    - 音声応答の最大長を `max_voice_tokens = 128`（Tofulive 2〜3 文＋タグ）に制限する。
    - 生成中に新規音声が 240ms 溜まった文節境界（および 8 トークン周期）で `gen_pos` を退避し、一時的に `EVT_PLAYING` プローブで `{LISTEN, YIELD, IDLE}` を判定する。`YIELD` 確定なら生成を中断、`LISTEN/IDLE` なら `rollback(gen_pos)` で生成を継続する。
-   - ※ 現 `server.py` は生成完了後に clause を送出する実装のため、逐次文節配信へ移行する際は `playback.stopped` の `spokenPrefix` と履歴整合を合わせる。
+   - CLI 起動時は `stream_reply=True` となり、生成中に `reply.start` → トークンごとの `reply.delta` → Tofu `sentences.ts` 準拠（1 文目は動作タグ除外 11 文字以降の `、` または `[。！？!?\n]`、2 文目以降は `[。！？!?\n]`）の逐次 `clause` → `reply.done` を配信する。割り込み停止時はクライアントから `playback.stopped` の `spokenPrefix` を受けて履歴を整合させる。
 4. **P0-4（`IDLE` によるユーザー発話消去ガード）**:
    - 現音声スパン内で発話開始が確定（`speech_seen_in_span == True`）した後は `drop_idle_span(lookback=480ms)` を禁止する。
    - 発話確定後に `ACT_IDLE` が `post_speech_idle_fallback_ticks`（既定 10 ティック = 2.4 秒）連続したら `ACT_SPEAK` へフォールバックする。
@@ -65,7 +68,7 @@ Option B / 修正版 Option A を採用する場合、および現行回帰テ�
 ### 非同期 ASR・PCM キャリーオーバー・KV 整合
 - **投機的非同期 CPU ASR**: 発話終了時に裏スレッドで CPU `qwen3-asr-1.7b:q6_k` を走らせ、各ジョブに一意なターン ID を紐付けて該当ターンのみを安全に置換し、`transcript.ready` を返す。再生中の未確定音声は ASR 入力（`utterance_pcm`）へ混ぜない。
 - **生音声 KV の保護**: 履歴トリムや `enter_playing` 時に音声ターンを `AUDIO_PAD` 平文へ再デコードして音声内容を消失させてはならない。一意な音声 ID で KV スロットとフレームを対応付ける。
-- **PCM キャリーオーバー**: `PLAYING -> LISTENING` 遷移時に再生中スパンで発話が確定していた場合、onset の 480ms 前（プリロール）から該当 PCM を `LISTENING` へ引き継ぐ。`YIELD` 直後の初回プローブは `{ACT_SPEAK, ACT_LISTEN}` に限定し `IDLE` を禁止する。
+- **PCM キャリーオーバー**: `PLAYING -> LISTENING` 遷移時に、**`YIELD` で停止した場合、または再生終了時点で発話が継続中（`confirmed and play_run > 0`）の場合のみ** onset の 480ms 前（プリロール）から該当 PCM を `LISTENING` へ引き継ぐ。再生中に `IDLE` へ戻って終わった相槌は持ち越さず、持ち越しがない場合は `server.py` 側も `guard.reset()` する。`YIELD` 直後の初回プローブは `{ACT_SPEAK, ACT_LISTEN}` に限定し `IDLE` を禁止する。
 - **LCP KV 再利用**: `n_ctx = 8192` とし、静的システムプロンプト＋不変履歴を KV 上で再利用する。
 
 ### 将来拡張予約（`v09.2`）
@@ -96,3 +99,4 @@ Option B / 修正版 Option A を採用する場合、および現行回帰テ�
 - **単一 12B サーバー構成 (`:8083`)**: `duplexMode` 有効時は `llama-server` (`:8082`) と GPU ASR (`:8091`) を起動せず、`tofu-duplex`（WebSocket `/v1/duplex` + HTTP `/v1/judge`）が音声対話とコメント/手動/トピック応答の両方を担う。既存構成はフラグで即時切り戻し可能に保つ。
 - **タグ互換性**: カスタム二値タグトークンは追加せず、既存の `[motion:<name>]`・Irodori-TTS v5 声タグ・`[skip]` をそのまま生成させ、`Tofu/apps/aituber/lib/live/tags.ts` と `createSentenceCutter()` → `speechcpp` へ接続する（`VALID_TOFU_MOTIONS` の `"suprised"` / `"qestion"` は `Tofu` 側の現行定義に準拠）。
 - **再生カーソルと Thinker**: `spokenPrefix`（停止時に相手へ実際に届いた位置）は `Tofu` `engine.ts` 側が正本として `playback.stopped` で送信する。Thinker（Sakura API）は Cloud 維持とし、思考メモと `[say]`/`[read:N]` のみを `tofu-duplex` へ渡す。
+- **単体ブラウザ試聴 UI（`/talk`）**: `server.py` は単体検証用の `GET /talk`（`talk_ui.html`）・`GET /v1/talk/default-prompt`（約 630 字の凝縮トウフ人格）・`POST /v1/tts`（ローカル `speech.exe` プロキシ、話速既定 `1.0`＋末尾「、。」補完）を提供する。`v09/scripts/start_talk.ps1` でワンコマンド起動できる。
