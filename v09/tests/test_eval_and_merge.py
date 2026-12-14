@@ -10,6 +10,7 @@ import sys
 import wave
 
 import numpy as np
+import pytest
 
 V09_ROOT = Path(__file__).resolve().parents[1]
 V09_SRC = V09_ROOT / "src"
@@ -506,3 +507,39 @@ def test_build_eval_review_pack_outputs_and_zip(tmp_path: Path) -> None:
     assert size_mb > 0.0
     assert "./audio/s1.wav" in (pack_dir / "review.html").read_text(encoding="utf-8")
     assert "[motion:smile]" in (pack_dir / "conversations.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "onset,speak,script,expected",
+    [
+        (1, 1, [ACT_LISTEN, ACT_IDLE, ACT_IDLE], ACT_LISTEN),
+        (2, 1, [ACT_LISTEN, ACT_IDLE, ACT_IDLE], ACT_IDLE),  # one blip is never latched
+        (2, 1, [ACT_LISTEN, ACT_IDLE, ACT_LISTEN], ACT_IDLE),  # nor are two separate blips
+        (2, 1, [ACT_LISTEN, ACT_LISTEN, ACT_IDLE], ACT_LISTEN),
+        (1, 2, [ACT_SPEAK, ACT_IDLE, ACT_IDLE], ACT_IDLE),  # unconfirmed SPEAK commits nothing
+        (1, 2, [ACT_SPEAK, ACT_SPEAK, ACT_IDLE], ACT_SPEAK),
+    ],
+)
+def test_clips_are_scored_by_confirmed_fsm_outcomes(
+    tmp_path: Path, onset: int, speak: int, script: list[int], expected: int
+) -> None:
+    """Offline calibration and streaming replay must agree, and neither may count a lone blip."""
+    _write_wav_16k(tmp_path / "wavs" / "a.wav", 11520)
+    record = {"id": "a", "category": "idle", "evt_id": EVT_LISTENING, "action_id": expected, "audio_path": "wavs/a.wav"}
+    report = eval_gates.evaluate_streaming_replay(
+        _ReplayFakeEngine([script]),
+        [record],
+        v09_root=tmp_path,
+        decision_bias={},
+        ambient_target_seconds=0.0,
+        speech_onset_confirm_ticks=onset,
+        speak_confirm_ticks=speak,
+    )
+    assert report["samples"][0]["pred_action"] == expected
+
+    logits = [{t: (5.0 if t == d else -5.0) for t in eval_gates.DECISION_CLASSES} for d in script]
+    traj = {"evt_id": EVT_LISTENING, "action_id": expected, "tick_logits": logits}
+    sim = eval_gates.simulate_streaming_fsm_on_trajectories(
+        [traj], [], {}, speech_onset_confirm_ticks=onset, speak_confirm_ticks=speak
+    )
+    assert sim["classification"]["accuracy"] == 1.0

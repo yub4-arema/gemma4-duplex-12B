@@ -957,20 +957,8 @@ def evaluate_streaming_replay(
             if evt_id == EVT_PLAYING and res.decision == ACT_YIELD:
                 break
 
-        if evt_id == EVT_LISTENING:
-            if ACT_SPEAK in ticks:
-                pred_act = ACT_SPEAK
-            elif ACT_LISTEN in ticks:
-                pred_act = ACT_LISTEN
-            else:
-                pred_act = ticks[-1] if ticks else ACT_IDLE
-        else:
-            if ACT_YIELD in ticks:
-                pred_act = ACT_YIELD
-            elif ACT_LISTEN in ticks:
-                pred_act = ACT_LISTEN
-            else:
-                pred_act = ticks[-1] if ticks else ACT_IDLE
+        latched = sess.speech_seen_in_playing_span if evt_id == EVT_PLAYING else sess.speech_seen_in_span
+        pred_act = _confirmed_action(evt_id, ticks, latched)
 
         y_true.append(true_act)
         y_pred.append(pred_act)
@@ -1199,8 +1187,11 @@ def _run_streaming_fsm(
     speak_confirm_ticks: int,
     yield_confirm_ticks: int,
     fallback_ticks: int = 10,
-) -> list[int]:
-    """Apply `DuplexSession.step_audio` hysteresis to raw per-tick picks; stop at SPEAK / YIELD."""
+) -> tuple[list[int], bool]:
+    """Apply `DuplexSession.step_audio` hysteresis to raw per-tick picks; stop at SPEAK / YIELD.
+
+    Returns the per-tick decisions and whether the runtime would have latched user speech.
+    """
     ticks: list[int] = []
     speech_seen = False
     post_idle = 0
@@ -1210,6 +1201,8 @@ def _run_streaming_fsm(
 
     for best_id in raw_decisions:
         if evt_id == EVT_PLAYING:
+            # The runtime applies no onset confirmation to speech heard during playback.
+            speech_seen = speech_seen or best_id in (ACT_LISTEN, ACT_YIELD)
             if best_id == ACT_YIELD:
                 yield_streak += 1
                 if yield_streak >= yield_confirm_ticks:
@@ -1246,7 +1239,18 @@ def _run_streaming_fsm(
                     break
                 post_idle = 0
                 ticks.append(ACT_LISTEN)
-    return ticks
+    return ticks, speech_seen
+
+
+def _confirmed_action(evt_id: int, ticks: Sequence[int], speech_latched: bool) -> int:
+    """Score a clip by what the FSM committed to, not by any single tick.
+
+    An unconfirmed onset blip is dropped by the next IDLE, so it counts as IDLE.
+    """
+    turn_change = ACT_YIELD if evt_id == EVT_PLAYING else ACT_SPEAK
+    if turn_change in ticks:
+        return turn_change
+    return ACT_LISTEN if speech_latched else ACT_IDLE
 
 
 def simulate_streaming_fsm_on_trajectories(
@@ -1274,7 +1278,7 @@ def simulate_streaming_fsm_on_trajectories(
         evt_id = int(traj["evt_id"])
         true_act = int(traj["action_id"])
         category = str(traj.get("category", ""))
-        ticks = _run_streaming_fsm(
+        ticks, speech_latched = _run_streaming_fsm(
             (pick_decision(lg, PLAYING_ALLOWED if evt_id == EVT_PLAYING else USER_TURN_ALLOWED, decision_bias)
              for lg in traj["tick_logits"]),
             evt_id,
@@ -1284,10 +1288,7 @@ def simulate_streaming_fsm_on_trajectories(
             fallback_ticks=fallback_ticks,
         )
 
-        if evt_id == EVT_LISTENING:
-            pred_act = ACT_SPEAK if ACT_SPEAK in ticks else (ACT_LISTEN if ACT_LISTEN in ticks else (ticks[-1] if ticks else ACT_IDLE))
-        else:
-            pred_act = ACT_YIELD if ACT_YIELD in ticks else (ACT_LISTEN if ACT_LISTEN in ticks else (ticks[-1] if ticks else ACT_IDLE))
+        pred_act = _confirmed_action(evt_id, ticks, speech_latched)
 
         y_true.append(true_act)
         y_pred.append(pred_act)
