@@ -22,8 +22,10 @@ for p in (V09_SRC, V09_SCRIPTS, V09_TRAIN, Path(__file__).resolve().parent):
 
 import eval_gates  # noqa: E402
 from fsm_harness import AUDIO, TOKEN, StrictKVEngine, pcm_tick  # noqa: E402
+from option_c_fakes import OptionCEngine, level_pcm, readout_bundle  # noqa: E402
 import build_eval_review_pack  # noqa: E402
 import merge_and_quantize  # noqa: E402
+from tofu_duplex.probe import OptionCProbe  # noqa: E402
 from tofu_duplex.protocol import (  # noqa: E402
     ACT_IDLE,
     ACT_LISTEN,
@@ -713,3 +715,288 @@ def test_playback_clips_follow_the_runtime_onset_rule(
     sim = eval_gates.simulate_streaming_fsm_on_trajectories([traj], [], {}, speech_onset_confirm_ticks=onset)
     assert sim["classification"]["accuracy"] == 1.0
 
+
+# ---------------------------------------------------------------------------
+# Option C (`--probe-dir`)
+# ---------------------------------------------------------------------------
+
+
+def _level_wav(path: Path, act: int, n_frames: int, counter: int = 0) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pcm16 = (level_pcm(act, counter, n_frames) * 32767.0).astype(np.int16)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(pcm16.tobytes())
+    return str(path)
+
+
+def _option_c_records(root: Path) -> list[dict]:
+    """One clip per Gate 2 category, each as loud as the decision a correct probe gives it."""
+    spec = (
+        ("speak", "speak", EVT_LISTENING, ACT_SPEAK, ACT_SPEAK),
+        ("speak2", "speak", EVT_LISTENING, ACT_SPEAK, ACT_SPEAK),
+        ("listen", "listen", EVT_LISTENING, ACT_LISTEN, ACT_LISTEN),
+        ("idle", "idle", EVT_LISTENING, ACT_IDLE, ACT_IDLE),
+        ("yield", "yield", EVT_PLAYING, ACT_YIELD, ACT_YIELD),
+        ("aizuchi", "play_listen", EVT_PLAYING, ACT_LISTEN, ACT_LISTEN),
+        ("echo", "idle", EVT_PLAYING, ACT_IDLE, ACT_IDLE),
+    )
+    return [
+        {
+            "id": name,
+            "category": category,
+            "evt_id": evt,
+            "action_id": action,
+            "audio_path": _level_wav(root / f"{name}.wav", level, 18, i),
+            "history": [],
+        }
+        for i, (name, category, evt, action, level) in enumerate(spec)
+    ]
+
+
+@pytest.fixture()
+def probe(tmp_path: Path) -> OptionCProbe:
+    return OptionCProbe(readout_bundle(tmp_path / "bundle"))
+
+
+def test_option_c_replay_scores_every_category_through_the_public_session(tmp_path: Path, probe: OptionCProbe) -> None:
+    engine = OptionCEngine()
+    report = eval_gates.evaluate_streaming_replay(
+        engine, _option_c_records(tmp_path), tmp_path, ambient_target_seconds=3.0, probe=probe
+    )
+    assert [(s["id"], s["pred_action"]) for s in report["samples"]] == [
+        (s["id"], s["true_action"]) for s in report["samples"]
+    ]
+    assert report["gate2_pass"] is True, report["gate2_5"]
+    assert report["kv_audit"] == {"control_token_decodes": 0, "literal_pad_decodes": 0, "pass": True}
+    assert engine.control_tokens() == [] and engine.violations == []
+    assert report["support"] == {"mid_speech_clips": 1, "yield_clips": 1, "playing_listen_clips": 1, "speak_fires": 2}
+    assert report["ambient_unique_s"] == pytest.approx(18 * 0.04)
+    assert engine.decode_tokens.__func__ is OptionCEngine.decode_tokens  # the audit unhooks itself
+
+
+def test_option_c_replay_fails_every_threshold_it_should(tmp_path: Path, probe: OptionCProbe) -> None:
+    """Negative control: clips whose level contradicts the gold label."""
+    records = _option_c_records(tmp_path)
+    for rec, level in zip(records, (ACT_IDLE, ACT_IDLE, ACT_SPEAK, ACT_SPEAK, ACT_IDLE, ACT_YIELD, ACT_IDLE)):
+        _level_wav(Path(rec["audio_path"]), level, 18)
+    report = eval_gates.evaluate_streaming_replay(
+        OptionCEngine(), records, tmp_path, ambient_target_seconds=3.0, probe=probe
+    )
+    checks = report["gate2_5"]
+    assert report["gate2_pass"] is False
+    assert checks["mid_speech_false_interrupt_rate"] == 1.0
+    assert checks["yield_recall"] == 0.0
+    assert checks["playing_listen_passthrough_rate"] == 0.0
+    assert checks["ambient_false_fire_per_min"] > 0.2
+
+
+def test_option_c_ambient_is_one_stream_that_hears_every_sample(tmp_path: Path, probe: OptionCProbe) -> None:
+    # A single loud tick in the middle of 30 s of quiet: stitched per-clip scores would never see it.
+    recording = np.concatenate([level_pcm(ACT_IDLE, 0, 6 * 61), level_pcm(ACT_SPEAK), level_pcm(ACT_IDLE, 1, 6 * 63)])
+    engine = OptionCEngine()
+    report = eval_gates.evaluate_streaming_replay(
+        engine, [], tmp_path, ambient_target_seconds=30.0, probe=probe, ambient_pcm=recording
+    )
+    assert report["ambient_source"] == "recording"
+    assert report["gate2_5"]["ambient_false_fires"] == 1
+    assert report["gate2_5"]["ambient_duration_s"] == pytest.approx(30.0)
+    assert len(engine.push_log) >= 125 * 6
+
+
+def test_option_c_replay_takes_calibration_from_the_bundle_only(tmp_path: Path, probe: OptionCProbe) -> None:
+    for kwargs in (
+        {"decision_bias": {ACT_IDLE: 1.0}},
+        {"speech_onset_confirm_ticks": 2},
+        {"speak_confirm_ticks": 2},
+        {"yield_confirm_ticks": 2},
+    ):
+        with pytest.raises(ValueError, match="bundle"):
+            eval_gates.evaluate_streaming_replay(OptionCEngine(), [], tmp_path, probe=probe, **kwargs)
+    with pytest.raises(ValueError, match="ambient_pcm"):
+        eval_gates.evaluate_streaming_replay(
+            _StrictReplayEngine(), [], tmp_path, decision_bias={}, ambient_pcm=level_pcm(ACT_IDLE)
+        )
+
+
+def test_option_c_replay_applies_the_bundle_bias(tmp_path: Path) -> None:
+    biased = OptionCProbe(readout_bundle(tmp_path / "b", listening_bias={"ACT_IDLE": 100.0}))
+    records = [r for r in _option_c_records(tmp_path) if r["category"] == "speak"]
+    report = eval_gates.evaluate_streaming_replay(
+        OptionCEngine(), records, tmp_path, ambient_target_seconds=0.0, probe=biased
+    )
+    assert [s["pred_action"] for s in report["samples"]] == [ACT_IDLE, ACT_IDLE]
+
+
+class _LeakingSession(eval_gates.DuplexSession):
+    def step_audio(self, *args, **kwargs):
+        result = super().step_audio(*args, **kwargs)
+        self.engine.decode_tokens([ACT_LISTEN])
+        return result
+
+
+def test_option_c_replay_fails_when_a_control_token_reaches_the_kv(
+    tmp_path: Path, probe: OptionCProbe, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(eval_gates, "DuplexSession", _LeakingSession)
+    report = eval_gates.evaluate_streaming_replay(
+        OptionCEngine(), _option_c_records(tmp_path), tmp_path, ambient_target_seconds=3.0, probe=probe
+    )
+    assert report["kv_audit"]["control_token_decodes"] > 0
+    assert report["gate2_pass"] is False
+
+
+def test_option_c_multi_turn_check(probe: OptionCProbe, monkeypatch: pytest.MonkeyPatch) -> None:
+    clips = [level_pcm(ACT_SPEAK, i, 6 + i) for i in range(3)]
+    report = eval_gates.check_multi_turn_audio_history(OptionCEngine(), clips, probe=probe)
+    assert report["pass"] is True, report
+    assert report["audio_positions_in_kv"] == [6, 13, 21]
+    assert report["control_token_decodes"] == 0
+
+    monkeypatch.setattr(eval_gates, "DuplexSession", _LeakingSession)
+    leaking = eval_gates.check_multi_turn_audio_history(OptionCEngine(), clips, probe=probe)
+    assert leaking["pass"] is False and leaking["control_token_decodes"] == 3, leaking
+    assert "control_token_decodes" not in eval_gates.check_multi_turn_audio_history(_StrictReplayEngine(), _clips())
+
+
+@pytest.mark.parametrize(
+    "name,threshold",
+    [
+        ("gemma-4-12b-it-Q4_0.gguf", 0.998),
+        ("gemma-4-12b-duplex-q4_k_m.gguf", 0.998),
+        ("gemma-4-12b-it-BF16.gguf", 0.999),
+        ("gemma-4-12b-it-Q8_0.gguf", 0.999),
+        ("model.gguf", 0.999),
+    ],
+)
+def test_option_c_causal_threshold_follows_docs(name: str, threshold: float) -> None:
+    assert eval_gates._causal_cosine_threshold(Path("m") / name) == threshold
+
+
+def test_option_c_gate0_checks(probe: OptionCProbe) -> None:
+    engine = OptionCEngine()
+    report = eval_gates._gate0_option_c_checks(engine, probe, "x-Q4_0.gguf")
+    assert report["gate0_pass"] is True, report
+    assert report["causal_check"]["cosine_threshold"] == 0.998
+    assert report["kv_audit"]["control_token_decodes"] == 0
+    assert set(report["probe_latency_240ms"]) >= {"listening_tick", "idle_drop_tick", "median_ms", "budget_ms"}
+    assert engine.control_tokens() == []
+
+
+def test_option_c_gate0_fails_on_a_causal_mismatch_and_on_a_wrong_width(probe: OptionCProbe) -> None:
+    class _Acausal(OptionCEngine):
+        reads = 0
+
+        def get_last_logits(self) -> np.ndarray:
+            logits = super().get_last_logits()
+            self.reads += 1
+            return np.roll(logits, 1) if self.reads == 1 else logits  # the streamed span reads differently
+
+    assert eval_gates._gate0_option_c_checks(_Acausal(), probe, "m.gguf")["causal_check"]["pass"] is False
+
+    class _Wide(OptionCEngine):
+        n_embd_out = 3840
+
+    with pytest.raises(ValueError, match="embedding_dim"):
+        eval_gates._gate0_option_c_checks(_Wide(), probe, "m.gguf")
+
+
+def _gate_args(tmp_path: Path, mode: str, *extra: str):
+    bundle = readout_bundle(tmp_path / "bundle")
+    records = _option_c_records(tmp_path)
+    records.append(
+        {"id": "t", "category": "tofulive", "subtype": "tofu_text", "text_input": "こんにちは", "history": []}
+    )
+    eval_jsonl = tmp_path / "eval.jsonl"
+    eval_jsonl.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    cv = [
+        {
+            "session_id": f"cv{i}",
+            "turns": [
+                {"turn_index": 0, "action": "ACT_SPEAK", "user_text": "はい", "audio_path": records[0]["audio_path"]}
+            ],
+        }
+        for i in range(2)
+    ]
+    cv_jsonl = tmp_path / "cv.jsonl"
+    cv_jsonl.write_text("".join(json.dumps(r) + "\n" for r in cv), encoding="utf-8")
+    return eval_gates.parse_args(
+        ["--mode", mode, "--probe-dir", str(bundle), "--eval-jsonl", str(eval_jsonl), "--cv-eval-jsonl", str(cv_jsonl)]
+        + ["--no-tts", *extra]
+    )
+
+
+def _fake_runtime(monkeypatch: pytest.MonkeyPatch, replies: tuple[str, ...] = ()) -> list:
+    built: list = []
+
+    def factory(cfg):
+        built.append(cfg)
+        engine = OptionCEngine()
+        for text in replies:
+            engine.say(text)
+        return engine
+
+    monkeypatch.setattr(eval_gates, "Gemma4AudioEngine", factory)
+    monkeypatch.setattr(eval_gates, "_query_nvidia_smi", lambda: None)
+    return built
+
+
+def test_option_c_gate1_counts_replies_from_listen_false_fires(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    args = _gate_args(tmp_path, "gate1")
+    _level_wav(tmp_path / "listen.wav", ACT_SPEAK, 18)  # the probe will mistake this for a finished turn
+    monkeypatch.setattr(eval_gates, "CV_EVAL_ITEMS", 2)
+    monkeypatch.setattr(eval_gates, "MIN_TOFULIVE_SAMPLES", 1)
+    built = _fake_runtime(monkeypatch, ("はい", "はい", "うん", "だめ<unused6>"))
+    report = eval_gates.run_gate1(args)
+    assert built[0].verify_control_tokens is False and built[0].require_patched_tokens is False
+    assert report["common_voice_ja"]["cer"] == 0.0 and report["common_voice_ja"]["baseline_cer"] == 0.2292
+    assert report["tofulive"]["direct_leaks"] == 0
+    assert report["tofulive"]["listen_false_fire"]["n_false_fires"] == 1
+    assert report["tofulive"]["total_leaks"] > 0
+    assert report["kv_audit"]["control_token_decodes"] == 0
+    assert report["gate1_pass"] is False
+
+    _fake_runtime(monkeypatch, ("はい", "はい", "うん", "いいよ"))
+    assert eval_gates.run_gate1(args)["gate1_pass"] is True
+
+
+def test_option_c_gate1_needs_full_coverage_and_the_baseline_cer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = _gate_args(tmp_path, "gate1")
+    _fake_runtime(monkeypatch)  # silent model: CER 1.0, and only 2 CV items / 1 Tofulive sample
+    report = eval_gates.run_gate1(args)
+    assert report["common_voice_ja"]["pass"] is False
+    assert report["coverage"]["pass"] is False and report["gate1_pass"] is False
+
+
+def test_option_c_gate2_runs_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_runtime(monkeypatch)
+    report = eval_gates.run_gate2(_gate_args(tmp_path, "gate2"))
+    assert report["coverage"]["pass"] is True, report["coverage"]
+    assert report["multi_turn_audio_history"]["pass"] is True
+    assert report["val_calibration"]["source"].startswith("probe bundle")
+    assert report["probe_bundle"]["sha256"].keys() == {"probe_config.json", "probe_weights.npz"}
+    assert report["gate2_pass"] is True, report["gate2_5"]
+    json.dumps(report)
+
+    short = eval_gates.run_gate2(_gate_args(tmp_path, "gate2", "--ambient-seconds", "3"))
+    assert short["coverage"]["pass"] is False and short["gate2_pass"] is False
+
+
+def test_option_c_rejects_control_token_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_runtime(monkeypatch)
+    with pytest.raises(ValueError, match="bias-json"):
+        eval_gates.run_gate2(_gate_args(tmp_path, "gate2", "--bias-json", "x.json"))
+    with pytest.raises(ValueError, match="duplex-mode"):
+        eval_gates.run_gate1(_gate_args(tmp_path, "gate1", "--duplex-mode"))
+    with pytest.raises(ValueError, match="ambient-wav"):
+        eval_gates.run_gate2(eval_gates.parse_args(["--mode", "gate2", "--ambient-wav", "x.wav"]))
+
+
+def test_gate_cli_defaults_stay_in_control_token_mode() -> None:
+    args = eval_gates.parse_args(["--mode", "gate2"])
+    assert (args.probe_dir, args.ambient_wav, args.max_listen) == (None, None, 0)
+    assert args.require_patched is True

@@ -5,12 +5,18 @@ Implements `v09/docs/03-training-and-gates.md` §3:
 - `--mode gate1`: Common Voice JA 61-item CER + Tofulive (>=20) tag/skip/leak evaluation.
 - `--mode gate2`: `val.jsonl` decision_bias grid search + `eval.jsonl` 240ms streaming replay & Gate 2.5 metrics.
 - `--mode gate3-compare`: Side-by-side Markdown comparison of `Q4_0` vs `Q4_K_M` Gate 0/1/2 reports.
+
+`--probe-dir <bundle>` switches Gates 0-2 to Option C (stock GGUF, hidden-state probe): no control
+token may reach the KV, calibration is the bundle's frozen one, and audio is replayed through the
+public `DuplexSession` API. Without it the control-token evaluation is unchanged.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter
+from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -30,6 +36,7 @@ if str(V09_SRC) not in sys.path:
 
 from tofu_duplex import audio_dsp as dsp  # noqa: E402
 from tofu_duplex.llama_engine import EngineConfig, Gemma4AudioEngine  # noqa: E402
+from tofu_duplex.probe import LISTENING, PLAYING, OptionCProbe  # noqa: E402
 from tofu_duplex.protocol import (  # noqa: E402
     ACT_IDLE,
     ACT_LISTEN,
@@ -74,6 +81,14 @@ _VOICE_TAG_RE = re.compile(r"\[(?!(?:motion:|skip\]))[^\]\n]{2,40}\]|<(?:slow|em
 _UNUSED_LEAK_RE = re.compile(r"<unused\d+>")
 
 DECISION_CLASSES: tuple[int, ...] = (ACT_SPEAK, ACT_LISTEN, ACT_IDLE, ACT_YIELD)
+CONTROL_TOKEN_IDS: frozenset[int] = frozenset(CONTROL_NAMES)
+
+# Option C pass criteria that `docs/03` §3 states as absolute numbers.
+STOCK_BASE_CV_CER = 0.2292
+CV_EVAL_ITEMS = 61
+MIN_TOFULIVE_SAMPLES = 20
+OFFICIAL_AMBIENT_SECONDS = 300.0
+PROBE_TICK_BUDGET_MS = 45.0
 
 
 # ---------------------------------------------------------------------------
@@ -334,6 +349,90 @@ def _pad_to_frame(pcm: np.ndarray) -> np.ndarray:
     return np.concatenate([pcm, np.zeros(AUDIO_FRAME_SAMPLES - rem, dtype=np.float32)])
 
 
+class _KvAudit:
+    """Count what reaches the KV as text: Option C allows neither control tokens nor literal PAD."""
+
+    def __init__(self, engine: Any) -> None:
+        self.engine = engine
+        self.control_token_decodes = 0
+        self.literal_pad_decodes = 0
+
+    def __enter__(self) -> "_KvAudit":
+        original = self.engine.decode_tokens
+
+        def counting(tokens: Sequence[int], compute_last_logits: bool = False) -> int:
+            self.control_token_decodes += sum(1 for t in tokens if int(t) in CONTROL_TOKEN_IDS)
+            self.literal_pad_decodes += sum(1 for t in tokens if int(t) == AUDIO_PAD_ID)
+            return original(tokens, compute_last_logits=compute_last_logits)
+
+        self.original = original
+        self.engine.decode_tokens = counting
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.engine.decode_tokens = self.original
+
+    @property
+    def clean(self) -> bool:
+        return self.control_token_decodes == 0 and self.literal_pad_decodes == 0
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "control_token_decodes": self.control_token_decodes,
+            "literal_pad_decodes": self.literal_pad_decodes,
+            "pass": self.clean,
+        }
+
+
+def _load_probe(args: argparse.Namespace) -> OptionCProbe | None:
+    return OptionCProbe(args.probe_dir) if args.probe_dir else None
+
+
+def _probe_session_config(probe: OptionCProbe) -> SessionConfig:
+    """The runtime's own configuration for this bundle: calibration frozen at export, from `val`."""
+    return SessionConfig(**probe.session_config_overrides())
+
+
+def _probe_bundle_info(probe: OptionCProbe) -> dict[str, Any]:
+    cfg = _probe_session_config(probe)
+
+    def named(bias: dict[int, float] | None) -> dict[str, float]:
+        return {CONTROL_NAMES[k]: v for k, v in (bias or {}).items()}
+
+    return {
+        "dir": str(probe.bundle_dir),
+        "version": probe.version,
+        "feature_mode": probe.feature_mode,
+        "embedding_dim": probe.embedding_dim,
+        "members": {name: [m["arch"] for m in head["members"]] for name, head in probe.config["heads"].items()},
+        "listening_bias": named(cfg.listening_bias),
+        "playing_bias": named(cfg.playing_bias),
+        "logit_ema_alpha_listening": cfg.logit_ema_alpha_listening,
+        "logit_ema_alpha_playing": cfg.logit_ema_alpha_playing,
+        "speech_onset_confirm_ticks": cfg.speech_onset_confirm_ticks,
+        "speak_confirm_ticks": cfg.speak_confirm_ticks,
+        "yield_confirm_ticks": cfg.yield_confirm_ticks,
+        "sha256": {
+            f.name: hashlib.sha256(f.read_bytes()).hexdigest()
+            for f in sorted(probe.bundle_dir.iterdir())
+            if f.is_file()
+        },
+    }
+
+
+def _option_c_engine_config(args: argparse.Namespace) -> EngineConfig:
+    """Stock GGUF: there is no control token to patch or verify."""
+    return EngineConfig(
+        model_path=str(args.model),
+        mmproj_path=str(args.mmproj),
+        n_ctx=8192,
+        kv_q8_0=True,
+        swa_full=True,
+        require_patched_tokens=False,
+        verify_control_tokens=False,
+    )
+
+
 def _decode_prefix_with_audio(
     engine: Gemma4AudioEngine,
     pb: PromptBuilder,
@@ -381,7 +480,7 @@ def _decode_prefix_with_audio(
                 compute_last_logits=False,
             )
         ai_toks = [TURN_START, *pb.model_nl_ids]
-        if h.get("ai_action_id") is not None:
+        if h.get("ai_action_id") is not None and not pb.native:
             ai_toks.extend([CHANNEL_START, *pb.thought_nl_ids, CHANNEL_END, int(h["ai_action_id"])])
         ai_toks.extend(pb.tokenize_plain(h.get("ai_text") or ""))
         ai_toks.extend([TURN_END, *pb.nl_ids])
@@ -433,6 +532,7 @@ def _prime_session(
     playing: bool,
     cfg: SessionConfig,
     seed: int,
+    probe: OptionCProbe | None = None,
 ) -> DuplexSession:
     """Bring a new session to the start of the evaluated clip through its public API only.
 
@@ -441,13 +541,15 @@ def _prime_session(
     """
     turns = _history_turns(history)
     if playing and not turns:
-        sess = DuplexSession(engine=engine, system_text=system_text, cfg=cfg, seed=seed)
+        sess = DuplexSession(engine=engine, system_text=system_text, cfg=cfg, seed=seed, probe=probe)
         sess.start(playing=True)
         return sess
     live_from = next((i for i, t in enumerate(turns) if t.user_text is None), len(turns))
     if playing:
         live_from = min(live_from, len(turns) - 1)
-    sess = DuplexSession(engine=engine, system_text=system_text, history=turns[:live_from], cfg=cfg, seed=seed)
+    sess = DuplexSession(
+        engine=engine, system_text=system_text, history=turns[:live_from], cfg=cfg, seed=seed, probe=probe
+    )
     sess.start()
     rng = np.random.default_rng(seed)
     for i in range(live_from, len(turns)):
@@ -472,6 +574,7 @@ def check_multi_turn_audio_history(
     user_pcms: Sequence[np.ndarray],
     system_text: str = "",
     cfg: SessionConfig | None = None,
+    probe: OptionCProbe | None = None,
 ) -> dict[str, Any]:
     """Hold several spoken turns in one session; earlier audio must stay in the KV as embeddings."""
     if len(user_pcms) < 2:
@@ -480,16 +583,20 @@ def check_multi_turn_audio_history(
     original_decode = engine.decode_tokens
 
     def _counting_decode(tokens: Sequence[int], compute_last_logits: bool = False) -> int:
-        nonlocal literal_pads
+        nonlocal literal_pads, control_tokens
         literal_pads += sum(1 for t in tokens if int(t) == AUDIO_PAD_ID)
+        control_tokens += sum(1 for t in tokens if int(t) in CONTROL_TOKEN_IDS)
         return original_decode(tokens, compute_last_logits=compute_last_logits)
 
     reply = "はい、わかりました。"
+    control_tokens = 0
     expected: list[int] = []
     held: list[int] = []
     engine.decode_tokens = _counting_decode
     try:
-        sess = DuplexSession(engine=engine, system_text=system_text, cfg=cfg or SessionConfig())
+        if cfg is None and probe is not None:
+            cfg = _probe_session_config(probe)
+        sess = DuplexSession(engine=engine, system_text=system_text, cfg=cfg or SessionConfig(), probe=probe)
         sess.start()
         for i, pcm in enumerate(user_pcms):
             n_frames = _commit_user_turn(sess, pcm)
@@ -501,8 +608,10 @@ def check_multi_turn_audio_history(
             held.append(sess.trace_tokens().count(AUDIO_PAD_ID))
     finally:
         engine.decode_tokens = original_decode
+    native = {} if probe is None else {"control_token_decodes": control_tokens}
     return {
-        "pass": literal_pads == 0 and held == expected,
+        **native,
+        "pass": literal_pads == 0 and held == expected and (probe is None or control_tokens == 0),
         "turns": len(user_pcms),
         "literal_pad_decodes": literal_pads,
         "audio_positions_expected": expected,
@@ -603,7 +712,164 @@ def _load_gate0_pcm(n_frames: int = 60) -> np.ndarray:
     return dsp.ensure_comfort_floor(synth, np.random.default_rng(7))
 
 
+def _causal_cosine_threshold(model_path: str | Path) -> float:
+    """`docs/03` §3: 0.998 for a 4-bit model, 0.999 otherwise (BF16, or a name that does not say)."""
+    four_bit = re.search(r"(?i)(^|[-_.])i?q4([-_.]|$)", Path(model_path).name)
+    return 0.998 if four_bit else 0.999
+
+
+def _time_probe_steps(probe: OptionCProbe, n_steps: int = 200) -> dict[str, Any]:
+    """Latency of the pure-NumPy head alone, on random `[6, D]` hidden states."""
+    rng = np.random.default_rng(0)
+    out: dict[str, Any] = {}
+    finite = True
+    for state in (LISTENING, PLAYING):
+        probe.reset_state(state)
+        ms: list[float] = []
+        for _ in range(n_steps):
+            emb = rng.standard_normal((STEP_FRAMES, probe.embedding_dim)).astype(np.float32)
+            t0 = time.perf_counter()
+            scores = probe.step(state, emb)
+            ms.append((time.perf_counter() - t0) * 1000.0)
+            finite = finite and all(np.isfinite(v) for v in scores.values())
+        probe.reset_state(state)
+        out[state] = {"median_ms": round(float(np.median(ms)), 3), "p99_ms": round(float(np.percentile(ms, 99)), 3)}
+    out["finite"] = finite
+    return out
+
+
+def _latency_summary(ms: Sequence[float]) -> dict[str, Any]:
+    return {
+        "median_ms": round(float(np.median(ms)), 2),
+        "p95_ms": round(float(np.percentile(ms, 95)), 2),
+        "max_ms": round(float(max(ms)), 2),
+    }
+
+
+def _gate0_option_c_checks(eng: Any, probe: OptionCProbe, model_path: str | Path) -> dict[str, Any]:
+    sys_txt = "あなたは丁寧で親しみやすい日本語の音声対話AIです。1〜2文で短く答えてください。"
+    history = [HistoryTurn(user_text="今日の天気はどう？", ai_text="いい天気ですね！お出かけ日和です。")]
+    cfg = replace(_probe_session_config(probe), speak_confirm_ticks=1, temperature=0.6, max_voice_tokens=32)
+    pcm = _load_gate0_pcm(n_frames=60)
+    step = STEP_FRAMES * AUDIO_FRAME_SAMPLES
+    chunks = [pcm[i * step : (i + 1) * step] for i in range(10)]
+
+    with _KvAudit(eng) as audit:
+        sess = DuplexSession(eng, system_text=sys_txt, history=history, cfg=cfg, probe=probe, seed=42)
+
+        # 1. Causal consistency: 240 ms ticks through the runtime vs the same frames in one batch.
+        sess.start()
+        for chunk in chunks[:-1]:
+            sess.step_audio(chunk, force_decision=ACT_LISTEN)
+        sess.step_audio(chunks[-1], force_decision=ACT_SPEAK)
+        heard = sess.listening_pcm()
+        logits_stream = np.array(eng.get_last_logits(), copy=True)
+
+        # 2. Forbidden mask on the reply sampled from that sealed span.
+        gen = sess.generate_reply()
+
+        pb = PromptBuilder(eng.tokenize, native=True)
+        eng.reset()
+        eng.decode_tokens(pb.build_prefix_ids(sys_txt, history), compute_last_logits=False)
+        eng.open_audio_span(pb.build_audio_turn_open_ids(EVT_LISTENING))
+        eng.push_audio_pcm(heard)
+        eng.close_audio_span(pb.build_probe_tail_ids(), compute_last_logits=True)
+        logits_batch = eng.get_last_logits()
+
+        # 3. 240 ms tick latency: a tick that keeps the span, and a silent tick that drops it.
+        timings: dict[str, list[float]] = {}
+        for name, decision in (("listening_tick", ACT_LISTEN), ("idle_drop_tick", ACT_IDLE)):
+            sess.start()
+            for tick in range(20):
+                t0 = time.perf_counter()
+                sess.step_audio(chunks[tick % 10], force_decision=decision)
+                timings.setdefault(name, []).append((time.perf_counter() - t0) * 1000.0)
+
+    top1_stream = int(np.argmax(logits_stream))
+    top1_batch = int(np.argmax(logits_batch))
+    cosine = _cosine_sim(logits_stream, logits_batch)
+    threshold = _causal_cosine_threshold(model_path)
+    forbidden_set = set(int(x) for x in build_forbidden_gen_ids(eng.tokenize, eng.vocab_size).tolist())
+    leaked_ids = [tid for tid in gen.token_ids if tid in forbidden_set]
+    leaked_chars = [ch for ch in FORBIDDEN_PLACEHOLDER_CHARS if ch in gen.text]
+    latency: dict[str, Any] = {name: _latency_summary(ms) for name, ms in timings.items()}
+    latency["median_ms"] = latency["listening_tick"]["median_ms"]
+    latency["budget_ms"] = PROBE_TICK_BUDGET_MS
+    latency["pass"] = all(latency[name]["median_ms"] < PROBE_TICK_BUDGET_MS for name in timings)
+    step_latency = _time_probe_steps(probe)
+    n_embd = int(getattr(eng, "n_embd_out", probe.embedding_dim))
+
+    bundle_check = {
+        "engine_n_embd_out": n_embd,
+        "numpy_step": step_latency,
+        "pass": n_embd == probe.embedding_dim and step_latency["finite"],
+    }
+    causal = {
+        "top1_stream": top1_stream,
+        "top1_batch": top1_batch,
+        "cosine_sim": round(cosine, 6),
+        "cosine_threshold": threshold,
+        "max_abs_diff": round(float(np.max(np.abs(logits_stream - logits_batch))), 5),
+        "pass": top1_stream == top1_batch and cosine >= threshold,
+    }
+    gen_check = {
+        "n_tokens": len(gen.token_ids),
+        "leaked_ids": leaked_ids,
+        "leaked_chars": leaked_chars,
+        "preview": gen.text[:120],
+        "pass": not leaked_ids and not leaked_chars,
+    }
+    return {
+        "bijection_check": "skipped (Option C uses the stock GGUF)",
+        "probe_check": bundle_check,
+        "causal_check": causal,
+        "gen_check": gen_check,
+        "probe_latency_240ms": latency,
+        "kv_audit": audit.summary(),
+        "gate0_pass": bool(
+            bundle_check["pass"] and causal["pass"] and gen_check["pass"] and latency["pass"] and audit.clean
+        ),
+    }
+
+
+def _run_gate0_option_c(args: argparse.Namespace, probe: OptionCProbe) -> dict[str, Any]:
+    vram_baseline = _query_nvidia_smi()
+    tts_proc = None
+    tts_model = None
+    eng = None
+    try:
+        if not args.no_tts:
+            tts_proc, tts_model = _start_irodori_tts()
+        vram_with_tts = _query_nvidia_smi() if not args.no_tts else None
+        eng = Gemma4AudioEngine(_option_c_engine_config(args))
+        vram_co_resident = _query_nvidia_smi()
+        return {
+            "mode": "gate0",
+            "decision_mode": "option_c",
+            "model": str(args.model),
+            "mmproj": str(args.mmproj),
+            "probe_bundle": _probe_bundle_info(probe),
+            "tts_model": tts_model,
+            "vram_baseline": vram_baseline,
+            "vram_with_tts": vram_with_tts,
+            "vram_co_resident": vram_co_resident,
+            **_gate0_option_c_checks(eng, probe, args.model),
+        }
+    finally:
+        if eng is not None:
+            eng.close()
+        if tts_proc is not None and tts_proc.poll() is None:
+            tts_proc.terminate()
+            try:
+                tts_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                tts_proc.kill()
+
+
 def run_gate0(args: argparse.Namespace) -> dict[str, Any]:
+    probe = _load_probe(args)
+    if probe is not None:
+        return _run_gate0_option_c(args, probe)
     vram_baseline = _query_nvidia_smi()
     tts_proc = None
     tts_model = None
@@ -860,7 +1126,7 @@ def _tofulive_rows(
     forbidden: np.ndarray,
     tofu_samples: Sequence[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Generate one reply per Tofulive sample."""
+    """Generate one reply per Tofulive sample; a native `pb` puts no control token in the KV."""
     forbidden_set = set(int(x) for x in forbidden.tolist())
     tofu_rows: list[dict[str, Any]] = []
     for idx, rec in enumerate(tofu_samples):
@@ -873,7 +1139,8 @@ def _tofulive_rows(
             eng.open_audio_span(pb.build_audio_turn_open_ids(int(rec["evt_id"])))
             eng.push_audio_pcm(pcm, flush_pad=True)
             eng.close_audio_span(pb.build_probe_tail_ids(), compute_last_logits=True)
-            eng.decode_tokens([ACT_SPEAK], compute_last_logits=True)
+            if not pb.native:
+                eng.decode_tokens([ACT_SPEAK], compute_last_logits=True)
         else:
             open_ids = pb.build_text_turn_open_ids(str(rec.get("text_input") or ""))
             eng.decode_tokens(open_ids, compute_last_logits=True)
@@ -922,7 +1189,127 @@ def _tofulive_summary(tofu_rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _listen_false_fire_rows(
+    eng: Any,
+    eval_records: Sequence[dict[str, Any]],
+    v09_root: Path,
+    probe: OptionCProbe,
+    forbidden_set: set[int],
+    max_listen: int = 0,
+) -> tuple[int, list[dict[str, Any]]]:
+    """Replay mid-speech `listen` clips and collect the replies the runtime would wrongly speak."""
+    cfg = replace(_probe_session_config(probe), temperature=0.0, repeat_penalty=1.05)
+    audio_recs = [r for r in eval_records if r.get("audio_path") is not None and r.get("evt_id") is not None]
+    # The index among all audio records seeds the comfort noise, so this is the clip Gate 2 hears.
+    listen = [
+        (idx, r)
+        for idx, r in enumerate(audio_recs)
+        if str(r.get("category", "")) == "listen" and int(r["evt_id"]) == EVT_LISTENING
+    ]
+    if max_listen > 0:
+        listen = listen[:max_listen]
+    rows: list[dict[str, Any]] = []
+    for idx, rec in listen:
+        pcm = _pad_to_frame(_load_pcm_16k_floored(v09_root / str(rec["audio_path"]), seed=2000 + idx))
+        sess = _prime_session(
+            eng, rec.get("system_text") or "", rec.get("history") or [], v09_root, False, cfg, 3000 + idx, probe=probe
+        )
+        for chunk in _step_chunks(pcm):
+            res = sess.step_audio(chunk, auto=True)
+            if res is not None and res.decision == ACT_SPEAK:
+                gen = sess.generate_reply()
+                chk = check_tofulive_output(gen.text, gen.token_ids, forbidden_set, is_skip_target=False)
+                rows.append({"id": rec.get("id"), "subtype": rec.get("subtype"), "response": gen.text, **chk})
+                break
+    return len(listen), rows
+
+
+def _run_gate1_option_c(args: argparse.Namespace, probe: OptionCProbe) -> dict[str, Any]:
+    if args.duplex_mode:
+        raise ValueError("--duplex-mode decodes control tokens and cannot be combined with --probe-dir")
+    cv_items = _load_cv_items(args.cv_eval_jsonl, args.max_cv)
+    eval_records = [
+        json.loads(line)
+        for line in Path(args.eval_jsonl).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    baseline_cer = STOCK_BASE_CV_CER
+    baseline_source = "docs/03 §3 stock base"
+    if args.baseline_json:
+        base = json.loads(Path(args.baseline_json).read_text(encoding="utf-8"))
+        baseline_cer = float(base["common_voice_ja"]["cer"])
+        baseline_source = str(args.baseline_json)
+
+    with Gemma4AudioEngine(_option_c_engine_config(args)) as eng, _KvAudit(eng) as audit:
+        pb = PromptBuilder(eng.tokenize, native=True)
+        forbidden = build_forbidden_gen_ids(eng.tokenize, eng.vocab_size)
+        cer_report = _transcribe_cv(eng, pb, forbidden, cv_items, duplex_mode=False)
+        tofu_samples = _select_tofulive_samples(Path(args.eval_jsonl), args.max_tofulive)
+        tofulive = _tofulive_summary(_tofulive_rows(eng, pb, forbidden, tofu_samples))
+        n_listen, false_fires = _listen_false_fire_rows(
+            eng,
+            eval_records,
+            V09_ROOT,
+            probe,
+            set(int(x) for x in forbidden.tolist()),
+            max_listen=args.max_listen,
+        )
+
+    cer_delta_pt = round((cer_report["cer"] - baseline_cer) * 100.0, 4)
+    cer_pass = cer_delta_pt <= 1.5
+    fire_leaks = sum(r["leak_count"] for r in false_fires)
+    tofulive["direct_leaks"] = tofulive["total_leaks"]
+    tofulive["total_leaks"] += fire_leaks
+    tofulive["pass"] = tofulive["total_leaks"] == 0
+    tofulive["listen_false_fire"] = {
+        "n_listen_clips": n_listen,
+        "n_false_fires": len(false_fires),
+        "leaks": fire_leaks,
+        "samples": false_fires,
+    }
+    coverage = {
+        "cv_items": cer_report["n_samples"],
+        "tofulive_samples": tofulive["n_samples"],
+        "listen_clips": n_listen,
+        "pass": bool(
+            cer_report["n_samples"] == CV_EVAL_ITEMS
+            and tofulive["n_samples"] >= MIN_TOFULIVE_SAMPLES
+            and n_listen > 0
+            and args.max_listen <= 0
+        ),
+    }
+    return {
+        "mode": "gate1",
+        "decision_mode": "option_c",
+        "model": str(args.model),
+        "mmproj": str(args.mmproj),
+        "duplex_mode": False,
+        "probe_bundle": _probe_bundle_info(probe),
+        "prompt_spec": {
+            "cv_system_prompt": CV_TRANSCRIBE_SYSTEM_PROMPT,
+            "temperature": 0.0,
+            "repeat_penalty": 1.0,
+            "uses_evt_listening_and_act_speak": False,
+        },
+        "common_voice_ja": {
+            **cer_report,
+            "baseline_cer": baseline_cer,
+            "baseline_source": baseline_source,
+            "cer_delta_pt": cer_delta_pt,
+            "pass": cer_pass,
+        },
+        "tofulive": tofulive,
+        "kv_audit": audit.summary(),
+        "coverage": coverage,
+        "gate1_pass": bool(cer_pass and tofulive["pass"] and audit.clean and coverage["pass"]),
+    }
+
+
 def run_gate1(args: argparse.Namespace) -> dict[str, Any]:
+    probe = _load_probe(args)
+    if probe is not None:
+        return _run_gate1_option_c(args, probe)
+
     cfg = EngineConfig(
         model_path=str(args.model),
         mmproj_path=str(args.mmproj),
@@ -1019,13 +1406,51 @@ def evaluate_streaming_replay(
     engine: Any,
     eval_records: Sequence[dict[str, Any]],
     v09_root: Path,
-    decision_bias: dict[int, float],
+    decision_bias: dict[int, float] | None = None,
     ambient_target_seconds: float = 300.0,
     speech_onset_confirm_ticks: int = 1,
     speak_confirm_ticks: int = 1,
     yield_confirm_ticks: int = 1,
+    *,
+    probe: OptionCProbe | None = None,
+    ambient_pcm: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Run continuous 240ms streaming replay via `DuplexSession` and compute Gate 2 & 2.5 metrics."""
+    """Run continuous 240ms streaming replay via `DuplexSession` and compute Gate 2 & 2.5 metrics.
+
+    With `probe` the session runs Option C under the bundle's frozen calibration, so bias and
+    confirm ticks may not be passed, and any control token or literal PAD decode fails the run.
+    """
+    if probe is None:
+        if ambient_pcm is not None:
+            raise ValueError("ambient_pcm is only supported with an Option C probe")
+        cfg = SessionConfig(
+            decision_bias=dict(decision_bias or {}),
+            speech_onset_confirm_ticks=speech_onset_confirm_ticks,
+            speak_confirm_ticks=speak_confirm_ticks,
+            yield_confirm_ticks=yield_confirm_ticks,
+        )
+        return _replay_clips(engine, eval_records, v09_root, cfg, ambient_target_seconds, None, None)
+    if decision_bias or (speech_onset_confirm_ticks, speak_confirm_ticks, yield_confirm_ticks) != (1, 1, 1):
+        raise ValueError("Option C takes bias and confirm ticks from the probe bundle only")
+    cfg = _probe_session_config(probe)
+    with _KvAudit(engine) as audit:
+        report = _replay_clips(engine, eval_records, v09_root, cfg, ambient_target_seconds, probe, ambient_pcm)
+    report["decision_mode"] = "option_c"
+    report["kv_audit"] = audit.summary()
+    report["gate2_pass"] = bool(report["gate2_pass"] and audit.clean)
+    return report
+
+
+def _replay_clips(
+    engine: Any,
+    eval_records: Sequence[dict[str, Any]],
+    v09_root: Path,
+    cfg: SessionConfig,
+    ambient_target_seconds: float,
+    probe: OptionCProbe | None,
+    ambient_pcm: np.ndarray | None,
+) -> dict[str, Any]:
+    speech_onset_confirm_ticks = cfg.speech_onset_confirm_ticks
     step_samples = STEP_FRAMES * AUDIO_FRAME_SAMPLES  # 3840 samples = 240 ms
     audio_recs = [r for r in eval_records if r.get("audio_path") is not None and r.get("evt_id") is not None]
 
@@ -1056,16 +1481,12 @@ def evaluate_streaming_replay(
         if category == "idle" and evt_id == EVT_LISTENING:
             idle_clips.append(pcm)
 
-        cfg = SessionConfig(
-            decision_bias=dict(decision_bias),
-            speech_onset_confirm_ticks=speech_onset_confirm_ticks,
-            speak_confirm_ticks=speak_confirm_ticks,
-            yield_confirm_ticks=yield_confirm_ticks,
-        )
         history = rec.get("history") or []
         system_text = rec.get("system_text") or ""
         chunks = _step_chunks(pcm)
-        sess = _prime_session(engine, system_text, history, v09_root, evt_id == EVT_PLAYING, cfg, 3000 + idx)
+        sess = _prime_session(
+            engine, system_text, history, v09_root, evt_id == EVT_PLAYING, cfg, 3000 + idx, probe=probe
+        )
         ticks: list[int] = []
         for chunk in chunks:
             res = sess.step_audio(chunk, auto=True)
@@ -1135,22 +1556,29 @@ def evaluate_streaming_replay(
     # 5-minute continuous silence/ambient false-fire stream
     ambient_false_fires = 0
     ambient_seconds = 0.0
-    if idle_clips and ambient_target_seconds > 0.0:
+    ambient_source = None
+    ambient_unique_s = 0.0
+    if (idle_clips or ambient_pcm is not None) and ambient_target_seconds > 0.0:
         sess = DuplexSession(
             engine=engine,
             system_text="環境音や無音には反応せず待機してください。",
             history=[],
-            cfg=SessionConfig(
-                decision_bias=dict(decision_bias),
-                speech_onset_confirm_ticks=speech_onset_confirm_ticks,
-                speak_confirm_ticks=speak_confirm_ticks,
-                yield_confirm_ticks=yield_confirm_ticks,
-            ),
+            cfg=cfg,
             seed=9999,
+            probe=probe,
         )
         sess.start()
         target_ticks = int(round(ambient_target_seconds / 0.24))
-        concat_idle = np.concatenate(idle_clips)
+        if ambient_pcm is None:
+            concat_idle = np.concatenate(idle_clips)
+            ambient_source = f"{len(idle_clips)} idle clips, concatenated PCM"
+        else:
+            concat_idle = np.asarray(ambient_pcm, dtype=np.float32)
+            ambient_source = "recording"
+        ambient_unique_s = concat_idle.size / 16000.0
+        if probe is not None:
+            # One continuous stream that hears every sample, looping when the source is short.
+            concat_idle = np.resize(concat_idle, target_ticks * step_samples)
         n_avail_ticks = max(1, concat_idle.size // step_samples)
         for t in range(target_ticks):
             c_idx = t % n_avail_ticks
@@ -1194,11 +1622,24 @@ def evaluate_streaming_replay(
         and g25_checks["playing_listen_passthrough_pass"]
     )
 
+    native: dict[str, Any] = {}
+    if probe is not None:
+        native = {
+            "ambient_source": ambient_source,
+            "ambient_unique_s": round(ambient_unique_s, 2),
+            "support": {
+                "mid_speech_clips": mid_listen_total,
+                "yield_clips": yield_total,
+                "playing_listen_clips": play_listen_total,
+                "speak_fires": len(speak_latencies_ms),
+            },
+        }
     return {
         "classification": cls_metrics,
         "gate2_5": g25_checks,
         "gate2_pass": all_g25_pass,
         "samples": per_sample,
+        **native,
     }
 
 
@@ -1577,7 +2018,71 @@ def grid_search_streaming_params(
     }
 
 
+def _run_gate2_option_c(args: argparse.Namespace, probe: OptionCProbe) -> dict[str, Any]:
+    if args.bias_json:
+        raise ValueError("--bias-json does not apply to Option C: calibration is frozen in the probe bundle")
+    eval_records = [
+        json.loads(line)
+        for line in Path(args.eval_jsonl).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    if args.max_eval > 0:
+        eval_records = eval_records[: args.max_eval]
+    ambient_pcm = _load_pcm_16k_floored(args.ambient_wav, seed=9999) if args.ambient_wav else None
+    utterances = [
+        r
+        for r in eval_records
+        if r.get("audio_path") and r.get("evt_id") == EVT_LISTENING and r.get("action_id") == ACT_SPEAK
+    ]
+    with Gemma4AudioEngine(_option_c_engine_config(args)) as eng:
+        eval_report = evaluate_streaming_replay(
+            eng,
+            eval_records,
+            V09_ROOT,
+            ambient_target_seconds=args.ambient_seconds,
+            probe=probe,
+            ambient_pcm=ambient_pcm,
+        )
+        multi_turn = check_multi_turn_audio_history(
+            eng,
+            [_load_pcm_16k_floored(V09_ROOT / r["audio_path"], seed=4000 + i) for i, r in enumerate(utterances[:3])],
+            probe=probe,
+        )
+    if args.ambient_wav:
+        eval_report["ambient_source"] = str(args.ambient_wav)
+    support = eval_report["support"]
+    ambient_s = eval_report["gate2_5"]["ambient_duration_s"]
+    coverage = {
+        "ambient_duration_s": ambient_s,
+        **support,
+        # A metric without a single clip reads as 0 false fires, so it must not count as a pass.
+        "pass": bool(
+            ambient_s >= OFFICIAL_AMBIENT_SECONDS - 0.24
+            and support["mid_speech_clips"] > 0
+            and support["yield_clips"] > 0
+            and support["playing_listen_clips"] > 0
+            and args.max_eval <= 0
+        ),
+    }
+    return {
+        "mode": "gate2",
+        "model": str(args.model),
+        "mmproj": str(args.mmproj),
+        "probe_bundle": _probe_bundle_info(probe),
+        "val_calibration": {"source": "probe bundle (frozen at export; eval is not used to calibrate)"},
+        **eval_report,
+        "multi_turn_audio_history": multi_turn,
+        "coverage": coverage,
+        "gate2_pass": bool(eval_report["gate2_pass"] and multi_turn["pass"] and coverage["pass"]),
+    }
+
+
 def run_gate2(args: argparse.Namespace) -> dict[str, Any]:
+    probe = _load_probe(args)
+    if probe is not None:
+        return _run_gate2_option_c(args, probe)
+    if args.ambient_wav:
+        raise ValueError("--ambient-wav is only supported with --probe-dir")
     cfg = EngineConfig(
         model_path=str(args.model),
         mmproj_path=str(args.mmproj),
@@ -1751,6 +2256,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--max-val", type=int, default=0)
     p.add_argument("--max-eval", type=int, default=0)
     p.add_argument("--ambient-seconds", type=float, default=300.0)
+    p.add_argument("--probe-dir", type=Path, default=None, help="Evaluate Option C with this probe bundle.")
+    p.add_argument("--ambient-wav", type=Path, default=None, help="Option C: recorded ambient audio for Gate 2.5.")
+    p.add_argument("--max-listen", type=int, default=0, help="Option C Gate 1: cap on replayed listen clips.")
     p.add_argument("--q4-0-gate0", type=Path, default=None)
     p.add_argument("--q4-0-gate1", type=Path, default=None)
     p.add_argument("--q4-0-gate2", type=Path, default=None)
