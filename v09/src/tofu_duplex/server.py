@@ -81,15 +81,22 @@ class ListeningGuard:
         self.voiced_ticks = 0
         self.heard = False
 
-    def reset(self, heard: bool = False) -> None:
-        """A new span starts. `heard`: it already holds the user's voice (carried over from a barge-in)."""
+    def reset(self) -> None:
+        """A new span starts."""
         self.silent_ticks = 0
         self.voiced_ticks = 0
-        self.heard = heard
+        self.heard = False
 
     def pause(self) -> None:
         """Playback ended: the span that follows keeps what was heard during it."""
         self.silent_ticks = 0
+
+    def observe(self, chunk: np.ndarray) -> bool:
+        """Note whether this tick holds sound; return True when it is silent."""
+        silent = self._is_silent(chunk)
+        self.voiced_ticks = 0 if silent else self.voiced_ticks + 1
+        self.heard = self.heard or self.voiced_ticks >= 2
+        return silent
 
     def _is_silent(self, chunk: np.ndarray) -> bool:
         level = 20.0 * float(np.log10(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))) + 1e-12))
@@ -105,9 +112,7 @@ class ListeningGuard:
         `ACT_SPEAK` needs both the probe's `speech_seen` and two voiced ticks: the probe answers LISTEN to
         digital silence too, so `speech_seen` alone would make the guard reply to nothing.
         """
-        silent = self._is_silent(chunk)
-        self.voiced_ticks = 0 if silent else self.voiced_ticks + 1
-        self.heard = self.heard or self.voiced_ticks >= 2
+        silent = self.observe(chunk)
         if playing:
             self.silent_ticks = 0
             return None, None
@@ -421,6 +426,8 @@ def create_app(
                 usable = arr.size - arr.size % STEP_SAMPLES
                 if usable < arr.size:
                     in_gen_pcm_queue.append(arr[usable:])
+                for start in range(0, usable, STEP_SAMPLES):
+                    guard.observe(arr[start : start + STEP_SAMPLES])
                 return arr[:usable] if usable else None
 
         async def _next_message() -> Any:
@@ -487,6 +494,7 @@ def create_app(
                 in_gen_pcm_queue.clear()
                 in_gen_pcm_queue.append(pcm_buf)
             turn_id: int | None = None
+            guard.reset()
             try:
                 result, recovered = await _run_while_receiving(
                     lambda: runtime.run_recovering("reply", _generate_sync)
@@ -494,7 +502,8 @@ def create_app(
                 gen_res, turn_id = result if not recovered else (None, None)
             finally:
                 turn.set_result(turn_id)
-            guard.reset(heard=bool(gen_res and gen_res.interrupted))
+            # Not reset: what arrived during the generation belongs to the playback or the next span.
+            guard.pause()
             with in_gen_pcm_lock:
                 pcm_buf = np.concatenate(in_gen_pcm_queue) if in_gen_pcm_queue else np.zeros(0, dtype=np.float32)
                 in_gen_pcm_queue.clear()
@@ -610,10 +619,8 @@ def create_app(
                         )
                         yield_sent = False
                         playback_id = None
-                        if by_yield:
-                            guard.reset(heard=True)
-                        else:
-                            guard.pause()
+                        # Not reset, and a yield alone is no proof: the probe also yields on silence.
+                        guard.pause()
                         if recovered:
                             await _recovered("playback.stopped")
                         await _send_json({"type": "listening.resumed", "carryover_tokens": carry_toks or 0})
