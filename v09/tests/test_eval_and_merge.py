@@ -681,3 +681,35 @@ def test_multi_turn_check_fails_when_history_audio_is_lost(monkeypatch: pytest.M
 
 def test_multi_turn_check_needs_two_clips() -> None:
     assert eval_gates.check_multi_turn_audio_history(_StrictReplayEngine(), _clips()[:1])["pass"] is False
+
+
+@pytest.mark.parametrize(
+    "onset,script,expected",
+    [
+        (1, [ACT_LISTEN, ACT_IDLE, ACT_IDLE], ACT_LISTEN),
+        (2, [ACT_LISTEN, ACT_IDLE, ACT_IDLE], ACT_IDLE),
+        (2, [ACT_LISTEN, ACT_IDLE, ACT_LISTEN], ACT_IDLE),
+        (2, [ACT_LISTEN, ACT_LISTEN, ACT_IDLE], ACT_LISTEN),
+        (2, [ACT_YIELD, ACT_IDLE, ACT_IDLE], ACT_YIELD),
+    ],
+)
+def test_playback_clips_follow_the_runtime_onset_rule(
+    tmp_path: Path, onset: int, script: list[int], expected: int
+) -> None:
+    _write_wav_16k(tmp_path / "wavs" / "a.wav", 11520)
+    record = {"id": "a", "evt_id": EVT_PLAYING, "action_id": expected, "audio_path": "wavs/a.wav"}
+    report = eval_gates.evaluate_streaming_replay(
+        _ReplayFakeEngine([script]),
+        [record],
+        v09_root=tmp_path,
+        decision_bias={},
+        ambient_target_seconds=0.0,
+        speech_onset_confirm_ticks=onset,
+    )
+    assert report["samples"][0]["pred_action"] == expected
+
+    logits = [{t: (5.0 if t == d else -5.0) for t in eval_gates.DECISION_CLASSES} for d in script]
+    traj = {"evt_id": EVT_PLAYING, "action_id": expected, "tick_logits": logits}
+    sim = eval_gates.simulate_streaming_fsm_on_trajectories([traj], [], {}, speech_onset_confirm_ticks=onset)
+    assert sim["classification"]["accuracy"] == 1.0
+

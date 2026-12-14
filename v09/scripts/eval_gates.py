@@ -1047,7 +1047,11 @@ def evaluate_streaming_replay(
                 break
             if evt_id == EVT_PLAYING and res.decision == ACT_YIELD:
                 break
-        latched = sess.speech_seen_in_playing_span if evt_id == EVT_PLAYING else sess.speech_seen_in_span
+        latched = (
+            _playback_speech_confirmed(ticks, speech_onset_confirm_ticks)
+            if evt_id == EVT_PLAYING
+            else sess.speech_seen_in_span
+        )
 
         pred_act = _confirmed_action(evt_id, ticks, latched)
 
@@ -1258,7 +1262,7 @@ def _run_streaming_fsm(
 ) -> tuple[list[int], bool]:
     """Apply `DuplexSession.step_audio` hysteresis to raw per-tick picks; stop at SPEAK / YIELD.
 
-    Returns the per-tick decisions and whether the runtime would have latched user speech.
+    Returns the per-tick decisions and whether the runtime would have confirmed user speech.
     """
     ticks: list[int] = []
     speech_seen = False
@@ -1269,8 +1273,6 @@ def _run_streaming_fsm(
 
     for best_id in raw_decisions:
         if evt_id == EVT_PLAYING:
-            # The runtime applies no onset confirmation to speech heard during playback.
-            speech_seen = speech_seen or best_id in (ACT_LISTEN, ACT_YIELD)
             if best_id == ACT_YIELD:
                 yield_streak += 1
                 if yield_streak >= yield_confirm_ticks:
@@ -1307,7 +1309,19 @@ def _run_streaming_fsm(
                     break
                 post_idle = 0
                 ticks.append(ACT_LISTEN)
+    if evt_id == EVT_PLAYING:
+        speech_seen = _playback_speech_confirmed(ticks, speech_onset_confirm_ticks)
     return ticks, speech_seen
+
+
+def _playback_speech_confirmed(ticks: Sequence[int], speech_onset_confirm_ticks: int) -> bool:
+    """The runtime confirms playback speech after consecutive non-IDLE ticks or a confirmed YIELD."""
+    run = 0
+    for tick in ticks:
+        run = 0 if tick == ACT_IDLE else run + 1
+        if tick == ACT_YIELD or run >= max(1, speech_onset_confirm_ticks):
+            return True
+    return False
 
 
 def _confirmed_action(evt_id: int, ticks: Sequence[int], speech_latched: bool) -> int:
@@ -1484,7 +1498,7 @@ def grid_search_streaming_params(
                 bias = {ACT_SPEAK: 0.0, ACT_LISTEN: 0.0, ACT_IDLE: b_idle, ACT_YIELD: b_yield}
                 sim = simulate_streaming_fsm_on_trajectories(
                     p_trajs, (), bias,
-                    speech_onset_confirm_ticks=1, speak_confirm_ticks=1, yield_confirm_ticks=yield_k,
+                    speech_onset_confirm_ticks=best_l_params[1], speak_confirm_ticks=1, yield_confirm_ticks=yield_k,
                 )
                 g = sim["gate2_5"]
                 y_rec = float(g["yield_recall"])
