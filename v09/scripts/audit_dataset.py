@@ -7,12 +7,15 @@ Pure NumPy implementation (zero dependency on `scipy` or `sklearn`):
 - 5-fold speaker-grouped L2 logistic CV ROC-AUC for acoustic & duration shortcuts
 - Speaker x Action Cramér's V balance check (`<= 0.08`)
 - Exact Gemma 4 tokenizer length (`<= 3,800`) & protocol token integrity check
+- Anti-template Hard Blockers T1-T6 (responses), T10 (long monologue provenance) and
+  T11 (static scan of the dataset builder); `--text-only` runs just these without WAVs or GGUF
 - Random 20-per-category review pack (`review.html` + `*_for_gemini.zip`) generation
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 from collections import Counter, defaultdict
 import html
 import json
@@ -58,6 +61,14 @@ AUDIT_MD_PATH = V09_ROOT / "work" / "duplex_v1_audit.md"
 REVIEW_DIR = V09_ROOT / "work" / "duplex_v1_review"
 REVIEW_ZIP_PATH = V09_ROOT / "work" / "duplex_v1_review_for_gemini.zip"
 MODEL_PATH = Path(r"C:\Users\tsuch\models\gemma-4-12b-it-qat-q4_0.gguf")
+BUILDER_PATH = V09_ROOT / "scripts" / "build_duplex_dataset.py"
+
+# Fallback strings the v09 builder wrote whenever it had no real reply.
+KNOWN_DUMMY_RESPONSES = (
+    "なるほど、そうなんですね。",
+    "なるほど、まとめて聞けましたよ。",
+    "はい、続けてどうぞ。",
+)
 
 _STRIP_TAG_RE = re.compile(r"\[[^\]]+\]|</?(?:slow|fast|soft|whisper|emphasis|forceful)>")
 _BANNED_INJECTION_IDS = frozenset({ACT_IDLE, EVT_LISTENING, EVT_PLAYING, ACT_SPEAK, ACT_LISTEN, ACT_YIELD, TURN_START, TURN_END, BOA_ID, EOA_ID})
@@ -214,6 +225,458 @@ def extract_char_ngrams(text: str, n: int = 8) -> set[str]:
     return {cleaned[i : i + n] for i in range(len(cleaned) - n + 1)}
 
 
+# ---------------------------------------------------------------------------
+# Anti-template Hard Blockers (T1-T6, T10): any hit stops training
+# ---------------------------------------------------------------------------
+
+_SENTENCE_END_RE = re.compile(r"[。！？!?\n]+")
+_QUOTED_RE = re.compile(r"「[^」]*」|『[^』]*』")
+_KATAKANA_RE = re.compile(r"[ァ-ヺー]{2,}")
+_NUMBER_RE = re.compile(r"[0-9０-９]+(?:[.,．，][0-9０-９]+)*")
+_CONTENT_CHAR_RE = re.compile(r"[㐀-鿿ァ-ヺA-Za-z0-9０-９]")
+_SKELETON_PUNCT_RE = re.compile(r"[、。！？!?…・「」『』\s]")
+_JOIN_SEAM_RE = re.compile(r"(?<=[^\x00-\x7f])[ \t\u3000\n]+(?=[^\x00-\x7f])")
+_SLOT = "\x00"
+
+
+def _plain(text: str) -> str:
+    """Drop voice/motion tags so decoration cannot disguise a repeated sentence."""
+    return _STRIP_TAG_RE.sub("", text or "").strip()
+
+
+def _responses(rows: list[dict]) -> list[tuple[dict, str]]:
+    out = []
+    for r in rows:
+        text = str(r.get("response_text") or "").strip()
+        if text and not text.startswith("[skip]"):
+            out.append((r, text))
+    return out
+
+
+def _check_exact_duplicates(texts: list[str]) -> dict:
+    counts = Counter(texts)
+    ratio = len(counts) / len(texts) if texts else 1.0
+    worst = max(counts.values(), default=0)
+    return {
+        "pass": worst <= 2 and ratio >= 0.98,
+        "n_responses": len(texts),
+        "unique_ratio": round(ratio, 4),
+        "max_count": worst,
+        "examples": [[t, c] for t, c in counts.most_common(5) if c > 2],
+    }
+
+
+def _check_dummy_strings(rows: list[dict]) -> dict:
+    dummies = [d.rstrip("。") for d in KNOWN_DUMMY_RESPONSES]
+
+    def _hit(text: str) -> bool:
+        compact = re.sub(r"\s+", "", _plain(text))
+        return any(d in compact for d in dummies)
+
+    response_ids = [r.get("id") for r, t in _responses(rows) if _hit(t)]
+    history_ids = [
+        r.get("id") for r in rows if any(_hit(str(h.get("ai_text") or "")) for h in r.get("history") or [])
+    ]
+    return {
+        "pass": not response_ids and not history_ids,
+        "response_hits": len(response_ids),
+        "history_hits": len(history_ids),
+        "examples": (response_ids + history_ids)[:5],
+    }
+
+
+def _check_sentence_reuse(texts: list[str]) -> dict:
+    counts: Counter[str] = Counter()
+    for t in texts:
+        parts = (p.strip() for p in _SENTENCE_END_RE.split(_plain(t)))
+        counts.update({p for p in parts if len(p) >= 6})
+    offenders = [(s, c) for s, c in counts.most_common() if c >= 3]
+    return {"pass": not offenders, "n_reused_sentences": len(offenders), "examples": [list(o) for o in offenders[:5]]}
+
+
+def _mask_shared_input(text: str, source: str) -> str:
+    """Replace content-bearing substrings copied from the input (the filled slot)."""
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        j = i + 1
+        while j <= len(text) and text[i:j] in source:
+            j += 1
+        piece = text[i : j - 1]
+        if len(piece) >= 2 and _CONTENT_CHAR_RE.search(piece):
+            out.append(_SLOT)
+            i = j - 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def response_skeleton(response: str, source: str) -> str:
+    """Return the fixed frame of a response with quotes, numbers, katakana and copied words masked."""
+    text = _QUOTED_RE.sub(_SLOT, _plain(response))
+    text = _mask_shared_input(text, source)
+    text = _NUMBER_RE.sub(_SLOT, _KATAKANA_RE.sub(_SLOT, text))
+    return re.sub(f"{_SLOT}+", _SLOT, text).replace(_SLOT, "<S>")
+
+
+def _check_skeletons(rows: list[dict]) -> dict:
+    counts: Counter[str] = Counter()
+    for r, text in _responses(rows):
+        source = " ".join(str(r.get(k) or "") for k in ("text_input", "heard_text", "full_text"))
+        skeleton = response_skeleton(text, source)
+        # Skeletons with almost no literal text ("<S>ですね！") carry no template evidence.
+        if len(_SKELETON_PUNCT_RE.sub("", skeleton.replace("<S>", ""))) >= 8:
+            counts[skeleton] += 1
+    offenders = [(s, c) for s, c in counts.most_common() if c > 2]
+    return {"pass": not offenders, "n_repeated_skeletons": len(offenders), "examples": [list(o) for o in offenders[:5]]}
+
+
+def _check_near_duplicates(texts: list[str], n: int = 5, threshold: float = 0.7) -> dict:
+    """Exact character n-gram Jaccard over all pairs (inverted index, no sampling)."""
+    postings: dict[str, list[int]] = defaultdict(list)
+    sizes: list[int] = []
+    dup_pairs = 0
+    for i, text in enumerate(texts):
+        compact = re.sub(r"\s+", "", _plain(text))
+        grams = {compact[k : k + n] for k in range(max(1, len(compact) - n + 1))}
+        shared: Counter[int] = Counter()
+        for g in grams:
+            shared.update(postings[g])
+            postings[g].append(i)
+        sizes.append(len(grams))
+        dup_pairs += sum(1 for j, c in shared.items() if c / (len(grams) + sizes[j] - c) >= threshold)
+    total = len(texts) * (len(texts) - 1) // 2
+    ratio = dup_pairs / total if total else 0.0
+    return {"pass": ratio <= 0.005, "dup_pairs": dup_pairs, "pair_ratio": round(ratio, 6)}
+
+
+def _check_affix_boilerplate(texts: list[str]) -> dict:
+    report: dict = {"pass": True, "n_responses": len(texts)}
+    plain = [_plain(t) for t in texts]
+    for name, part in (("prefix10", slice(0, 10)), ("suffix10", slice(-10, None))):
+        counts = Counter(t[part] for t in plain if len(t) >= 10)
+        affix, top = counts.most_common(1)[0] if counts else ("", 0)
+        share = top / len(texts) if texts else 0.0
+        report[name] = {"text": affix, "count": top, "share": round(share, 4)}
+        # Two occurrences are always tolerated so small splits are not failed by chance.
+        if top > 2 and share > 0.02:
+            report["pass"] = False
+    return report
+
+
+def _check_long_monologues(rows: list[dict]) -> dict:
+    """T10: every `*_long20s` clip must come from exactly one script, with no join seams."""
+    bad: list[list[str]] = []
+    n_long = 0
+    for r in rows:
+        if not str(r.get("subtype", "")).endswith("_long20s"):
+            continue
+        n_long += 1
+        meta = r.get("meta") or {}
+        ids = r.get("script_ids") or meta.get("script_ids") or []
+        single = r.get("script_id") or meta.get("script_id")
+        ids = set(ids) | ({single} if single else set())
+        if len(ids) > 1:
+            bad.append([str(r.get("id")), "multiple script ids"])
+        elif _JOIN_SEAM_RE.search(str(r.get("full_text") or "").strip()):
+            bad.append([str(r.get("id")), "joined utterances in full_text"])
+        elif not ids:
+            bad.append([str(r.get("id")), "no script_id (single script unverifiable)"])
+    return {"pass": not bad, "n_long20s": n_long, "n_violations": len(bad), "examples": bad[:5]}
+
+
+def audit_anti_template(rows: list[dict]) -> dict:
+    """Run T1-T6 and T10 over dataset records pooled across splits."""
+    texts = [t for _, t in _responses(rows)]
+    return {
+        "T1_exact_duplicates": _check_exact_duplicates(texts),
+        "T2_dummy_strings": _check_dummy_strings(rows),
+        "T3_sentence_reuse": _check_sentence_reuse(texts),
+        "T4_slot_skeletons": _check_skeletons(rows),
+        "T5_near_duplicates": _check_near_duplicates(texts),
+        "T6_affix_boilerplate": _check_affix_boilerplate(texts),
+        "T10_long20s_single_script": _check_long_monologues(rows),
+    }
+
+
+# ---------------------------------------------------------------------------
+# T11: static scan for response text synthesised inside a dataset builder
+# ---------------------------------------------------------------------------
+
+_JA_CHAR_RE = re.compile(r"[ぁ-ヿ㐀-鿿ｦ-ﾟ]")
+_TEXT_SINKS = frozenset({"response_text", "text_input", "ai_text", "ai_reply"})
+# Japanese literals under these keys (system prompts, labels) are not responses.
+_NEUTRAL_KEYS = frozenset({"system_text", "system_prompt", "subtype", "category", "domain", "split", "speaker", "id"})
+# Calls whose result still contains their arguments' text. Other calls (file loads, LLM clients)
+# return new data, so a Japanese prompt passed to a generator is not reported.
+_PASSTHROUGH_CALLS = frozenset(
+    "str list tuple sorted reversed dict set next iter choice choices sample cycle join format copy "
+    "items values keys strip lstrip rstrip replace lower upper".split()
+)
+
+
+class _TemplateTaint:
+    """Forward taint analysis: does hardcoded Japanese reach a response field?
+
+    Statements are interpreted in order, so reusing a loop variable name does not carry taint
+    from an earlier loop. Branches and loop bodies are unioned.
+    """
+
+    def __init__(self, tree: ast.Module) -> None:
+        self.tree = tree
+        self.functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        # Function summaries keep helpers call-site sensitive: `intrinsic` functions return
+        # hardcoded text on their own, `passes` functions only when an argument carries it.
+        self.intrinsic: set[str] = set()
+        self.passes: set[str] = set()
+        self.tainted_params: set[tuple[str, str]] = set()
+        self.module_env: set[str] = set()
+        self.found: dict[tuple[int, str], str] = {}
+        self._returned = False
+
+    # -- expressions -------------------------------------------------------
+    def expr(self, node: ast.AST | None, env: set[str]) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str) and bool(_JA_CHAR_RE.search(node.value))
+        if isinstance(node, ast.Name):
+            return node.id in env or node.id in self.module_env
+        if isinstance(node, (ast.Subscript, ast.Attribute, ast.Starred, ast.FormattedValue, ast.Await, ast.NamedExpr)):
+            return self.expr(node.value, env)
+        if isinstance(node, ast.JoinedStr):
+            return any(self.expr(v, env) for v in node.values)
+        if isinstance(node, ast.BinOp):
+            return self.expr(node.left, env) or self.expr(node.right, env)
+        if isinstance(node, ast.BoolOp):
+            return any(self.expr(v, env) for v in node.values)
+        if isinstance(node, ast.IfExp):
+            return self.expr(node.body, env) or self.expr(node.orelse, env)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return any(self.expr(v, env) for v in node.elts)
+        if isinstance(node, ast.Dict):
+            return any(
+                self.expr(v, env)
+                for k, v in zip(node.keys, node.values)
+                if not (isinstance(k, ast.Constant) and k.value in _NEUTRAL_KEYS)
+            )
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            inner = set(env)
+            for gen in node.generators:
+                self.bind(gen.target, gen.iter, inner, iterating=True)
+            self._scan_sinks([node.value if isinstance(node, ast.DictComp) else node.elt], inner)
+            return self.expr(node.value if isinstance(node, ast.DictComp) else node.elt, inner)
+        if isinstance(node, ast.Call):
+            return self.call(node, env)
+        return False
+
+    def call(self, node: ast.Call, env: set[str]) -> bool:
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in self.functions:
+            args = list(node.args) + [k.value for k in node.keywords]
+            return func.id in self.intrinsic or (func.id in self.passes and any(self.expr(a, env) for a in args))
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        owner = func.value if isinstance(func, ast.Attribute) else None
+        if name in ("get", "pop", "setdefault"):
+            return self.expr(owner, env) or any(self.expr(a, env) for a in node.args[1:])
+        if name not in _PASSTHROUGH_CALLS:
+            return False
+        args = [] if name in ("replace", "strip", "lstrip", "rstrip") else node.args
+        return self.expr(owner, env) or any(self.expr(a, env) for a in args)
+
+    # -- bindings ----------------------------------------------------------
+    def _mark(self, target: ast.AST, env: set[str]) -> None:
+        while isinstance(target, (ast.Subscript, ast.Attribute, ast.Starred)):
+            target = target.value
+        if isinstance(target, ast.Name):
+            env.add(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for el in target.elts:
+                self._mark(el, env)
+
+    def _clear(self, target: ast.AST, env: set[str]) -> None:
+        if isinstance(target, ast.Name):
+            env.discard(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for el in target.elts:
+                self._clear(el, env)
+
+    def bind(self, target: ast.AST, value: ast.AST, env: set[str], iterating: bool = False) -> None:
+        """Assign taint of `value` to `target`, pairing tuples / zip / enumerate by position."""
+        if isinstance(target, (ast.Tuple, ast.List)):
+            callee = getattr(value.func, "id", None) if isinstance(value, ast.Call) else None
+            if iterating and callee == "zip" and len(value.args) == len(target.elts):
+                for t, v in zip(target.elts, value.args):
+                    self.bind(t, v, env, iterating=True)
+                return
+            if iterating and callee == "enumerate" and len(target.elts) == 2:
+                self._clear(target.elts[0], env)
+                self.bind(target.elts[1], value.args[0], env, iterating=True)
+                return
+            if not iterating and isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts):
+                for t, v in zip(target.elts, value.elts):
+                    self.bind(t, v, env)
+                return
+        if self.expr(value, env):
+            self._mark(target, env)
+        else:
+            self._clear(target, env)
+
+    # -- sinks -------------------------------------------------------------
+    def _report(self, value: ast.AST, sink: str, env: set[str]) -> None:
+        # `response_text=r.get("response_text")` moves a record; its origin is reported where written.
+        key = None
+        if isinstance(value, ast.Call) and getattr(value.func, "attr", "") == "get" and value.args:
+            key = value.args[0]
+        elif isinstance(value, ast.Subscript):
+            key = value.slice
+        if isinstance(key, ast.Constant) and key.value == sink:
+            return
+        if self.expr(value, env):
+            synth = any(isinstance(n, (ast.JoinedStr, ast.BinOp)) for n in ast.walk(value))
+            self.found[(value.lineno, sink)] = "string synthesis" if synth else "hardcoded Japanese text"
+
+    def _scan_sinks(self, roots: list[ast.AST], env: set[str]) -> None:
+        for root in roots:
+            for node in ast.walk(root):
+                if isinstance(node, ast.keyword) and node.arg in _TEXT_SINKS:
+                    self._report(node.value, node.arg, env)
+                elif isinstance(node, ast.Dict):
+                    for k, v in zip(node.keys, node.values):
+                        if isinstance(k, ast.Constant) and k.value in _TEXT_SINKS:
+                            self._report(v, k.value, env)
+                elif isinstance(node, ast.Call):
+                    self._record_call(node, env)
+
+    def _record_call(self, node: ast.Call, env: set[str]) -> None:
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr in ("append", "extend", "add", "insert"):
+            if any(self.expr(a, env) for a in node.args):
+                self._mark(func.value, env)
+        elif isinstance(func, ast.Name) and func.id in self.functions:
+            params = self.functions[func.id].args
+            names = [a.arg for a in params.posonlyargs + params.args]
+            for param, arg in list(zip(names, node.args)) + [(k.arg, k.value) for k in node.keywords if k.arg]:
+                if self.expr(arg, env):
+                    self.tainted_params.add((func.id, param))
+
+    # -- statements --------------------------------------------------------
+    def block(self, stmts: list[ast.stmt], env: set[str]) -> set[str]:
+        for st in stmts:
+            env = self.statement(st, env)
+        return env
+
+    def _loop(self, body: list[ast.stmt], env: set[str], enter) -> set[str]:
+        while True:
+            inner = set(env)
+            enter(inner)
+            merged = env | self.block(body, inner)
+            if merged == env:
+                return env
+            env = merged
+
+    def statement(self, st: ast.stmt, env: set[str]) -> set[str]:
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return env
+        if isinstance(st, (ast.For, ast.AsyncFor)):
+            self._scan_sinks([st.iter], env)
+            env = self._loop(st.body, env, lambda e: self.bind(st.target, st.iter, e, iterating=True))
+            return self.block(st.orelse, env)
+        if isinstance(st, ast.While):
+            return self.block(st.orelse, self._loop(st.body, env, lambda _e: None))
+        if isinstance(st, ast.If):
+            self._scan_sinks([st.test], env)
+            return self.block(st.body, set(env)) | self.block(st.orelse, set(env))
+        if isinstance(st, ast.Try):
+            out = self.block(st.body, set(env))
+            for handler in st.handlers:
+                out |= self.block(handler.body, set(env | out))
+            return self.block(st.finalbody, self.block(st.orelse, out))
+        if isinstance(st, (ast.With, ast.AsyncWith)):
+            for item in st.items:
+                self._scan_sinks([item.context_expr], env)
+                if item.optional_vars is not None:
+                    self.bind(item.optional_vars, item.context_expr, env)
+            return self.block(st.body, env)
+        if isinstance(st, ast.Match):
+            out = set(env)
+            for case in st.cases:
+                out |= self.block(case.body, set(env))
+            return out
+
+        value = getattr(st, "value", None)
+        if value is not None:
+            self.expr(value, env)  # visits comprehensions before sink scanning
+        self._scan_sinks([st], env)
+        if isinstance(st, (ast.Assign, ast.AnnAssign)) and value is not None:
+            targets = st.targets if isinstance(st, ast.Assign) else [st.target]
+            for target in targets:
+                key = getattr(target, "id", None)
+                if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
+                    key = target.slice.value
+                if key in _TEXT_SINKS:
+                    self._report(value, key, env)
+                if isinstance(target, (ast.Subscript, ast.Attribute)):
+                    # Writing one element cannot make the rest of the container clean.
+                    if self.expr(value, env):
+                        self._mark(target, env)
+                else:
+                    self.bind(target, value, env)
+        elif isinstance(st, ast.AugAssign) and self.expr(value, env):
+            self._mark(st.target, env)
+        elif isinstance(st, ast.Return) and self.expr(value, env):
+            self._returned = True
+        return env
+
+    def _returns_taint(self, name: str, params_tainted: bool) -> bool:
+        f = self.functions[name]
+        args = f.args.posonlyargs + f.args.args + f.args.kwonlyargs
+        env = {a.arg for a in args if params_tainted or (name, a.arg) in self.tainted_params}
+        self._returned = False
+        self.block(f.body, env)
+        return self._returned
+
+    def solve(self) -> None:
+        self.module_env = self.block(self.tree.body, set())
+        before = None
+        while before != (len(self.intrinsic), len(self.passes)):
+            before = (len(self.intrinsic), len(self.passes))
+            for name in self.functions:
+                saved, self.tainted_params = self.tainted_params, set()
+                if self._returns_taint(name, params_tainted=False):
+                    self.intrinsic.add(name)
+                elif self._returns_taint(name, params_tainted=True):
+                    self.passes.add(name)
+                self.tainted_params = saved
+        # Summaries are stable; now follow real call sites and keep only their findings.
+        self.found, self.tainted_params = {}, set()
+        before_params = -1
+        while before_params != len(self.tainted_params):
+            before_params = len(self.tainted_params)
+            self.module_env = self.block(self.tree.body, set())
+            for name in self.functions:
+                self._returns_taint(name, params_tainted=False)
+
+    def sinks(self) -> list[dict]:
+        return [{"line": line, "sink": sink, "reason": why} for (line, sink), why in sorted(self.found.items())]
+
+
+def scan_builder_source(source: str, filename: str = "<builder>") -> list[dict]:
+    """T11: list places where a builder writes hardcoded or template-built Japanese into a response."""
+    taint = _TemplateTaint(ast.parse(source, filename=filename))
+    taint.solve()
+    return taint.sinks()
+
+
+def audit_builder(path: Path = BUILDER_PATH) -> dict:
+    """T11 as a blocker; a builder that cannot be read fails closed."""
+    if not path.exists():
+        return {"pass": False, "error": f"builder not found: {path}", "violations": []}
+    violations = scan_builder_source(path.read_text(encoding="utf-8"), str(path))
+    return {"pass": not violations, "path": str(path), "n_violations": len(violations), "violations": violations}
+
+
 def _load_split(path: Path) -> list[dict]:
     if not path.exists():
         return []
@@ -305,7 +768,19 @@ def _write_review_pack(all_rows: list[dict], seed: int = 20261213) -> tuple[int,
     return len(files), REVIEW_ZIP_PATH.stat().st_size / (1024.0 * 1024.0)
 
 
-def run_audit(data_dir: Path = DATA_DIR, export_review: bool = True) -> tuple[dict, bool]:
+def run_text_audit(data_dir: Path = DATA_DIR, builder: Path = BUILDER_PATH) -> tuple[dict, bool]:
+    """Run only the anti-template blockers (no WAVs, no tokenizer)."""
+    rows = [r for sp in ("train", "val", "eval") for r in _load_split(data_dir / f"{sp}.jsonl")]
+    if not rows:
+        raise RuntimeError(f"No dataset records found under {data_dir}")
+    checks = {**audit_anti_template(rows), "T11_builder_static_scan": audit_builder(builder)}
+    ok = all(c["pass"] for c in checks.values())
+    return {"n_records": len(rows), "all_pass": ok, "anti_template": checks}, ok
+
+
+def run_audit(
+    data_dir: Path = DATA_DIR, export_review: bool = True, builder: Path = BUILDER_PATH
+) -> tuple[dict, bool]:
     """Run every §7 Hard Blocker & Diagnostic check across `train`, `val`, and `eval`."""
     splits = {sp: _load_split(data_dir / f"{sp}.jsonl") for sp in ("train", "val", "eval")}
     all_rows = [r for sp in ("train", "val", "eval") for r in splits[sp]]
@@ -534,7 +1009,10 @@ def run_audit(data_dir: Path = DATA_DIR, export_review: bool = True) -> tuple[di
         n_files, zip_mb = _write_review_pack(all_rows)
         review_info = {"n_files": n_files, "zip_mb": round(zip_mb, 2)}
 
+    anti_template = {**audit_anti_template(all_rows), "T11_builder_static_scan": audit_builder(builder)}
+
     blockers = {
+        **{name: check["pass"] for name, check in anti_template.items()},
         "wav_integrity": (missing_wavs == 0 and bad_format == 0 and zero_violators == 0),
         "split_isolation": (spk_overlap == 0 and dom_overlap == 0 and gram_overlap == 0),
         "ks_speak_vs_listen_gap": (ks_p >= 0.05),
@@ -568,6 +1046,7 @@ def run_audit(data_dir: Path = DATA_DIR, export_review: bool = True) -> tuple[di
             "bad_ctrl_ids": bad_ctrl_ids,
             "injection_leaks": injection_leaks,
         },
+        "anti_template": anti_template,
         "diagnostics": diag_by_sub,
         "review_pack": review_info,
     }
@@ -595,6 +1074,17 @@ def _write_markdown(report: dict, out_path: Path) -> None:
         f"| 話者×ラベル Cramér's V | {'PASS' if b['cramers_v'] else 'FAIL'} | train={m['cramers_v_train']}, all={m['cramers_v_all']} | `<= 0.08` |",
         f"| トークン長・制御ID整合 | {'PASS' if b['token_len_and_protocol'] else 'FAIL'} | max_len={m['max_token_len']}, over={m['over_3800_len']}, bad_ctrl={m['bad_ctrl_ids']}, inj={m['injection_leaks']} | `<= 3800`, 異常 `0` |",
         "",
+        "## 反テンプレ Hard Blockers",
+        "",
+        "| 項目 | 判定 | 実測値 |",
+        "| --- | :---: | --- |",
+        *(
+            f"| `{name}` | {'PASS' if check['pass'] else 'FAIL'} | "
+            + ", ".join(f"{k}={v}" for k, v in check.items() if k not in ("pass", "examples", "violations", "path"))
+            + " |"
+            for name, check in report.get("anti_template", {}).items()
+        ),
+        "",
         "## サブタイプ別診断",
         "",
         "| Subtype | Count | Speech ms (med) | Pause ms (med) | SNR dB (med) |",
@@ -609,9 +1099,17 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Run Hard Blocker audit on v09 duplex_v1 dataset.")
     ap.add_argument("--data-dir", type=Path, default=DATA_DIR)
     ap.add_argument("--no-review", action="store_true")
+    ap.add_argument("--builder", type=Path, default=BUILDER_PATH)
+    ap.add_argument("--text-only", action="store_true", help="Run only T1-T6, T10, T11 and print JSON")
     args = ap.parse_args()
 
-    report, ok = run_audit(data_dir=args.data_dir, export_review=not args.no_review)
+    if args.text_only:
+        report, ok = run_text_audit(data_dir=args.data_dir, builder=args.builder)
+        sys.stdout.reconfigure(encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if ok else 1
+
+    report, ok = run_audit(data_dir=args.data_dir, export_review=not args.no_review, builder=args.builder)
     AUDIT_JSON_PATH.parent.mkdir(parents=True, exist_ok=True)
     AUDIT_JSON_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _write_markdown(report, AUDIT_MD_PATH)
