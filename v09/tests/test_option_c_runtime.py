@@ -310,7 +310,6 @@ def _four_classes(arrays: dict) -> None:
     arrays["listening.0.head.2.bias"] = np.zeros(4, dtype=np.float32)
 
 
-@pytest.mark.xfail(strict=True, reason="probe.py: bundle contents are not validated at load")
 @pytest.mark.parametrize(
     "config_edit,weights_edit",
     [
@@ -330,7 +329,6 @@ def test_corrupt_bundle_contents_are_rejected_at_load(tmp_path: Path, config_edi
         OptionCProbe(bundle)
 
 
-@pytest.mark.xfail(strict=True, reason="probe.py: a TCN member without dilations loads and skips its convolutions")
 def test_tcn_member_without_dilations_is_rejected(tmp_path: Path) -> None:
     rng = np.random.default_rng(0)
     members = [random_member(rng, "tcn")]
@@ -340,7 +338,6 @@ def test_tcn_member_without_dilations_is_rejected(tmp_path: Path) -> None:
         OptionCProbe(bundle)
 
 
-@pytest.mark.xfail(strict=True, reason="session.py: NaN scores fall through pick_decision to its first entry, ACT_SPEAK")
 def test_non_finite_hidden_states_never_start_a_reply(readout: Path) -> None:
     engine = OptionCEngine()
     session = _session(engine, readout)
