@@ -412,6 +412,12 @@ class DuplexSession:
         self._last_saved_audio_tokens = saved_audio_tokens
         return dec, raw_dec, summary
 
+    def _resume_span_after_probe(self) -> None:
+        """Rewind the transient probe tail so the audio span accepts further frames."""
+        self._rollback(self._audio_pos)
+        self.engine.in_audio_span = True
+        self.engine.audio_span_tokens = self._last_saved_audio_tokens
+
     def step_audio(
         self,
         pcm_chunk: np.ndarray,
@@ -446,23 +452,17 @@ class DuplexSession:
                 self.speech_seen_in_playing_span = True
                 if self.playing_speech_onset_idx is None:
                     self.playing_speech_onset_idx = pre_len
-                self._rollback(self._audio_pos)
-                self.engine.in_audio_span = True
-                self.engine.audio_span_tokens = self._last_saved_audio_tokens
+                self._resume_span_after_probe()
             elif dec == ACT_IDLE:
                 self._yield_streak = 0
-                self._rollback(self._audio_pos)
-                self.engine.in_audio_span = True
-                self.engine.audio_span_tokens = self._last_saved_audio_tokens
+                self._resume_span_after_probe()
             elif dec == ACT_YIELD:
                 self._yield_streak += 1
                 self.speech_seen_in_playing_span = True
                 if self.playing_speech_onset_idx is None:
                     self.playing_speech_onset_idx = pre_len
                 if self._yield_streak < max(1, int(self.cfg.yield_confirm_ticks)):
-                    self._rollback(self._audio_pos)
-                    self.engine.in_audio_span = True
-                    self.engine.audio_span_tokens = self._last_saved_audio_tokens
+                    self._resume_span_after_probe()
                     return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
                 self._yield_streak = 0
             return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
@@ -474,9 +474,7 @@ class DuplexSession:
             if self._listen_onset_streak >= max(1, int(self.cfg.speech_onset_confirm_ticks)):
                 self.speech_seen_in_span = True
             self.post_speech_idle_ticks = 0
-            self._rollback(self._audio_pos)
-            self.engine.in_audio_span = True
-            self.engine.audio_span_tokens = self._last_saved_audio_tokens
+            self._resume_span_after_probe()
             return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
         if dec == ACT_IDLE:
@@ -498,9 +496,7 @@ class DuplexSession:
                     fallback_speak=True,
                     audio_tokens_in_turn=audio_tokens,
                 )
-            self._rollback(self._audio_pos)
-            self.engine.in_audio_span = True
-            self.engine.audio_span_tokens = self._last_saved_audio_tokens
+            self._resume_span_after_probe()
             return ProbeResult(ACT_LISTEN, raw_dec, summary, dropped_idle=False, audio_tokens_in_turn=audio_tokens)
 
         # ACT_SPEAK: require consecutive ticks if speak_confirm_ticks > 1; otherwise leave probe tail in KV.
@@ -508,9 +504,7 @@ class DuplexSession:
         self._speak_streak += 1
         if self._speak_streak < max(1, int(self.cfg.speak_confirm_ticks)):
             self.post_speech_idle_ticks = 0
-            self._rollback(self._audio_pos)
-            self.engine.in_audio_span = True
-            self.engine.audio_span_tokens = self._last_saved_audio_tokens
+            self._resume_span_after_probe()
             return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
         self._speak_streak = 0
         self.post_speech_idle_ticks = 0
