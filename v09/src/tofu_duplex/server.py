@@ -5,6 +5,9 @@ Exposes:
 - `POST /v1/judge`: Tofulive text turns (comment / manual / topic / Thinker memo) via `DuplexSession.generate_text_turn`.
 - `WS /v1/duplex`: continuous 16 kHz PCM streaming, 240 ms probe decisions, clause streaming, P0-3 `ACT_YIELD` barge-in, `playback.started` / `playback.stopped` (`spokenPrefix`), and non-blocking async CPU ASR (`transcript.ready`).
 
+Safety guards (`GuardConfig`) force a decision when the probe keeps listening through silence or past a span
+cap, and rebuild the session after a failed decode; each trigger is counted in `/health` `guard_counts`.
+
 A voice reply carries `utterance_id` (`clause`, `reply.done`, `transcript.ready`) and is played back under
 `playback_id = "u<utterance_id>"`; a text turn is played back under the id its `playback.started` names.
 """
@@ -13,13 +16,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import io
 import itertools
 import json
+import logging
 from pathlib import Path
 import threading
 from typing import Any, Callable, Sequence
@@ -33,6 +37,7 @@ import numpy as np
 
 from .probe import OptionCProbe, parse_bias
 from .protocol import (
+    ACT_IDLE,
     ACT_SPEAK,
     ACT_YIELD,
     AUDIO_FRAME_SAMPLES,
@@ -46,6 +51,60 @@ STEP_SAMPLES = STEP_FRAMES * AUDIO_FRAME_SAMPLES  # 3840 samples = 240 ms @ 16 k
 
 AsrFn = Callable[[np.ndarray], str]
 EngineOrFactory = AudioEngineLike | Callable[[], AudioEngineLike]
+
+logger = logging.getLogger("tofu_duplex")
+
+
+@dataclass
+class GuardConfig:
+    """Safety guards around the 240 ms probe (`01` §3: front gate before the probe)."""
+
+    # A tick is silent below `background + margin`, clamped to [min, max] dBFS. The background is the
+    # median of the last 30 s, so both digital silence and a ~-50 dBFS room count as silence.
+    silence_dbfs_min: float = -48.0
+    silence_dbfs_max: float = -38.0
+    silence_margin_db: float = 6.0
+    # Why 10: same as the P0-4 idle fallback (2.4 s), far longer than a pause inside a sentence.
+    silence_ticks: int = 10  # 0 disables
+    # Why a cap: an open span grows by 25 tokens/s and `n_ctx` does not.
+    max_listen_seconds: float = 45.0  # 0 disables
+    recovery_history_turns: int = 6
+
+
+class ListeningGuard:
+    """Per-connection decision override for a listening span the probe does not end."""
+
+    def __init__(self, cfg: GuardConfig) -> None:
+        self.cfg = cfg
+        self._levels: deque[float] = deque(maxlen=125)  # 30 s of 240 ms ticks
+        self.silent_ticks = 0
+
+    def reset(self) -> None:
+        self.silent_ticks = 0
+
+    def _is_silent(self, chunk: np.ndarray) -> bool:
+        level = 20.0 * float(np.log10(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))) + 1e-12))
+        self._levels.append(level)
+        threshold = float(np.median(self._levels)) + self.cfg.silence_margin_db
+        return level < min(self.cfg.silence_dbfs_max, max(self.cfg.silence_dbfs_min, threshold))
+
+    def decide(
+        self, chunk: np.ndarray, playing: bool, speech_seen: bool, listening_seconds: float
+    ) -> tuple[int | None, str | None]:
+        """Return `(force_decision, guard name)` for this tick, or `(None, None)`."""
+        silent = self._is_silent(chunk)
+        if playing:
+            self.silent_ticks = 0
+            return None, None
+        self.silent_ticks = self.silent_ticks + 1 if silent else 0
+        if self.cfg.max_listen_seconds and listening_seconds >= self.cfg.max_listen_seconds:
+            guard = "span_cap"
+        elif self.cfg.silence_ticks and self.silent_ticks >= self.cfg.silence_ticks:
+            guard = "silence"
+        else:
+            return None, None
+        # Without speech there is nothing to answer: IDLE drops the span instead.
+        return (ACT_SPEAK if speech_seen else ACT_IDLE), guard
 
 
 class JudgeRequest(BaseModel):
@@ -138,7 +197,10 @@ class DuplexRuntime:
         asr_fn: AsrFn | None = None,
         session_cfg: SessionConfig | None = None,
         probe: OptionCProbe | None = None,
+        guard_cfg: GuardConfig | None = None,
     ) -> None:
+        self.guard_cfg = guard_cfg or GuardConfig()
+        self.guard_counts: Counter[str] = Counter()
         self._engine_or_factory = engine_or_factory
         self._engine: AudioEngineLike | None = None if callable(engine_or_factory) else engine_or_factory
         self.asr_fn = asr_fn
@@ -177,7 +239,36 @@ class DuplexRuntime:
             "n_ctx": int(getattr(cfg, "n_ctx", 0)),
             "vocab_size": int(getattr(eng, "vocab_size", 0)),
             "tokenizer_status": getattr(eng, "tokenizer_status", None),
+            "guard_counts": dict(self.guard_counts),
         }
+
+    def recover(self, during: str) -> None:
+        """Rebuild the session after a failed decode, keeping recent text turns. Caller holds `kv_lock`."""
+        assert self.session is not None
+        logger.warning("GUARD recovery during=%s: rebuilding the session", during, exc_info=True)
+        self.guard_counts["recovery"] += 1
+        # Why drop audio-only turns: replaying their frames is what fills the context.
+        keep = self.guard_cfg.recovery_history_turns
+        text_turns = [
+            HistoryTurn(user_text=t.user_text, ai_text=t.ai_text, evt_id=t.evt_id)
+            for t in self.session.history
+            if t.user_text
+        ]
+        try:
+            self.session.history = text_turns[-keep:] if keep else []
+            self.session.start()
+        except (RuntimeError, ValueError):
+            self.session.history = []
+            self.session.start()
+
+    def run_recovering(self, during: str, work: Callable[[], Any]) -> tuple[Any, bool]:
+        """Run KV work under the lock; on a failed decode return `(None, True)` with a fresh session."""
+        with self.kv_lock:
+            try:
+                return work(), False
+            except (RuntimeError, ValueError):
+                self.recover(during)
+                return None, True
 
     def run_judge(self, req: JudgeRequest) -> JudgeResponse:
         self.ensure_ready()
@@ -190,7 +281,15 @@ class DuplexRuntime:
             prompt_text = req.user_text
             if req.thought:
                 prompt_text = f"[思考メモ] {req.thought.strip()}\n\n{req.user_text}"
-            res = self.session.generate_text_turn(prompt_text)
+            try:
+                res = self.session.generate_text_turn(prompt_text)
+            except (RuntimeError, ValueError):
+                self.recover("judge")
+                try:
+                    res = self.session.generate_text_turn(prompt_text)
+                except (RuntimeError, ValueError):
+                    self.recover("judge_retry")  # the request itself does not fit: stay usable
+                    raise
             text = res.text
             return JudgeResponse(
                 text=text,
@@ -205,12 +304,15 @@ def create_app(
     asr_fn: AsrFn | None = None,
     session_cfg: SessionConfig | None = None,
     probe: OptionCProbe | None = None,
+    guard_cfg: GuardConfig | None = None,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
 
     `probe` selects Option C; without it decisions are control tokens.
     """
-    runtime = DuplexRuntime(engine_factory_or_engine, asr_fn=asr_fn, session_cfg=session_cfg, probe=probe)
+    runtime = DuplexRuntime(
+        engine_factory_or_engine, asr_fn=asr_fn, session_cfg=session_cfg, probe=probe, guard_cfg=guard_cfg
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -248,6 +350,7 @@ def create_app(
         yield_sent = False
         playback_id: str | None = None  # what the client is playing while the session is `playing`
         utterance_ids = itertools.count(1)
+        guard = ListeningGuard(runtime.guard_cfg)
 
         async def _send_json(payload: dict[str, Any]) -> None:
             async with ws_send_lock:
@@ -283,6 +386,15 @@ def create_app(
             task = asyncio.create_task(_run_async_asr(audio_arr, turn, utterance_id))
             active_asr_tasks.add(task)
             task.add_done_callback(active_asr_tasks.discard)
+
+        async def _recovered(during: str) -> None:
+            """The session was rebuilt: forget what was pending on the old one and say so."""
+            nonlocal pcm_buf, yield_sent, playback_id
+            pcm_buf = np.zeros(0, dtype=np.float32)
+            yield_sent = False
+            playback_id = None
+            guard.reset()
+            await _send_json({"type": "session.recovered", "during": during})
 
         def _pop_in_gen_pcm() -> np.ndarray | None:
             """Hand whole 240 ms steps to the P0-3 probe; a partial step stays queued."""
@@ -334,27 +446,26 @@ def create_app(
             clauses: list[str] = []
 
             def _generate_sync() -> tuple[Any, int | None]:
-                with runtime.kv_lock:
-                    assert runtime.session is not None
-                    user_toks = audio_tokens or (utt_arr.size // AUDIO_FRAME_SAMPLES)
-                    gen_res = runtime.session.generate_reply(
-                        on_clause=clauses.append,
-                        pop_incoming_pcm=_pop_in_gen_pcm,
+                assert runtime.session is not None
+                user_toks = audio_tokens or (utt_arr.size // AUDIO_FRAME_SAMPLES)
+                gen_res = runtime.session.generate_reply(
+                    on_clause=clauses.append,
+                    pop_incoming_pcm=_pop_in_gen_pcm,
+                )
+                if gen_res.interrupted:
+                    # No clause has been sent yet, so the user has heard none of this reply.
+                    runtime.session.transition_playing_to_listening(
+                        spoken_prefix="",
+                        triggered_by_yield=True,
+                        interrupted_user_audio_n_tokens=user_toks,
                     )
-                    if gen_res.interrupted:
-                        # No clause has been sent yet, so the user has heard none of this reply.
-                        runtime.session.transition_playing_to_listening(
-                            spoken_prefix="",
-                            triggered_by_yield=True,
-                            interrupted_user_audio_n_tokens=user_toks,
-                        )
-                    else:
-                        runtime.session.enter_playing(
-                            user_turn_text=None,
-                            user_audio_n_tokens=user_toks,
-                            ai_text=gen_res.text,
-                        )
-                    return gen_res, runtime.session.committed_turn_id
+                else:
+                    runtime.session.enter_playing(
+                        user_turn_text=None,
+                        user_audio_n_tokens=user_toks,
+                        ai_text=gen_res.text,
+                    )
+                return gen_res, runtime.session.committed_turn_id
 
             # Audio already received but not yet stepped also arrived after the end of the turn.
             with in_gen_pcm_lock:
@@ -362,9 +473,13 @@ def create_app(
                 in_gen_pcm_queue.append(pcm_buf)
             turn_id: int | None = None
             try:
-                gen_res, turn_id = await _run_while_receiving(_generate_sync)
+                result, recovered = await _run_while_receiving(
+                    lambda: runtime.run_recovering("reply", _generate_sync)
+                )
+                gen_res, turn_id = result if not recovered else (None, None)
             finally:
                 turn.set_result(turn_id)
+            guard.reset()
             with in_gen_pcm_lock:
                 pcm_buf = np.concatenate(in_gen_pcm_queue) if in_gen_pcm_queue else np.zeros(0, dtype=np.float32)
                 in_gen_pcm_queue.clear()
@@ -372,6 +487,9 @@ def create_app(
 
             if any(m.get("type") == "websocket.disconnect" for m in deferred):
                 raise WebSocketDisconnect()
+            if gen_res is None:
+                await _recovered("reply")
+                return
             if gen_res.interrupted:
                 playback_id = None
                 await _send_json(
@@ -410,16 +528,16 @@ def create_app(
                         hist = _parse_history(data.get("history"))
 
                         def _start_sess() -> None:
-                            with runtime.kv_lock:
-                                assert runtime.session is not None
-                                runtime.session.system_text = sys_txt
-                                runtime.session.history = hist
-                                runtime.session.start()
+                            assert runtime.session is not None
+                            runtime.session.system_text = sys_txt
+                            runtime.session.history = hist
+                            runtime.session.start()
 
-                        await asyncio.to_thread(_start_sess)
+                        await asyncio.to_thread(runtime.run_recovering, "session.start", _start_sess)
                         pcm_buf = np.zeros(0, dtype=np.float32)
                         yield_sent = False
                         playback_id = None
+                        guard.reset()
                         await _send_json(
                             {
                                 "type": "session.ready",
@@ -435,20 +553,24 @@ def create_app(
                         wanted = str(data.get("playback_id") or "")
 
                         def _announce() -> bool:
-                            with runtime.kv_lock:
-                                assert runtime.session is not None
-                                # Why not enter playback over the user's speech: it would be dropped unanswered.
-                                if runtime.session.playing or runtime.session.speech_seen_in_span:
-                                    return False
-                                runtime.session.enter_playing(
-                                    user_turn_text=user_text, user_audio_n_tokens=None, ai_text=ai_text
-                                )
-                                return True
+                            assert runtime.session is not None
+                            # Why not enter playback over the user's speech: it would be dropped unanswered.
+                            if runtime.session.playing or runtime.session.speech_seen_in_span:
+                                return False
+                            runtime.session.enter_playing(
+                                user_turn_text=user_text, user_audio_n_tokens=None, ai_text=ai_text
+                            )
+                            return True
 
-                        accepted = await asyncio.to_thread(_announce)
+                        accepted, recovered = await asyncio.to_thread(
+                            runtime.run_recovering, "playback.started", _announce
+                        )
+                        if recovered:
+                            await _recovered("playback.started")
                         if accepted:
                             playback_id = wanted or None
                             yield_sent = False
+                            guard.reset()
                         await _send_json(
                             {"type": "playback.accepted" if accepted else "playback.rejected", "playback_id": wanted}
                         )
@@ -462,17 +584,21 @@ def create_app(
                         by_yield = bool(data.get("triggeredByYield") or data.get("triggered_by_yield") or False)
 
                         def _resume() -> int:
-                            with runtime.kv_lock:
-                                assert runtime.session is not None
-                                return runtime.session.transition_playing_to_listening(
-                                    spoken_prefix=spoken,
-                                    triggered_by_yield=by_yield,
-                                )
+                            assert runtime.session is not None
+                            return runtime.session.transition_playing_to_listening(
+                                spoken_prefix=spoken,
+                                triggered_by_yield=by_yield,
+                            )
 
-                        carry_toks = await asyncio.to_thread(_resume)
+                        carry_toks, recovered = await asyncio.to_thread(
+                            runtime.run_recovering, "playback.stopped", _resume
+                        )
                         yield_sent = False
                         playback_id = None
-                        await _send_json({"type": "listening.resumed", "carryover_tokens": carry_toks})
+                        guard.reset()
+                        if recovered:
+                            await _recovered("playback.stopped")
+                        await _send_json({"type": "listening.resumed", "carryover_tokens": carry_toks or 0})
                     continue
 
                 raw_bytes = msg.get("bytes")
@@ -487,18 +613,37 @@ def create_app(
                     chunk = pcm_buf[:STEP_SAMPLES].copy()
                     pcm_buf = pcm_buf[STEP_SAMPLES:]
 
-                    def _step_once() -> tuple[Any, bool, np.ndarray]:
-                        with runtime.kv_lock:
-                            assert runtime.session is not None
-                            res = runtime.session.step_audio(chunk, auto=True)
-                            return res, bool(runtime.session.playing), runtime.session.listening_pcm()
+                    def _step_once() -> tuple[Any, bool, np.ndarray, str | None]:
+                        session = runtime.session
+                        assert session is not None
+                        force, name = guard.decide(
+                            chunk,
+                            playing=bool(session.playing),
+                            speech_seen=session.speech_seen_in_span,
+                            listening_seconds=session.listening_pcm().size / 16000.0,
+                        )
+                        res = session.step_audio(chunk, force_decision=force, auto=True)
+                        # A trigger is counted only when it overrode the probe.
+                        if res is None or force is None or res.raw_decision == force:
+                            name = None
+                        else:
+                            runtime.guard_counts[name] += 1
+                            logger.warning(
+                                "GUARD %s: probe=%s forced=%s", name, CONTROL_NAMES.get(res.raw_decision), CONTROL_NAMES[force]
+                            )
+                        return res, bool(session.playing), session.listening_pcm(), name
 
-                    probe_res, is_playing, utt_arr = await asyncio.to_thread(_step_once)
+                    stepped, recovered = await asyncio.to_thread(runtime.run_recovering, "step", _step_once)
+                    if recovered:
+                        await _recovered("step")
+                        break
+                    probe_res, is_playing, utt_arr, guard_name = stepped
                     if probe_res is None:
                         continue
 
                     await _send_json(
                         {
+                            **({"guard": guard_name} if guard_name else {}),
                             "type": "decision",
                             "decision": probe_res.decision,
                             "name": CONTROL_NAMES.get(probe_res.decision, str(probe_res.decision)),
@@ -545,6 +690,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--playing-bias", type=parse_bias, default=None, help='JSON, e.g. {"ACT_YIELD": -0.25}')
     p.add_argument("--asr-url", default=None, help="CPU ASR server for `transcript.ready`, e.g. http://127.0.0.1:8085")
     p.add_argument("--asr-model", default=None, help="Model name sent to the ASR server.")
+    defaults = GuardConfig()
+    p.add_argument("--silence-dbfs-min", type=float, default=defaults.silence_dbfs_min)
+    p.add_argument("--silence-dbfs-max", type=float, default=defaults.silence_dbfs_max)
+    p.add_argument("--silence-margin-db", type=float, default=defaults.silence_margin_db)
+    p.add_argument("--silence-ticks", type=int, default=defaults.silence_ticks, help="0 disables the silence guard.")
+    p.add_argument(
+        "--max-listen-seconds", type=float, default=defaults.max_listen_seconds, help="0 disables the span cap."
+    )
     return p.parse_args(argv)
 
 
@@ -582,6 +735,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         asr_fn=make_http_asr(args.asr_url, args.asr_model) if args.asr_url else None,
         session_cfg=build_session_config(args, probe),
         probe=probe,
+        guard_cfg=GuardConfig(
+            silence_dbfs_min=args.silence_dbfs_min,
+            silence_dbfs_max=args.silence_dbfs_max,
+            silence_margin_db=args.silence_margin_db,
+            silence_ticks=args.silence_ticks,
+            max_listen_seconds=args.max_listen_seconds,
+        ),
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
