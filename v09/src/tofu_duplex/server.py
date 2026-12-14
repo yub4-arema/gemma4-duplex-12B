@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 import json
@@ -189,53 +190,142 @@ def create_app(
         runtime.ensure_ready()
         pcm_format = "int16"
         pcm_buf = np.zeros(0, dtype=np.float32)
-        utterance_pcm: list[np.ndarray] = []
         in_gen_pcm_queue: list[np.ndarray] = []
         in_gen_pcm_lock = threading.Lock()
         active_asr_tasks: set[asyncio.Task[None]] = set()
         ws_send_lock = asyncio.Lock()
+        deferred: deque[Any] = deque()  # received during generation, handled after it
+        recv_task: asyncio.Task[Any] | None = None
+        yield_sent = False
 
         async def _send_json(payload: dict[str, Any]) -> None:
             async with ws_send_lock:
                 await websocket.send_text(json.dumps(payload, ensure_ascii=False))
 
-        async def _run_async_asr(audio_arr: np.ndarray) -> None:
-            if runtime.asr_fn is None or audio_arr.size == 0:
-                return
+        async def _run_async_asr(audio_arr: np.ndarray, turn: asyncio.Future[int | None]) -> None:
+            assert runtime.asr_fn is not None
             loop = asyncio.get_running_loop()
             try:
                 transcript = await loop.run_in_executor(runtime.asr_executor, runtime.asr_fn, audio_arr)
                 clean = (transcript or "").strip()
                 if not clean:
                     return
+                turn_id = await turn
+
                 def _replace() -> bool:
                     with runtime.kv_lock:
                         assert runtime.session is not None
-                        return runtime.session.replace_last_user_audio_with_asr(clean)
+                        return turn_id is not None and runtime.session.replace_user_audio_with_asr(turn_id, clean)
 
                 replaced = await asyncio.to_thread(_replace)
                 await _send_json({"type": "transcript.ready", "text": clean, "replaced": replaced})
             except Exception as exc:
                 await _send_json({"type": "asr.error", "message": str(exc)})
 
-        def _spawn_asr(audio_arr: np.ndarray) -> None:
+        def _spawn_asr(audio_arr: np.ndarray, turn: asyncio.Future[int | None]) -> None:
             if runtime.asr_fn is None or audio_arr.size == 0:
                 return
-            task = asyncio.create_task(_run_async_asr(audio_arr))
+            task = asyncio.create_task(_run_async_asr(audio_arr, turn))
             active_asr_tasks.add(task)
             task.add_done_callback(active_asr_tasks.discard)
 
         def _pop_in_gen_pcm() -> np.ndarray | None:
+            """Hand whole 240 ms steps to the P0-3 probe; a partial step stays queued."""
             with in_gen_pcm_lock:
                 if not in_gen_pcm_queue:
                     return None
                 arr = np.concatenate(in_gen_pcm_queue)
                 in_gen_pcm_queue.clear()
-                return arr
+                usable = arr.size - arr.size % STEP_SAMPLES
+                if usable < arr.size:
+                    in_gen_pcm_queue.append(arr[usable:])
+                return arr[:usable] if usable else None
+
+        async def _next_message() -> Any:
+            nonlocal recv_task
+            if deferred:
+                return deferred.popleft()
+            task, recv_task = recv_task, None
+            return await (task if task is not None else websocket.receive())
+
+        async def _run_while_receiving(work: Callable[[], Any]) -> Any:
+            """Run blocking generation while still reading the socket, so that PCM reaches P0-3."""
+            nonlocal recv_task
+            job = asyncio.ensure_future(asyncio.to_thread(work))
+            while not job.done():
+                if recv_task is None:
+                    recv_task = asyncio.create_task(websocket.receive())
+                await asyncio.wait({job, recv_task}, return_when=asyncio.FIRST_COMPLETED)
+                if not recv_task.done():
+                    continue
+                msg = recv_task.result()
+                recv_task = None
+                # Once a control message is waiting, later audio queues behind it to keep the order.
+                if msg.get("bytes") and not deferred:
+                    samples = _decode_pcm_bytes(msg["bytes"], pcm_format)
+                    with in_gen_pcm_lock:
+                        in_gen_pcm_queue.append(samples)
+                    continue
+                deferred.append(msg)
+                if msg.get("type") == "websocket.disconnect":
+                    break
+            return await job
+
+        async def _reply(audio_tokens: int, utt_arr: np.ndarray) -> None:
+            nonlocal pcm_buf, yield_sent
+            turn: asyncio.Future[int | None] = asyncio.get_running_loop().create_future()
+            _spawn_asr(utt_arr, turn)
+            clauses: list[str] = []
+
+            def _generate_sync() -> tuple[Any, int | None]:
+                with runtime.kv_lock:
+                    assert runtime.session is not None
+                    user_toks = audio_tokens or (utt_arr.size // AUDIO_FRAME_SAMPLES)
+                    gen_res = runtime.session.generate_reply(
+                        on_clause=clauses.append,
+                        pop_incoming_pcm=_pop_in_gen_pcm,
+                    )
+                    if gen_res.interrupted:
+                        # No clause has been sent yet, so the user has heard none of this reply.
+                        runtime.session.transition_playing_to_listening(
+                            spoken_prefix="",
+                            triggered_by_yield=True,
+                            interrupted_user_audio_n_tokens=user_toks,
+                        )
+                    else:
+                        runtime.session.enter_playing(
+                            user_turn_text=None,
+                            user_audio_n_tokens=user_toks,
+                            ai_text=gen_res.text,
+                        )
+                    return gen_res, runtime.session.committed_turn_id
+
+            # Audio already received but not yet stepped also arrived after the end of the turn.
+            with in_gen_pcm_lock:
+                in_gen_pcm_queue.clear()
+                in_gen_pcm_queue.append(pcm_buf)
+            turn_id: int | None = None
+            try:
+                gen_res, turn_id = await _run_while_receiving(_generate_sync)
+            finally:
+                turn.set_result(turn_id)
+            with in_gen_pcm_lock:
+                pcm_buf = np.concatenate(in_gen_pcm_queue) if in_gen_pcm_queue else np.zeros(0, dtype=np.float32)
+                in_gen_pcm_queue.clear()
+            yield_sent = False
+
+            if any(m.get("type") == "websocket.disconnect" for m in deferred):
+                raise WebSocketDisconnect()
+            if gen_res.interrupted:
+                await _send_json({"type": "yield", "reason": "in_gen_barge_in", "text": gen_res.text})
+                return
+            for c_idx, clause in enumerate(clauses):
+                await _send_json({"type": "clause", "index": c_idx, "text": clause})
+            await _send_json({"type": "reply.done", "text": gen_res.text, "stopped_reason": gen_res.stopped_reason})
 
         try:
             while True:
-                msg = await websocket.receive()
+                msg = await _next_message()
                 if msg.get("type") == "websocket.disconnect":
                     break
 
@@ -256,7 +346,7 @@ def create_app(
 
                         await asyncio.to_thread(_start_sess)
                         pcm_buf = np.zeros(0, dtype=np.float32)
-                        utterance_pcm.clear()
+                        yield_sent = False
                         await _send_json(
                             {
                                 "type": "session.ready",
@@ -278,6 +368,7 @@ def create_app(
                                 )
 
                         carry_toks = await asyncio.to_thread(_resume)
+                        yield_sent = False
                         await _send_json({"type": "listening.resumed", "carryover_tokens": carry_toks})
                     continue
 
@@ -292,15 +383,14 @@ def create_app(
                 while pcm_buf.size >= STEP_SAMPLES:
                     chunk = pcm_buf[:STEP_SAMPLES].copy()
                     pcm_buf = pcm_buf[STEP_SAMPLES:]
-                    utterance_pcm.append(chunk)
 
-                    def _step_once() -> tuple[Any, bool]:
+                    def _step_once() -> tuple[Any, bool, np.ndarray]:
                         with runtime.kv_lock:
                             assert runtime.session is not None
                             res = runtime.session.step_audio(chunk, auto=True)
-                            return res, bool(runtime.session.playing)
+                            return res, bool(runtime.session.playing), runtime.session.listening_pcm()
 
-                    probe_res, is_playing = await asyncio.to_thread(_step_once)
+                    probe_res, is_playing, utt_arr = await asyncio.to_thread(_step_once)
                     if probe_res is None:
                         continue
 
@@ -317,58 +407,17 @@ def create_app(
                     )
 
                     if is_playing and probe_res.decision == ACT_YIELD:
-                        await _send_json({"type": "yield", "reason": "playing_barge_in"})
+                        # The session keeps listening until `playback.stopped`; ask for the stop once.
+                        if not yield_sent:
+                            yield_sent = True
+                            await _send_json({"type": "yield", "reason": "playing_barge_in"})
                     elif (not is_playing) and probe_res.decision == ACT_SPEAK:
-                        utt_arr = np.concatenate(utterance_pcm) if utterance_pcm else np.zeros(0, dtype=np.float32)
-                        utterance_pcm.clear()
-                        _spawn_asr(utt_arr)
-
-                        clauses: list[str] = []
-
-                        def _generate_sync() -> tuple[Any, int]:
-                            with runtime.kv_lock:
-                                assert runtime.session is not None
-                                user_toks = probe_res.audio_tokens_in_turn or (utt_arr.size // AUDIO_FRAME_SAMPLES)
-                                gen_res = runtime.session.generate_reply(
-                                    on_clause=clauses.append,
-                                    pop_incoming_pcm=_pop_in_gen_pcm,
-                                )
-                                if gen_res.interrupted:
-                                    runtime.session.transition_playing_to_listening(
-                                        spoken_prefix=gen_res.text,
-                                        triggered_by_yield=True,
-                                        interrupted_user_audio_n_tokens=user_toks,
-                                    )
-                                else:
-                                    runtime.session.enter_playing(
-                                        user_turn_text=None,
-                                        user_audio_n_tokens=user_toks,
-                                        ai_text=gen_res.text,
-                                    )
-                                return gen_res, user_toks
-
-                        gen_res, _ = await asyncio.to_thread(_generate_sync)
-                        for c_idx, clause in enumerate(clauses):
-                            await _send_json({"type": "clause", "index": c_idx, "text": clause})
-                        if gen_res.interrupted:
-                            await _send_json(
-                                {
-                                    "type": "yield",
-                                    "reason": "in_gen_barge_in",
-                                    "text": gen_res.text,
-                                }
-                            )
-                        else:
-                            await _send_json(
-                                {
-                                    "type": "reply.done",
-                                    "text": gen_res.text,
-                                    "stopped_reason": gen_res.stopped_reason,
-                                }
-                            )
+                        await _reply(probe_res.audio_tokens_in_turn, utt_arr)
         except WebSocketDisconnect:
             pass
         finally:
+            if recv_task is not None:
+                recv_task.cancel()
             for t in list(active_asr_tasks):
                 t.cancel()
 
