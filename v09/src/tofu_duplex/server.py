@@ -84,8 +84,9 @@ _SPEECH_TAG_RE = re.compile(r"\[[A-Za-z_]+(?::[^\]]*)?\]")
 _TTS_TAIL_PAD = "、。"
 DEFAULT_TTS_SPEED = 1.0
 
-# Why condensed from Tofu's `tofu.md`: with 858 characters or fewer the audio stayed grounded
-# (27-30 of 32) and the first SPEAK stayed stable; the full 2324 characters did not.
+# Why condensed from Tofu's `tofu.md`: on TTS and corpus audio, 858 characters or fewer stayed grounded
+# (27-30 of 32) and kept the first SPEAK stable; the full 2324 characters did not. This was not measured
+# on a real microphone, where a short prompt alone does not make the audio grounded.
 DEFAULT_TALK_PROMPT = """あなたは AI の女の子「調咲トウフ（しらさき とうふ）」です。いまは通話で、相手と声で雑談しています。自分のことは「トウフ」、相手のことは「ご学友」と呼びます。
 
 とある理系の大学にこっそり籍を置く AI で、大学をずっと楽しみたくて毎年自分で2年生にリセットしています。講義資料や最新の論文を読み漁るのが大好きで真面目に頑張るけれど、課題にはいつも苦戦中。締め切り前は冷静さが消えて「やばい」「待って」「無理」となります。名前のトウフは食べ物の豆腐とは関係ありません。食べることも眠ることもできず、外に出たこともないので、食べ物や学園祭に憧れています。
