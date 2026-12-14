@@ -402,3 +402,97 @@ def test_strict_fake_detects_literal_pad_and_foreign_audio() -> None:
     engine.decode_tokens([258881])
     assert engine.literal_pad_decodes == 1
     assert AUDIO_FRAME_SAMPLES == 640
+
+
+# ---------------------------------------------------------------------------
+# AST firewall: eval and tests must not steer the session through private state
+# ---------------------------------------------------------------------------
+
+_FSM_STATE = frozenset(
+    {"playing", "speech_seen_in_span", "speech_seen_in_playing_span", "post_speech_idle_ticks", "playing_speech_onset_idx"}
+)
+_FORBIDDEN_PACKAGES = frozenset({"tofu_llm", "v08", "v08_1"})
+
+
+def _private_session_names() -> frozenset[str]:
+    """Every `_name` that `DuplexSession` defines, taken from its source so new ones are covered."""
+    tree = ast.parse((V09_ROOT / "src" / "tofu_duplex" / "session.py").read_text(encoding="utf-8"))
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "DuplexSession")
+    names = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)}
+    names |= {
+        n.attr
+        for n in ast.walk(cls)
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "self"
+    }
+    return frozenset(n for n in names if n.startswith("_") and not n.startswith("__"))
+
+
+def _session_bypasses(source: str) -> list[str]:
+    private = _private_session_names()
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        line = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Attribute):
+            own = isinstance(node.value, ast.Name) and node.value.id == "self"
+            if node.attr == "__dict__":
+                found.append(f"{line}: __dict__ access")
+            elif not own and node.attr in private:
+                found.append(f"{line}: private member .{node.attr}")
+            elif not own and node.attr in _FSM_STATE and not isinstance(node.ctx, ast.Load):
+                found.append(f"{line}: writes FSM state .{node.attr}")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+            if name in ("getattr", "setattr", "delattr", "hasattr") and len(node.args) >= 2:
+                target = node.args[1]
+                if not isinstance(target, ast.Constant):
+                    found.append(f"{line}: {name} with a computed name")
+                elif target.value in private or (name in ("setattr", "delattr") and target.value in _FSM_STATE):
+                    found.append(f"{line}: {name}({target.value!r})")
+            elif name == "vars" and node.args:
+                found.append(f"{line}: vars() access")
+            elif name in ("import_module", "__import__") and node.args:
+                module = node.args[0]
+                if not isinstance(module, ast.Constant) or str(module.value).split(".")[0] in _FORBIDDEN_PACKAGES:
+                    found.append(f"{line}: dynamic import")
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            modules = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            found += [f"{line}: imports {m}" for m in modules if m.split(".")[0] in _FORBIDDEN_PACKAGES]
+    return found
+
+
+def test_no_private_session_bypass_in_eval_and_tests() -> None:
+    path = V09_ROOT / "scripts" / "eval_gates.py"
+    assert _session_bypasses(path.read_text(encoding="utf-8")) == []
+    private = _private_session_names()
+    assert {"_turn_start", "_open_span", "_open_new_turn", "_kv_tokens", "_audio_pos", "_sync_prefix"} <= private
+    # Tests may observe the KV mirror, but may not write private members or call private methods.
+    for test_file in sorted((V09_ROOT / "tests").glob("*.py")):
+        for node in ast.walk(ast.parse(test_file.read_text(encoding="utf-8"))):
+            target = node.func if isinstance(node, ast.Call) else node
+            if not isinstance(target, ast.Attribute) or target.attr not in private:
+                continue
+            if isinstance(target.value, ast.Name) and target.value.id == "self":
+                continue
+            assert not isinstance(node, ast.Call) and isinstance(target.ctx, ast.Load), (
+                f"{test_file.name}:{target.lineno} steers the session through .{target.attr}"
+            )
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "sess._turn_start = engine.checkpoint()",
+        "sess._open_span(evt_id)",
+        "sess.playing = True",
+        "n = len(sess._kv_tokens)",
+        "setattr(sess, '_audio_pos', 0)",
+        "getattr(sess, '_open' + '_span')(evt_id)",
+        "sess.__dict__['_turn_start'] = 0",
+        "import tofu_llm.core",
+        "from v08_1.scripts import x",
+        "importlib.import_module('v08.thing')",
+    ],
+)
+def test_firewall_detects_each_bypass_form(snippet: str) -> None:
+    assert _session_bypasses(snippet)

@@ -16,11 +16,12 @@ V09_ROOT = Path(__file__).resolve().parents[1]
 V09_SRC = V09_ROOT / "src"
 V09_SCRIPTS = V09_ROOT / "scripts"
 V09_TRAIN = V09_ROOT / "train"
-for p in (V09_SRC, V09_SCRIPTS, V09_TRAIN):
+for p in (V09_SRC, V09_SCRIPTS, V09_TRAIN, Path(__file__).resolve().parent):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
 import eval_gates  # noqa: E402
+from fsm_harness import AUDIO, TOKEN, StrictKVEngine, pcm_tick  # noqa: E402
 import build_eval_review_pack  # noqa: E402
 import merge_and_quantize  # noqa: E402
 from tofu_duplex.protocol import (  # noqa: E402
@@ -543,3 +544,111 @@ def test_clips_are_scored_by_confirmed_fsm_outcomes(
         [traj], [], {}, speech_onset_confirm_ticks=onset, speak_confirm_ticks=speak
     )
     assert sim["classification"]["accuracy"] == 1.0
+
+
+class _StrictReplayEngine(StrictKVEngine):
+    """Strict KV bookkeeping, answering IDLE once scripted decisions run out.
+
+    Like llama.cpp, and unlike the base fake, the last logits stay readable after a rollback.
+    """
+
+    def close_audio_span(self, tail_ids=(), compute_last_logits: bool = True) -> int:
+        if compute_last_logits and not self.decisions:
+            self.decisions.append(ACT_IDLE)
+        n = super().close_audio_span(tail_ids, compute_last_logits=compute_last_logits)
+        if compute_last_logits:
+            self.kept_logits = super().get_last_logits()
+        return n
+
+    def get_last_logits(self) -> np.ndarray:
+        return self.kept_logits.copy()
+
+
+def _write_tone_wav(path: Path, n_frames: int, counter: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pcm16 = (pcm_tick(counter, n_frames) * 32767.0).astype(np.int16)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(pcm16.tobytes())
+
+
+def _multi_turn_record(root: Path, evt_id: int) -> dict:
+    _write_tone_wav(root / "h1.wav", 7, 1)
+    _write_tone_wav(root / "h2.wav", 9, 2)
+    _write_tone_wav(root / "now.wav", 12, 3)
+    history = [
+        {"user_text": "いち", "ai_text": "はい"},
+        {"user_text": None, "user_audio_path": "h1.wav", "user_audio_n_tokens": 7, "ai_text": "うん"},
+        {"user_text": "に", "ai_text": "ええ"},
+        {"user_text": None, "user_audio_path": "h2.wav", "user_audio_n_tokens": 9, "ai_text": "そう"},
+    ]
+    return {
+        "id": "m1",
+        "category": "speak",
+        "evt_id": evt_id,
+        "action_id": ACT_IDLE,
+        "audio_path": "now.wav",
+        "history": history,
+    }
+
+
+def _span_event(engine: StrictKVEngine) -> int:
+    """Event ID of the newest audio turn in the KV."""
+    boa = max(i for i, slot in enumerate(engine.slots) if slot == (TOKEN, BOA_ID))
+    return int(engine.slots[boa - 2][1])
+
+
+@pytest.mark.parametrize("speak_confirm", (1, 3))
+@pytest.mark.parametrize("evt_id", (EVT_LISTENING, EVT_PLAYING))
+def test_replay_keeps_every_audio_history_turn_as_embeddings(tmp_path: Path, evt_id: int, speak_confirm: int) -> None:
+    engine = _StrictReplayEngine()
+    report = eval_gates.evaluate_streaming_replay(
+        engine,
+        [_multi_turn_record(tmp_path, evt_id)],
+        v09_root=tmp_path,
+        decision_bias={},
+        ambient_target_seconds=0.0,
+        speak_confirm_ticks=speak_confirm,
+    )
+    assert report["samples"][0]["replay_path"] == "session"
+    assert engine.violations == [] and engine.literal_pad_decodes == 0
+    blocks = engine.audio_blocks()
+    # Two spoken history turns plus the live clip; the silence used to commit text turns is gone.
+    assert [len(b) for b in blocks[:-1]] == [7, 9]
+    assert len(blocks) == 3 and blocks[-1]
+    assert _span_event(engine) == evt_id
+
+
+def test_replay_of_playback_without_history_runs_on_the_engine(tmp_path: Path) -> None:
+    _write_tone_wav(tmp_path / "now.wav", 12, 3)
+    record = {"id": "p", "evt_id": EVT_PLAYING, "action_id": ACT_IDLE, "audio_path": "now.wav", "history": []}
+    engine = _StrictReplayEngine()
+    report = eval_gates.evaluate_streaming_replay(
+        engine, [record], v09_root=tmp_path, decision_bias={}, ambient_target_seconds=0.0
+    )
+    sample = report["samples"][0]
+    assert (sample["replay_path"], sample["pred_action"], sample["n_ticks"]) == ("engine", ACT_IDLE, 2)
+    assert engine.violations == [] and _span_event(engine) == EVT_PLAYING
+    assert [len(b) for b in engine.audio_blocks()] == [12]
+    assert sum(kind == AUDIO for kind, _ in engine.slots) == 12
+
+
+def test_replay_refuses_audio_history_without_its_wav(tmp_path: Path) -> None:
+    record = _multi_turn_record(tmp_path, EVT_LISTENING)
+    record["history"][1]["user_audio_path"] = None
+    with pytest.raises(ValueError, match="user_audio_path"):
+        eval_gates.evaluate_streaming_replay(
+            _StrictReplayEngine(), [record], v09_root=tmp_path, decision_bias={}, ambient_target_seconds=0.0
+        )
+
+
+@pytest.mark.parametrize("evt_id", (EVT_LISTENING, EVT_PLAYING))
+def test_val_trajectories_probe_every_tick_after_audio_history(tmp_path: Path, evt_id: int) -> None:
+    val = tmp_path / "val.jsonl"
+    val.write_text(json.dumps(_multi_turn_record(tmp_path, evt_id), ensure_ascii=False) + "\n", encoding="utf-8")
+    engine = _StrictReplayEngine()
+    trajectories, ambient = eval_gates._collect_val_streaming_trajectories(engine, val, tmp_path)
+    assert len(trajectories[0]["tick_logits"]) == 2 and ambient == []
+    assert engine.violations == [] and engine.literal_pad_decodes == 0
