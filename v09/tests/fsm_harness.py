@@ -6,7 +6,11 @@ to another turn. The reference model is written from `v09/docs/01` and never rea
 
 Onset rule, listening and playback alike: speech latches only after `onset` consecutive non-idle
 ticks (or a confirmed YIELD). A shorter run expires on the first IDLE. A run still in progress when
-playback stops does not latch by itself; it continues into listening.
+playback stops continues into listening.
+
+Playback boundary: the listening span starts latched only if the client stopped because of a YIELD, or
+if confirmed speech is still in progress at the stop. Speech that went back to IDLE while the reply
+played on was a backchannel and is not carried as speech (its audio is still replayed).
 """
 
 from __future__ import annotations
@@ -422,7 +426,7 @@ class Harness:
         assert pushed == len(carry)
         self.span, self.playing, self.onset = list(carry), [], None
         self.ref = Ref(
-            latched=by_yield or self.ref.confirmed,
+            latched=by_yield or (self.ref.confirmed and self.ref.play_run > 0),
             onset_run=self.ref.play_run,
             followup=by_yield,
             asr_done=self.ref.asr_done,
