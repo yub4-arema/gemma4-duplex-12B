@@ -36,6 +36,7 @@ from .protocol import (
     BOA_ID,
     EOA_ID,
     MAX_AUDIO_SPAN_TOKENS,
+    STEP_FRAMES,
     verify_tokenizer_bijection,
 )
 
@@ -269,9 +270,9 @@ class LlamaBindings:
         L.llama_get_logits_ith.argtypes = [c_void_p, c_int32]
         L.llama_get_logits_ith.restype = POINTER(c_float)
 
-        if hasattr(L, "llama_model_n_embd"):
-            L.llama_model_n_embd.argtypes = [c_void_p]
-            L.llama_model_n_embd.restype = c_int32
+        if hasattr(L, "llama_model_n_embd_out"):
+            L.llama_model_n_embd_out.argtypes = [c_void_p]
+            L.llama_model_n_embd_out.restype = c_int32
         if hasattr(L, "llama_set_embeddings"):
             L.llama_set_embeddings.argtypes = [c_void_p, c_bool]
             L.llama_set_embeddings.restype = None
@@ -458,6 +459,8 @@ class EngineConfig:
     mtmd_use_gpu: bool = True
     max_audio_span_tokens: int = MAX_AUDIO_SPAN_TOKENS
     require_patched_tokens: bool = True
+    # Option C never puts control tokens in the KV, so the stock GGUF needs no check.
+    verify_control_tokens: bool = True
     quiet: bool = True
 
 
@@ -534,26 +537,36 @@ class Gemma4AudioEngine:
             self.n_embd = int(L.llama_model_n_embd(self.model))
         else:
             self.n_embd = self.n_embd_inp
+        # Hidden-state rows returned by `llama_get_embeddings_ith` are `n_embd_out` wide.
+        if hasattr(L, "llama_model_n_embd_out"):
+            self.n_embd_out = int(L.llama_model_n_embd_out(self.model))
+        else:
+            self.n_embd_out = self.n_embd
         self.sample_rate = int(M.mtmd_get_audio_sample_rate(self.mtmd_ctx))
         marker = M.mtmd_default_marker()
         self.media_marker: bytes = marker if marker else b"<__media__>"
         self.mem = L.llama_get_memory(self.ctx)
 
-        try:
-            self.tokenizer_status = verify_tokenizer_bijection(
-                self.tokenize,
-                self.token_to_piece,
-                require_patched=cfg.require_patched_tokens,
-            )
-        except Exception:
-            self.close()
-            raise
+        self.tokenizer_status = None
+        if cfg.verify_control_tokens:
+            try:
+                self.tokenizer_status = verify_tokenizer_bijection(
+                    self.tokenize,
+                    self.token_to_piece,
+                    require_patched=cfg.require_patched_tokens,
+                )
+            except Exception:
+                self.close()
+                raise
 
         self._seq0 = (c_int32 * 1)(0)
         self.cur_pos: int = 0
         self.in_audio_span: bool = False
         self.audio_span_tokens: int = 0
         self._pcm_tail = np.zeros(0, dtype=np.float32)
+        self._frame_embeddings: list[np.ndarray] = []
+        self.embeddings_enabled: bool = False
+        self._embeddings_auto: bool = False  # enabled by a frame decode, not by `set_embeddings`
 
     def close(self) -> None:
         if getattr(self, "mtmd_ctx", None):
@@ -588,10 +601,12 @@ class Gemma4AudioEngine:
 
     def reset(self) -> None:
         self.lib.llama.llama_memory_clear(self.mem, True)
+        self._release_embeddings()
         self.cur_pos = 0
         self.in_audio_span = False
         self.audio_span_tokens = 0
         self._pcm_tail = np.zeros(0, dtype=np.float32)
+        self._frame_embeddings = []
 
     def checkpoint(self) -> int:
         return self.cur_pos
@@ -615,6 +630,9 @@ class Gemma4AudioEngine:
         total = len(tokens)
         if total == 0:
             return 0
+        # Sampling and probe-tail logits come from a graph without hidden-state outputs.
+        if compute_last_logits:
+            self._release_embeddings()
         step = self.cfg.n_ubatch
         for start in range(0, total, step):
             chunk = [int(t) for t in tokens[start : start + step]]
@@ -644,8 +662,18 @@ class Gemma4AudioEngine:
             self.cur_pos += n
         return total
 
-    def decode_embeddings(self, embd: np.ndarray, compute_last_logits: bool = False) -> int:
-        """Feed `[n_tokens, n_embd_inp]` float32 embeddings into KV cache."""
+    def decode_embeddings(
+        self,
+        embd: np.ndarray,
+        compute_last_logits: bool = False,
+        compute_embeddings: bool = False,
+    ) -> int:
+        """Feed `[n_tokens, n_embd_inp]` float32 embeddings into KV cache.
+
+        With `compute_embeddings`, the hidden state of every position is kept for
+        `get_last_n_embeddings`. Extraction then stays enabled until a decode asks for logits
+        or `reset()`: each switch makes llama.cpp rebuild its graph (~19 ms on an RTX 5070 Ti).
+        """
         if embd.ndim != 2 or embd.shape[1] != self.n_embd_inp:
             raise ValueError(f"Expected embd shape [N, {self.n_embd_inp}], got {embd.shape}")
         embd = np.ascontiguousarray(embd, dtype=np.float32)
@@ -654,6 +682,15 @@ class Gemma4AudioEngine:
             return 0
 
         step = self.cfg.n_ubatch
+        if compute_embeddings:
+            # Why not decode a whole backlog at once: llama.cpp rebuilds its graph whenever the batch
+            # shape changes, and every flagged frame also gets a ~1 MiB row of vocabulary logits.
+            step = min(step, STEP_FRAMES)
+            if not self.embeddings_enabled:
+                self.set_embeddings(True)
+                self._embeddings_auto = True
+        elif compute_last_logits:
+            self._release_embeddings()
         for start in range(0, total, step):
             sub = np.ascontiguousarray(embd[start : start + step], dtype=np.float32)
             n = int(sub.shape[0])
@@ -663,7 +700,9 @@ class Gemma4AudioEngine:
             n_seq_arr = np.ones(n, dtype=np.int32)
             seq_ptrs = (POINTER(c_int32) * n)(*[self._seq0 for _ in range(n)])
             logits_arr = np.zeros(n, dtype=np.int8)
-            if compute_last_logits and is_last_chunk:
+            if compute_embeddings:
+                logits_arr[:] = 1
+            elif compute_last_logits and is_last_chunk:
                 logits_arr[-1] = 1
 
             batch = LlamaBatch(
@@ -679,6 +718,8 @@ class Gemma4AudioEngine:
             if rc != 0:
                 raise RuntimeError(f"llama_decode(embd, n={n}, pos={self.cur_pos}) failed: rc={rc}")
             self.cur_pos += n
+            if compute_embeddings:
+                self._frame_embeddings.extend(self.get_last_embeddings(i) for i in range(n))
         return total
 
     def get_last_logits(self) -> np.ndarray:
@@ -689,10 +730,22 @@ class Gemma4AudioEngine:
         return np.array(arr, dtype=np.float32, copy=True)
 
     def set_embeddings(self, enabled: bool) -> None:
-        """Toggle hidden-state embedding extraction on the llama context."""
+        """Toggle hidden-state embedding extraction on the llama context.
+
+        A state set here is kept until the next call; only extraction that a frame decode
+        switched on by itself is switched off again automatically.
+        """
         if not hasattr(self.lib.llama, "llama_set_embeddings"):
             raise RuntimeError("llama_set_embeddings is not exported by llama.dll")
+        self._embeddings_auto = False
+        if bool(enabled) == self.embeddings_enabled:
+            return
         self.lib.llama.llama_set_embeddings(self.ctx, bool(enabled))
+        self.embeddings_enabled = bool(enabled)
+
+    def _release_embeddings(self) -> None:
+        if self._embeddings_auto:
+            self.set_embeddings(False)
 
     def get_last_embeddings(self, ith: int = -1) -> np.ndarray:
         """Return hidden-state vector `[n_embd]` for token `ith` in the last decoded batch."""
@@ -701,8 +754,17 @@ class Gemma4AudioEngine:
         ptr = self.lib.llama.llama_get_embeddings_ith(self.ctx, int(ith))
         if not ptr:
             raise RuntimeError(f"llama_get_embeddings_ith({ith}) returned NULL (ensure set_embeddings(True))")
-        arr = np.ctypeslib.as_array(ptr, shape=(self.n_embd,))
+        arr = np.ctypeslib.as_array(ptr, shape=(self.n_embd_out,))
         return np.array(arr, dtype=np.float32, copy=True)
+
+    def get_last_n_embeddings(self, n: int) -> np.ndarray:
+        """Return `[n, n_embd_out]` hidden states of the last `n` audio frames pushed with
+        `compute_embeddings=True` (collected during that decode; no extra forward pass)."""
+        if n < 0 or n > len(self._frame_embeddings):
+            raise RuntimeError(f"Requested {n} frame embeddings; {len(self._frame_embeddings)} available")
+        if n == 0:
+            return np.zeros((0, self.n_embd_out), dtype=np.float32)
+        return np.stack(self._frame_embeddings[-n:])
 
     def encode_audio_pcm(self, pcm_f32: np.ndarray) -> np.ndarray:
         """Project 16 kHz mono float32 PCM into `[n_frames, n_embd_inp]` embeddings."""
@@ -764,10 +826,16 @@ class Gemma4AudioEngine:
         self._pcm_tail = np.zeros(0, dtype=np.float32)
         return n
 
-    def push_audio_pcm(self, pcm_f32: np.ndarray, flush_pad: bool = False) -> int:
+    def push_audio_pcm(
+        self,
+        pcm_f32: np.ndarray,
+        flush_pad: bool = False,
+        compute_embeddings: bool = False,
+    ) -> int:
         """Encode and append 40 ms frames into the open audio span, splitting at 500 tokens."""
         if not self.in_audio_span:
             raise RuntimeError("Call open_audio_span() before push_audio_pcm()")
+        self._frame_embeddings = []
         chunk = np.asarray(pcm_f32, dtype=np.float32).reshape(-1)
         buf = np.concatenate([self._pcm_tail, chunk]) if (self._pcm_tail.size and chunk.size) else (chunk if chunk.size else self._pcm_tail)
 
@@ -798,7 +866,7 @@ class Gemma4AudioEngine:
                 frame_offset * AUDIO_FRAME_SAMPLES : (frame_offset + take) * AUDIO_FRAME_SAMPLES
             ]
             embd = self.encode_audio_pcm(sub_pcm)
-            n = self.decode_embeddings(embd, compute_last_logits=False)
+            n = self.decode_embeddings(embd, compute_last_logits=False, compute_embeddings=compute_embeddings)
             self.audio_span_tokens += n
             pushed += n
             frame_offset += take
