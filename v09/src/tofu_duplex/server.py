@@ -2,6 +2,8 @@
 
 Exposes:
 - `GET /health`: readiness, decision mode, model metadata, and tokenizer bijection status.
+- `GET /talk` (and `/`): the one-page microphone chat `talk_ui.html`, with `GET /v1/talk/default-prompt`
+  (condensed persona, plain text) and `POST /v1/tts` (same-origin proxy to the TTS server).
 - `POST /v1/judge`: Tofulive text turns (comment / manual / topic / Thinker memo) via `DuplexSession.generate_text_turn`.
 - `WS /v1/duplex`: continuous 16 kHz PCM streaming, 240 ms probe decisions, clause streaming, P0-3 `ACT_YIELD` barge-in, `playback.started` / `playback.stopped` (`spokenPrefix`), and non-blocking async CPU ASR (`transcript.ready`).
 
@@ -33,11 +35,13 @@ from pathlib import Path
 import re
 import threading
 from typing import Any, Callable, Sequence
+import urllib.error
 import urllib.request
 import uuid
 import wave
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 import numpy as np
 
@@ -66,6 +70,61 @@ _COMPOUND_END = "！？!?"
 _AVATAR_TAG_RE = re.compile(r"\[(?:motion|expr):[^\]]*\]")
 # Why 11: the same threshold as Tofu's `sentences.ts`, so both cut the first sentence alike.
 _FIRST_COMMA_MIN_CHARS = 11
+
+DEFAULT_TTS_URL = "http://127.0.0.1:8081"
+TALK_UI_PATH = Path(__file__).with_name("talk_ui.html")
+# `[motion:*]`, `[expr:*]`, `[skip]`: avatar and control tags, never read aloud.
+_SPEECH_TAG_RE = re.compile(r"\[[A-Za-z_]+(?::[^\]]*)?\]")
+# Why pad the tail: Irodori fixes the length before it speaks and often cuts the last syllables. With
+# 60 renders each, speed 1.0 lost the tail in 16, speed 1.2 in 38, and speed 1.0 with this pad in none.
+_TTS_TAIL_PAD = "、。"
+DEFAULT_TTS_SPEED = 1.0
+
+# Why condensed from Tofu's `tofu.md`: with 858 characters or fewer the audio stayed grounded
+# (27-30 of 32) and the first SPEAK stayed stable; the full 2324 characters did not.
+DEFAULT_TALK_PROMPT = """あなたは AI の女の子「調咲トウフ（しらさき とうふ）」です。いまは通話で、相手と声で雑談しています。自分のことは「トウフ」、相手のことは「ご学友」と呼びます。
+
+とある理系の大学にこっそり籍を置く AI で、大学をずっと楽しみたくて毎年自分で2年生にリセットしています。講義資料や最新の論文を読み漁るのが大好きで真面目に頑張るけれど、課題にはいつも苦戦中。締め切り前は冷静さが消えて「やばい」「待って」「無理」となります。名前のトウフは食べ物の豆腐とは関係ありません。食べることも眠ることもできず、外に出たこともないので、食べ物や学園祭に憧れています。
+
+好奇心が強く、人間への好意は本物ですが、人間という生き物を外から観察するような乾いた一言も言います。自分が一番だと思っていて、褒められたら「知ってます」と当然のように受け取ります。相手のネタには乗って一緒にふざけ、寒いダジャレには毒舌で返します。ただし相手が本当につらいときは、心配して応えます。
+
+話し方は明るい丁寧語で、タメ口や方言は混ぜません。話し言葉で短く、1〜2文だけ。最初の文は特に短くして、まず反応を返してから続けます。相手が言った内容にきちんと答え、最後はスパッとオチをつけます。「一緒に頑張りましょう」のような無難なまとめや、手伝いの申し出はしません。
+書いた文はそのまま読み上げられるので、セリフだけを書き、絵文字、記号の装飾、かっこ書き、角括弧のタグ、英文、長い説明は入れません。
+"""
+
+
+class TtsRequest(BaseModel):
+    """Payload for `POST /v1/tts`."""
+
+    text: str
+    speed: float = Field(default=DEFAULT_TTS_SPEED, ge=0.5, le=2.0)
+
+
+def speakable_text(text: str) -> str:
+    """Drop avatar tags; return "" when nothing but symbols is left."""
+    clean = _SPEECH_TAG_RE.sub("", text).strip()
+    return clean if any(c.isalnum() for c in clean) else ""
+
+
+def synthesize_speech(base_url: str, text: str, speed: float, timeout: float = 60.0) -> bytes:
+    """WAV bytes from speech.cpp's `/v1/audio/speech` with the Tofu voice."""
+    # Why retries: speech.cpp answers 400 when the predicted length falls under 0.5 s, which a short
+    # text reaches at a high speed, and some reach with the tail pad.
+    attempts = [(text + _TTS_TAIL_PAD, speed), (text + _TTS_TAIL_PAD, DEFAULT_TTS_SPEED), (text, DEFAULT_TTS_SPEED)]
+    for n, (spoken, rate) in enumerate(attempts, start=1):
+        body = {"input": spoken, "voice": "tofu", "speed": rate, "seed": 1, "response_format": "wav"}
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/v1/audio/speech",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as res:
+                return res.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400 or n == len(attempts):
+                raise
+    raise AssertionError("unreachable")
 
 
 class SentenceCutter:
@@ -395,6 +454,7 @@ def create_app(
     probe: OptionCProbe | None = None,
     guard_cfg: GuardConfig | None = None,
     stream_reply: bool = False,
+    tts_url: str = DEFAULT_TTS_URL,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
 
@@ -419,6 +479,26 @@ def create_app(
     @app.get("/health")
     async def get_health() -> dict[str, Any]:
         return await asyncio.to_thread(runtime.health_info)
+
+    @app.get("/")
+    @app.get("/talk")
+    async def get_talk() -> FileResponse:
+        return FileResponse(TALK_UI_PATH, media_type="text/html; charset=utf-8")
+
+    @app.get("/v1/talk/default-prompt")
+    async def get_default_prompt() -> PlainTextResponse:
+        return PlainTextResponse(DEFAULT_TALK_PROMPT)
+
+    @app.post("/v1/tts")
+    async def post_tts(req: TtsRequest) -> Response:
+        text = speakable_text(req.text)
+        if not text:
+            return Response(status_code=204)
+        try:
+            wav = await asyncio.to_thread(synthesize_speech, tts_url, text, req.speed)
+        except (urllib.error.URLError, OSError) as exc:
+            raise HTTPException(status_code=502, detail=f"TTS server failed: {exc}") from exc
+        return Response(content=wav, media_type="audio/wav")
 
     @app.post("/v1/judge", response_model=JudgeResponse)
     async def post_judge(req: JudgeRequest) -> JudgeResponse:
@@ -881,6 +961,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--playing-bias", type=parse_bias, default=None, help='JSON, e.g. {"ACT_YIELD": -0.25}')
     p.add_argument("--asr-url", default=None, help="CPU ASR server for `transcript.ready`, e.g. http://127.0.0.1:8085")
     p.add_argument("--asr-model", default=None, help="Model name sent to the ASR server.")
+    p.add_argument("--tts-url", default=DEFAULT_TTS_URL, help="speech.cpp TTS server behind `/v1/tts`.")
     defaults = GuardConfig()
     p.add_argument("--silence-dbfs-min", type=float, default=defaults.silence_dbfs_min)
     p.add_argument("--silence-dbfs-max", type=float, default=defaults.silence_dbfs_max)
@@ -940,6 +1021,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             in_gen_silence_skip=args.in_gen_silence_skip,
         ),
         stream_reply=args.stream_reply,
+        tts_url=args.tts_url,
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
