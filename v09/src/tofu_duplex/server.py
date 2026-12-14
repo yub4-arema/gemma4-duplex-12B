@@ -743,20 +743,26 @@ def create_app(
                         spoken = str(data.get("spokenPrefix") or data.get("spoken_prefix") or "")
                         by_yield = bool(data.get("triggeredByYield") or data.get("triggered_by_yield") or False)
 
-                        def _resume() -> int:
+                        def _resume() -> tuple[int, bool]:
                             assert runtime.session is not None
-                            return runtime.session.transition_playing_to_listening(
+                            carried = runtime.session.transition_playing_to_listening(
                                 spoken_prefix=spoken,
                                 triggered_by_yield=by_yield,
                             )
+                            return carried, runtime.session.speech_seen_in_span
 
-                        carry_toks, recovered = await asyncio.to_thread(
+                        resumed, recovered = await asyncio.to_thread(
                             runtime.run_recovering, "playback.stopped", _resume
                         )
                         yield_sent = False
                         playback_id = None
-                        # Not reset, and a yield alone is no proof: the probe also yields on silence.
-                        guard.pause()
+                        carry_toks, speech_carried = (0, False) if recovered else resumed
+                        # Why forget `heard` only when no speech is carried over: it would still hold the
+                        # backchannel heard during the reply, and the silence guard would answer it.
+                        if speech_carried:
+                            guard.pause()
+                        else:
+                            guard.reset()
                         if recovered:
                             await _recovered("playback.stopped")
                         await _send_json({"type": "listening.resumed", "carryover_tokens": carry_toks or 0})
