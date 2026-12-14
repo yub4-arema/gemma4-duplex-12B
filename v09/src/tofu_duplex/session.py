@@ -1060,7 +1060,9 @@ class DuplexSession:
 
         # An unconfirmed run is not speech. One still in progress keeps counting while listening,
         # exactly as it would have without the playback boundary; an idle tick has already reset it.
-        heard_speech = self._playing_speech_confirmed
+        # Why not carry a run that ended while the reply played on: that was a backchannel, and
+        # carrying it made the silence after the reply start an answer nobody asked for.
+        heard_speech = self._playing_speech_confirmed and self._playing_speech_run > 0
         self._listen_onset_streak = self._playing_speech_run
         self._reset_playing_speech()
         self._yield_followup_pending = bool(triggered_by_yield)
