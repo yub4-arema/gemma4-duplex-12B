@@ -30,6 +30,7 @@ from .protocol import (
     YIELD_FOLLOWUP_ALLOWED,
     HistoryTurn,
     PromptBuilder,
+    apply_repetition_penalty,
     build_forbidden_gen_ids,
     has_sentence_repetition_loop,
     has_token_ngram_loop,
@@ -144,6 +145,49 @@ def _scores_are_finite(logits: np.ndarray, allowed: Sequence[int]) -> bool:
 def _extract_logits_summary(logits: np.ndarray, allowed: Sequence[int]) -> dict[int, float]:
     # Why not report NaN/Inf: the server would serialize them into invalid JSON.
     return {int(tid): round(float(logits[int(tid)]), 4) for tid in allowed if np.isfinite(float(logits[int(tid)]))}
+
+
+def _candidate_ids(logits: np.ndarray, k: int = 4096) -> np.ndarray | None:
+    """Ids of the `k` largest logits in id order, or `None` when the vocabulary is no larger than `k`."""
+    if logits.shape[0] <= k:
+        return None
+    return np.sort(np.argpartition(logits, -k)[-k:])
+
+
+def _sample_reply_token(
+    logits: np.ndarray,
+    forbidden_ids: np.ndarray,
+    recent_token_ids: Sequence[int],
+    temperature: float,
+    top_p: float,
+    repeat_penalty: float,
+    repeat_last_n: int,
+    rng: np.random.Generator | None = None,
+) -> int:
+    """`sample_next_token`, sorting only the likeliest candidates when they hold the whole nucleus.
+
+    Why not the whole vocabulary every time: sorting 262k probabilities cost about 28 ms per token,
+    more than half of the time the first spoken sentence waited for.
+    """
+    work = apply_repetition_penalty(
+        logits, recent_token_ids=recent_token_ids, repeat_penalty=repeat_penalty, repeat_last_n=repeat_last_n
+    )
+    ids = _candidate_ids(work)
+    if ids is not None and temperature > 0.0:
+        forbidden = np.asarray(forbidden_ids, dtype=np.int64)
+        forbidden = forbidden[(forbidden >= 0) & (forbidden < work.shape[0])]
+        probs = np.exp((work - np.max(work)) / temperature, dtype=np.float32)
+        probs[forbidden] = 0.0
+        held = float(probs[ids].sum(dtype=np.float64))
+        # The cut-off is a share of the whole distribution, so restate it as a share of the candidates.
+        local_top_p = top_p * float(probs.sum(dtype=np.float64)) / held if held > 0.0 else 1.0
+        if local_top_p < 1.0:
+            local = np.flatnonzero(np.isin(ids, forbidden))
+            picked = sample_next_token(
+                work[ids], forbidden_ids=local, temperature=temperature, top_p=local_top_p, rng=rng
+            )
+            return int(ids[picked])
+    return sample_next_token(work, forbidden_ids=forbidden_ids, temperature=temperature, top_p=top_p, rng=rng)
 
 
 def _to_floor_frames(
@@ -796,7 +840,7 @@ class DuplexSession:
         while len(gen_tokens) < self.cfg.max_voice_tokens:
             logits = cur_logits if cur_logits is not None else self.engine.get_last_logits()
             cur_logits = None
-            tok = sample_next_token(
+            tok = _sample_reply_token(
                 logits,
                 forbidden_ids=self.forbidden_ids,
                 temperature=self.cfg.temperature,
