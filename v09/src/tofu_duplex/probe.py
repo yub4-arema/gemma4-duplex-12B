@@ -111,6 +111,12 @@ class _Group:
         self.dilations = tuple(int(d) for d in first.get("dilations", ()))
         self.size = len(members)
 
+        if self.arch == "tcn":
+            # Why not default to no dilations: the convolutions would be skipped without any error.
+            n_convs = sum(k.startswith("convs.") and k.endswith(".weight") for k in weights[0])
+            if len(self.dilations) != n_convs or not self.dilations or min(self.dilations) < 1:
+                raise ValueError(f"TCN member needs one positive dilation per convolution, got {self.dilations}")
+
         def stack(key: str) -> np.ndarray:
             return np.ascontiguousarray(np.stack([w[key] for w in weights]), dtype=np.float32)
 
@@ -140,6 +146,9 @@ class _Group:
                     (w, stack(f"convs.{i}.bias"), stack(f"norms.{i}.weight"), stack(f"norms.{i}.bias"))
                 )
             self.out_w, self.out_b = stack("head.weight"), stack("head.bias")
+        n_classes = len(_HEAD_IDS[LISTENING])
+        if self.out_w.shape[1] != n_classes or self.out_b.shape[1:] != (n_classes,):
+            raise ValueError(f"Probe members must output {n_classes} classes, got {self.out_w.shape[1]}")
 
     def initial_state(self) -> Any:
         if self.arch == "gru":
@@ -268,8 +277,16 @@ class OptionCProbe:
         self.logit_ema_alpha_listening = float(config.get("logit_ema_alpha_listening", 1.0))
         self.logit_ema_alpha_playing = float(config.get("logit_ema_alpha_playing", 1.0))
         self.hysteresis: dict[str, int] = {k: int(v) for k, v in config.get("hysteresis", {}).items()}
+        for alpha in (self.logit_ema_alpha_listening, self.logit_ema_alpha_playing):
+            if not 0.0 < alpha <= 1.0:  # also false for NaN
+                raise ValueError(f"Probe EMA alpha must be in (0, 1], got {alpha}")
+        if not np.isfinite([*self.listening_bias.values(), *self.playing_bias.values()]).all():
+            raise ValueError("Probe calibration bias must be finite")
 
         with np.load(self.bundle_dir / WEIGHTS_FILE, allow_pickle=False) as weights:
+            for key in weights.files:
+                if not np.isfinite(weights[key]).all():
+                    raise ValueError(f"Probe weights {key!r} contain NaN or Inf")
             self._heads: dict[str, _Head] = {}
             for name in STATE_NAMES:
                 spec = config["heads"][name]
