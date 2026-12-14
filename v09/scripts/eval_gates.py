@@ -36,6 +36,7 @@ from tofu_duplex.protocol import (  # noqa: E402
     ACT_SPEAK,
     ACT_YIELD,
     AUDIO_FRAME_SAMPLES,
+    AUDIO_PAD_ID,
     CONTROL_NAMES,
     EVT_LISTENING,
     EVT_PLAYING,
@@ -486,6 +487,49 @@ def _probe_playing_without_history(
         engine.in_audio_span = True
         engine.audio_span_tokens = span_tokens
         yield logits
+
+
+def check_multi_turn_audio_history(
+    engine: Any,
+    user_pcms: Sequence[np.ndarray],
+    system_text: str = "",
+    cfg: SessionConfig | None = None,
+) -> dict[str, Any]:
+    """Hold several spoken turns in one session; earlier audio must stay in the KV as embeddings."""
+    if len(user_pcms) < 2:
+        return {"pass": False, "reason": "needs at least two audio clips"}
+    literal_pads = 0
+    original_decode = engine.decode_tokens
+
+    def _counting_decode(tokens: Sequence[int], compute_last_logits: bool = False) -> int:
+        nonlocal literal_pads
+        literal_pads += sum(1 for t in tokens if int(t) == AUDIO_PAD_ID)
+        return original_decode(tokens, compute_last_logits=compute_last_logits)
+
+    reply = "はい、わかりました。"
+    expected: list[int] = []
+    held: list[int] = []
+    engine.decode_tokens = _counting_decode
+    try:
+        sess = DuplexSession(engine=engine, system_text=system_text, cfg=cfg or SessionConfig())
+        sess.start()
+        for i, pcm in enumerate(user_pcms):
+            n_frames = _commit_user_turn(sess, pcm)
+            sess.enter_playing(None, n_frames, reply)
+            # Truncate the last reply so that the history is resynced, not just reused.
+            heard = reply if i < len(user_pcms) - 1 else reply[:2]
+            sess.transition_playing_to_listening(spoken_prefix=heard, triggered_by_yield=False)
+            expected.append((expected[-1] if expected else 0) + n_frames)
+            held.append(sess.trace_tokens().count(AUDIO_PAD_ID))
+    finally:
+        engine.decode_tokens = original_decode
+    return {
+        "pass": literal_pads == 0 and held == expected,
+        "turns": len(user_pcms),
+        "literal_pad_decodes": literal_pads,
+        "audio_positions_expected": expected,
+        "audio_positions_in_kv": held,
+    }
 
 
 def _greedy_or_sample_generate(
@@ -1583,12 +1627,24 @@ def run_gate2(args: argparse.Namespace) -> dict[str, Any]:
             speak_confirm_ticks=speak_k,
             yield_confirm_ticks=yield_k,
         )
+        utterances = [
+            r
+            for r in eval_records
+            if r.get("audio_path") and r.get("evt_id") == EVT_LISTENING and r.get("action_id") == ACT_SPEAK
+        ]
+        multi_turn = check_multi_turn_audio_history(
+            eng,
+            [_load_pcm_16k_floored(V09_ROOT / r["audio_path"], seed=4000 + i) for i, r in enumerate(utterances[:3])],
+            cfg=SessionConfig(decision_bias=dict(bias_int), speak_confirm_ticks=speak_k),
+        )
         return {
             "mode": "gate2",
             "model": str(args.model),
             "mmproj": str(args.mmproj),
             "val_calibration": val_report,
             **eval_report,
+            "multi_turn_audio_history": multi_turn,
+            "gate2_pass": bool(eval_report["gate2_pass"] and multi_turn["pass"]),
         }
 
 

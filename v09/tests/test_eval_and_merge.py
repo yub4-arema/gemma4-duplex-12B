@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 import sys
@@ -652,3 +652,33 @@ def test_val_trajectories_probe_every_tick_after_audio_history(tmp_path: Path, e
     trajectories, ambient = eval_gates._collect_val_streaming_trajectories(engine, val, tmp_path)
     assert len(trajectories[0]["tick_logits"]) == 2 and ambient == []
     assert engine.violations == [] and engine.literal_pad_decodes == 0
+
+
+def _clips() -> list[np.ndarray]:
+    return [pcm_tick(i, 6 + i) for i in range(3)]
+
+
+def test_multi_turn_check_passes_on_the_current_session() -> None:
+    engine = _StrictReplayEngine()
+    report = eval_gates.check_multi_turn_audio_history(engine, _clips())
+    assert report["pass"] is True, report
+    assert report["audio_positions_in_kv"] == [6, 13, 21]
+    assert engine.violations == [] and engine.decode_tokens.__func__ is StrictKVEngine.decode_tokens
+
+
+def test_multi_turn_check_fails_when_history_audio_is_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Negative control: a session that forgets cached frames re-decodes literal PAD text."""
+
+    class _Forgetful(eval_gates.DuplexSession):
+        def enter_playing(self, user_turn_text, user_audio_n_tokens, ai_text, initial_playing_pcm=None):
+            super().enter_playing(user_turn_text, user_audio_n_tokens, ai_text, initial_playing_pcm)
+            # An equal but distinct object no longer matches the cached frames (pre-6f177c8 behaviour).
+            self.history[:] = [replace(turn) for turn in self.history]
+
+    monkeypatch.setattr(eval_gates, "DuplexSession", _Forgetful)
+    report = eval_gates.check_multi_turn_audio_history(_StrictReplayEngine(), _clips())
+    assert report["pass"] is False and report["literal_pad_decodes"] > 0, report
+
+
+def test_multi_turn_check_needs_two_clips() -> None:
+    assert eval_gates.check_multi_turn_audio_history(_StrictReplayEngine(), _clips()[:1])["pass"] is False
