@@ -141,7 +141,11 @@ function speakClause(r) {
     source.start(clause.start);
     if (!r.heardAny) {
       r.heardAny = true;
-      if (r.voiceEnd) $("ttfa").textContent = Math.round(performance.now() - r.voiceEnd) + " ms";
+      if (r.voiceEnd) {
+        const ttfa = Math.round(performance.now() - r.voiceEnd);
+        $("ttfa").textContent = ttfa + " ms";
+        send({ type: "client.metric", event: "ttfa", ttfa_ms: ttfa, playback_id: r.id });
+      }
     }
     setState("SPEAK");
   }).catch((error) => {

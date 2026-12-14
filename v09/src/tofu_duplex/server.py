@@ -17,6 +17,9 @@ With reply streaming (on from the CLI) a voice reply is sent while it is written
 `reply.delta` per token, a `clause` per sentence (the cut rules of Tofu's `sentences.ts`), then `reply.done`.
 A barge-in mid-reply ends it with a `yield` carrying `playback_id` instead; the client answers with
 `playback.stopped` and its `spokenPrefix`.
+
+With `--log-dir` every connection is recorded there (`SessionRecorder`): `events.jsonl`, `conversation.md`,
+`mic_conn<N>.wav` and `tts/tts_<NNNN>.wav`. A client may add its own measurements with `client.metric`.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ import logging
 from pathlib import Path
 import re
 import threading
+import time
 from typing import Any, Callable, Sequence
 import urllib.error
 import urllib.request
@@ -255,6 +259,127 @@ class ListeningGuard:
         return (ACT_SPEAK if speech_seen and self.heard else ACT_IDLE), guard
 
 
+class SessionRecorder:
+    """Write a `/talk` run to `log_dir`, flushed as it goes so that a killed server leaves readable files.
+
+    A failed write is logged and dropped: recording never stops the conversation.
+    """
+
+    def __init__(self, log_dir: str | Path) -> None:
+        self.dir = Path(log_dir)
+        (self.dir / "tts").mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._t0 = time.monotonic()
+        self._conn = 0
+        self._tts = 0
+        self._wavs: dict[int, tuple[io.BufferedWriter, wave.Wave_write]] = {}
+        # Why append: a reused directory keeps what the earlier run wrote.
+        self._events = (self.dir / "events.jsonl").open("a", encoding="utf-8")
+        self._markdown = (self.dir / "conversation.md").open("a", encoding="utf-8")
+        self._note(f"# /talk {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+
+    def new_connection(self) -> int:
+        """A connection number whose `mic_conn<N>.wav` is still free."""
+        with self._lock:
+            self._conn += 1
+            while (self.dir / f"mic_conn{self._conn}.wav").exists():
+                self._conn += 1
+            return self._conn
+
+    def event(self, event_type: str, /, **fields: Any) -> None:
+        record = {
+            **fields,
+            "type": event_type,
+            "ts": time.time(),
+            "rel_s": round(time.monotonic() - self._t0, 3),
+        }
+        try:
+            with self._lock:
+                if not self._events.closed:
+                    self._events.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+                    self._events.flush()
+            entry = self._markdown_entry(record)
+            if entry:
+                self._note(entry)
+        except (OSError, ValueError):
+            logger.warning("recording %s failed", event_type, exc_info=True)
+
+    def _note(self, entry: str) -> None:
+        with self._lock:
+            if not self._markdown.closed:
+                self._markdown.write(entry + "\n")
+                self._markdown.flush()
+
+    @staticmethod
+    def _markdown_entry(record: dict[str, Any]) -> str | None:
+        kind = record["type"]
+        at = f"`{record['rel_s']:.1f}s` conn{record.get('conn')}"
+        if kind in ("session.start", "session.config"):
+            head = str(record.get("system_text_head") or "").replace("\n", "\n> ")
+            return f"## {at} {kind}(システムプロンプト {record.get('system_text_len')} 文字)\n\n> {head}\n"
+        if kind == "reply.done":
+            cut = ", interrupted" if record.get("interrupted") else ""
+            return (
+                f"- {at} **AI** u{record.get('utterance_id')}: {record.get('text')} "
+                f"_({record.get('stopped_reason')}{cut}, {record.get('gen_ms')} ms)_"
+            )
+        if kind == "transcript.ready":
+            return f"- {at} **ユーザー** u{record.get('utterance_id')}: {record.get('text')}"
+        if kind == "yield":
+            return f"- {at} yield({record.get('reason')}, {record.get('playback_id')})"
+        if kind == "playback.stopped":
+            by = "割り込みで停止" if record.get("triggeredByYield") else "再生終了"
+            return f"- {at} {by} {record.get('playback_id')}: spokenPrefix「{record.get('spokenPrefix')}」"
+        return None
+
+    def mic(self, conn: int, samples: np.ndarray) -> None:
+        pcm = np.clip(np.round(samples * 32768.0), -32768, 32767).astype("<i2").tobytes()
+        try:
+            with self._lock:
+                if conn not in self._wavs:
+                    raw = (self.dir / f"mic_conn{conn}.wav").open("wb")
+                    wav = wave.open(raw, "wb")
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(16000)
+                    self._wavs[conn] = (raw, wav)
+                raw, wav = self._wavs[conn]
+                wav.writeframes(pcm)  # also rewrites the header's data length
+                raw.flush()
+        except (OSError, wave.Error):
+            logger.warning("recording the microphone failed", exc_info=True)
+
+    def tts_wav(self, data: bytes) -> str | None:
+        """Save one synthesized WAV as is; return its path relative to `log_dir`."""
+        try:
+            with self._lock:
+                while True:
+                    self._tts += 1
+                    name = f"tts/tts_{self._tts:04d}.wav"
+                    if not (self.dir / name).exists():
+                        break
+                (self.dir / name).write_bytes(data)
+            return name
+        except OSError:
+            logger.warning("recording a TTS reply failed", exc_info=True)
+            return None
+
+    def end_connection(self, conn: int) -> None:
+        with self._lock:
+            entry = self._wavs.pop(conn, None)
+        if entry:
+            raw, wav = entry
+            wav.close()
+            raw.close()
+
+    def close(self) -> None:
+        for conn in list(self._wavs):
+            self.end_connection(conn)
+        with self._lock:
+            self._events.close()
+            self._markdown.close()
+
+
 class JudgeRequest(BaseModel):
     """Payload for `POST /v1/judge` Tofulive text turns."""
 
@@ -455,15 +580,19 @@ def create_app(
     guard_cfg: GuardConfig | None = None,
     stream_reply: bool = False,
     tts_url: str = DEFAULT_TTS_URL,
+    log_dir: str | Path | None = None,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
 
     `probe` selects Option C; without it decisions are control tokens. `stream_reply` sends a voice
-    reply while it is written instead of after its end.
+    reply while it is written instead of after its end. `log_dir` records the run there; without it no
+    file is written.
     """
     runtime = DuplexRuntime(
         engine_factory_or_engine, asr_fn=asr_fn, session_cfg=session_cfg, probe=probe, guard_cfg=guard_cfg
     )
+
+    recorder = SessionRecorder(log_dir) if log_dir is not None else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -472,6 +601,8 @@ def create_app(
             yield
         finally:
             runtime.close()
+            if recorder:
+                recorder.close()
 
     app = FastAPI(title="tofu-duplex", version="0.9.0", lifespan=lifespan)
     app.state.runtime = runtime
@@ -492,12 +623,30 @@ def create_app(
     @app.post("/v1/tts")
     async def post_tts(req: TtsRequest) -> Response:
         text = speakable_text(req.text)
+        started = time.monotonic()
+
+        def _record(status: int, wav: bytes | None = None) -> None:
+            if recorder:
+                recorder.event(
+                    "tts",
+                    text=req.text,
+                    spoken_text=text,
+                    speed=req.speed,
+                    elapsed_ms=round((time.monotonic() - started) * 1000),
+                    status=status,
+                    wav_file=recorder.tts_wav(wav) if wav is not None else None,
+                    wav_bytes=len(wav) if wav is not None else 0,
+                )
+
         if not text:
+            _record(204)
             return Response(status_code=204)
         try:
             wav = await asyncio.to_thread(synthesize_speech, tts_url, text, req.speed)
         except (urllib.error.URLError, OSError) as exc:
+            _record(502)
             raise HTTPException(status_code=502, detail=f"TTS server failed: {exc}") from exc
+        _record(200, wav)
         return Response(content=wav, media_type="audio/wav")
 
     @app.post("/v1/judge", response_model=JudgeResponse)
@@ -523,8 +672,24 @@ def create_app(
         cut_off_id: str | None = None  # a streamed reply P0-3 stopped, waiting for what was heard of it
         utterance_ids = itertools.count(1)
         guard = ListeningGuard(runtime.guard_cfg)
+        conn = recorder.new_connection() if recorder else 0
+        close_info: dict[str, Any] = {}
+
+        def _log(event_type: str, /, **fields: Any) -> None:
+            if recorder:
+                recorder.event(event_type, conn=conn, **fields)
+
+        def _record_mic(samples: np.ndarray) -> None:
+            if recorder and samples.size:
+                recorder.mic(conn, samples)
+
+        def _client_metric(data: dict[str, Any]) -> None:
+            _log("client.metric", **{k: v for k, v in data.items() if k not in ("type", "conn")})
 
         async def _send_json(payload: dict[str, Any]) -> None:
+            # Why before the send: the record must survive a client that is already gone.
+            if payload["type"] in ("clause", "yield", "session.recovered", "transcript.ready", "asr.error"):
+                _log(payload["type"], **{k: v for k, v in payload.items() if k != "type"})
             async with ws_send_lock:
                 await websocket.send_text(json.dumps(payload, ensure_ascii=False))
 
@@ -608,9 +773,16 @@ def create_app(
                 # Once a control message is waiting, later audio queues behind it to keep the order.
                 if msg.get("bytes") and not deferred:
                     samples = _decode_pcm_bytes(msg["bytes"], pcm_format)
+                    _record_mic(samples)
                     with in_gen_pcm_lock:
                         in_gen_pcm_queue.append(samples)
                     continue
+                # Why not defer a metric: a waiting control message holds back the audio P0-3 needs.
+                if '"client.metric"' in (msg.get("text") or ""):
+                    data = json.loads(msg["text"])
+                    if data.get("type") == "client.metric":
+                        _client_metric(data)
+                        continue
                 deferred.append(msg)
                 if msg.get("type") == "websocket.disconnect":
                     break
@@ -681,6 +853,8 @@ def create_app(
             guard.reset()
             forward: asyncio.Task[int] | None = None
             clause_index = 0
+            _log("reply.start", **stream_ids)
+            started = time.monotonic()
             if stream_reply:
                 await _send_json({"type": "reply.start", **stream_ids})
                 forward = asyncio.create_task(_forward_stream(pieces, cutter, stream_ids, sent))
@@ -689,6 +863,15 @@ def create_app(
                     lambda: runtime.run_recovering("reply", _generate_sync)
                 )
                 gen_res, turn_id = result if not recovered else (None, None)
+                if gen_res is not None:
+                    _log(
+                        "reply.done",
+                        **stream_ids,
+                        text=gen_res.text,
+                        stopped_reason=gen_res.stopped_reason,
+                        interrupted=gen_res.interrupted,
+                        gen_ms=round((time.monotonic() - started) * 1000),
+                    )
             finally:
                 turn.set_result(turn_id)
                 if forward is not None:
@@ -740,15 +923,26 @@ def create_app(
             while True:
                 msg = await _next_message()
                 if msg.get("type") == "websocket.disconnect":
+                    close_info = {"code": msg.get("code"), "reason": msg.get("reason")}
                     break
 
                 if msg.get("text") is not None:
                     data = json.loads(msg["text"])
                     mtype = str(data.get("type") or "")
+                    if mtype == "client.metric":
+                        _client_metric(data)
+                        continue
                     if mtype in ("session.start", "session.config"):
                         pcm_format = str(data.get("pcm_format") or pcm_format)
                         sys_txt = str(data.get("system_text") or "")
                         hist = _parse_history(data.get("history"))
+                        _log(
+                            mtype,
+                            system_text_len=len(sys_txt),
+                            system_text_head=sys_txt[:200],
+                            pcm_format=pcm_format,
+                            history_turns=len(hist),
+                        )
 
                         def _start_sess() -> None:
                             assert runtime.session is not None
@@ -796,11 +990,18 @@ def create_app(
                             cut_off_id = None
                             yield_sent = False
                             guard.reset()
+                        _log("playback.started", playback_id=wanted, text=ai_text, userText=user_text, accepted=accepted)
                         await _send_json(
                             {"type": "playback.accepted" if accepted else "playback.rejected", "playback_id": wanted}
                         )
                     elif mtype == "playback.stopped":
                         stopped_id = str(data.get("playback_id") or "")
+                        _log(
+                            "playback.stopped",
+                            playback_id=stopped_id,
+                            spokenPrefix=str(data.get("spokenPrefix") or data.get("spoken_prefix") or ""),
+                            triggeredByYield=bool(data.get("triggeredByYield") or data.get("triggered_by_yield")),
+                        )
                         if stopped_id and stopped_id == cut_off_id:
                             cut_off_id = None
                             heard_part = str(data.get("spokenPrefix") or data.get("spoken_prefix") or "")
@@ -854,6 +1055,7 @@ def create_app(
                 samples = _decode_pcm_bytes(raw_bytes, pcm_format)
                 if samples.size == 0:
                     continue
+                _record_mic(samples)
                 pcm_buf = np.concatenate([pcm_buf, samples]) if pcm_buf.size else samples
 
                 while pcm_buf.size >= STEP_SAMPLES:
@@ -912,6 +1114,21 @@ def create_app(
                     if probe_res is None:
                         continue
 
+                    if recorder:
+                        _log(
+                            "decision",
+                            decision=probe_res.decision,
+                            name=CONTROL_NAMES.get(probe_res.decision, str(probe_res.decision)),
+                            raw_decision=probe_res.raw_decision,
+                            guard=guard_name,
+                            playing=is_playing,
+                            rms_dbfs=round(
+                                20.0 * float(np.log10(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))) + 1e-12)), 1
+                            ),
+                            logits=probe_res.logits_summary,
+                            audio_tokens=probe_res.audio_tokens_in_turn,
+                        )
+
                     await _send_json(
                         {
                             **({"guard": guard_name} if guard_name else {}),
@@ -934,13 +1151,20 @@ def create_app(
                             )
                     elif (not is_playing) and probe_res.decision == ACT_SPEAK:
                         await _reply(probe_res.audio_tokens_in_turn, utt_arr)
-        except WebSocketDisconnect:
-            pass
+        except WebSocketDisconnect as exc:
+            close_info = {"code": exc.code, "reason": exc.reason}
         finally:
             if recv_task is not None:
                 recv_task.cancel()
             for t in list(active_asr_tasks):
                 t.cancel()
+            if recorder:
+                # Audio set aside during a generation that the disconnect ended.
+                for m in deferred:
+                    if m.get("bytes"):
+                        _record_mic(_decode_pcm_bytes(m["bytes"], pcm_format))
+                _log("ws.close", **close_info)
+                recorder.end_connection(conn)
 
     return app
 
@@ -962,6 +1186,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--asr-url", default=None, help="CPU ASR server for `transcript.ready`, e.g. http://127.0.0.1:8085")
     p.add_argument("--asr-model", default=None, help="Model name sent to the ASR server.")
     p.add_argument("--tts-url", default=DEFAULT_TTS_URL, help="speech.cpp TTS server behind `/v1/tts`.")
+    p.add_argument("--log-dir", type=Path, default=None, help="Record events, conversation and audio here.")
     defaults = GuardConfig()
     p.add_argument("--silence-dbfs-min", type=float, default=defaults.silence_dbfs_min)
     p.add_argument("--silence-dbfs-max", type=float, default=defaults.silence_dbfs_max)
@@ -1022,6 +1247,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         stream_reply=args.stream_reply,
         tts_url=args.tts_url,
+        log_dir=args.log_dir,
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
