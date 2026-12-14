@@ -44,6 +44,7 @@ import numpy as np
 from .probe import OptionCProbe, parse_bias
 from .protocol import (
     ACT_IDLE,
+    ACT_LISTEN,
     ACT_SPEAK,
     ACT_YIELD,
     AUDIO_FRAME_SAMPLES,
@@ -137,6 +138,7 @@ class ListeningGuard:
         self.silent_ticks = 0
         self.voiced_ticks = 0
         self.heard = False
+        self.quiet_run = 0  # silent ticks in a row on the wire; a new span does not restart it
 
     def reset(self) -> None:
         """A new span starts."""
@@ -148,10 +150,18 @@ class ListeningGuard:
         """Playback ended: the span that follows keeps what was heard during it."""
         self.silent_ticks = 0
 
+    @property
+    def silent_before_speech(self) -> bool:
+        """Two silent ticks in a row and nothing heard in this span yet."""
+        # Why two: `heard` takes two voiced ticks too, and one quiet tick may be a gap inside an onset.
+        # Why not `silent_ticks`: it restarts with every dropped span, so each drop would let a LISTEN out.
+        return self.quiet_run >= 2 and not self.heard
+
     def observe(self, chunk: np.ndarray) -> bool:
         """Note whether this tick holds sound; return True when it is silent."""
         silent = self._is_silent(chunk)
         self.voiced_ticks = 0 if silent else self.voiced_ticks + 1
+        self.quiet_run = self.quiet_run + 1 if silent else 0
         self.heard = self.heard or self.voiced_ticks >= 2
         return silent
 
@@ -779,9 +789,23 @@ def create_app(
                         res = session.step_audio(chunk, force_decision=force, auto=True)
                         if res is not None and res.dropped_idle:
                             guard.reset()
+                        # Why not force IDLE before the probe: the tick after a short utterance is silent
+                        # too, and the probe's `ACT_SPEAK` there must still get through.
+                        muted = (
+                            res is not None
+                            and res.decision == ACT_LISTEN
+                            and not session.playing
+                            and guard.silent_before_speech
+                        )
+                        if muted:
+                            # Why clear the latch as well: the client shows LISTEN as "speaking", and
+                            # `playback.started` is rejected while the session thinks it heard speech.
+                            session.speech_seen_in_span = False
+                            res = replace(res, decision=ACT_IDLE)
+                            runtime.guard_counts["pre_speech_silence"] += 1
                         # A trigger is counted only when it overrode the probe.
                         if res is None or force is None or res.raw_decision == force:
-                            name = None
+                            name = "pre_speech_silence" if muted else None
                         else:
                             runtime.guard_counts[name] += 1
                             # Why debug for playback silence: it overrides the probe on most silent ticks.
