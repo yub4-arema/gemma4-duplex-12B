@@ -164,6 +164,7 @@ class DuplexSession:
         self._active_span_tokens: int = 0
 
         self._kv_tokens: list[Any] = []
+        self._history_audio_frames: dict[int, list[np.ndarray]] = {}
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames: list[np.ndarray] = []
         self._playing_frames: list[np.ndarray] = []
@@ -237,16 +238,127 @@ class DuplexSession:
             self._decode_tokens(suffix, compute_last_logits=False)
         return lcp
 
+    def _sync_history_prefix(self) -> int:
+        """Sync KV cache to `system_text + history`, preserving live audio embeddings when present."""
+        if not any(id(t) in self._history_audio_frames for t in self.history):
+            prefix = self.prompt.build_prefix_ids(self.system_text, self.history, max_span=self._max_audio_span())
+            return self._sync_prefix(prefix)
+
+        max_span = self._max_audio_span()
+        # Build flat list of expected items: either `int` token or `("audio_frames", list[np.ndarray])`.
+        sys_ids = self.prompt.build_prefix_ids(self.system_text, [], max_span=max_span)
+        segments: list[tuple[str, Any]] = [("tokens", sys_ids)]
+        for turn in self.history:
+            frames = self._history_audio_frames.get(id(turn))
+            if turn.user_text is None and frames is not None:
+                open_ids = self.prompt.build_audio_turn_open_ids(turn.evt_id)
+                segments.append(("tokens", open_ids[:-1]))  # `<|turn>user\n<EVT>\n`
+                segments.append(("audio", (turn.evt_id, frames)))
+                segments.append(("tokens", [EOA_ID, TURN_END, *self.prompt.nl_ids]))
+            else:
+                turn_prefix = self.prompt.build_prefix_ids("", [turn], max_span=max_span)
+                # Strip system header `[BOS, TURN_START, system\n, TURN_END, \n]`
+                sys_empty_len = len(self.prompt.build_prefix_ids("", [], max_span=max_span))
+                user_and_model = turn_prefix[sys_empty_len:]
+                segments.append(("tokens", user_and_model))
+                continue
+
+            model_ids = self.prompt.build_prefix_ids(
+                "",
+                [HistoryTurn(user_text="", ai_text=turn.ai_text, evt_id=turn.evt_id, ai_action_id=turn.ai_action_id)],
+                max_span=max_span,
+            )
+            sys_empty_len = len(self.prompt.build_prefix_ids("", [], max_span=max_span))
+            # Skip `[TURN_START, *user_nl_ids, TURN_END, *nl_ids]` for empty user_text
+            empty_user_len = len(self.prompt.user_nl_ids) + len(self.prompt.nl_ids) + 2
+            segments.append(("tokens", model_ids[sys_empty_len + empty_user_len :]))
+
+        # Match LCP across token and live-audio segments
+        kv_pos = 0
+        seg_idx = 0
+        seg_offset = 0
+        while seg_idx < len(segments):
+            kind, payload = segments[seg_idx]
+            if kind == "tokens":
+                toks: list[int] = payload
+                while seg_offset < len(toks) and kv_pos < len(self._kv_tokens):
+                    cur = self._kv_tokens[kv_pos]
+                    if isinstance(cur, tuple) or cur != toks[seg_offset]:
+                        break
+                    kv_pos += 1
+                    seg_offset += 1
+                if seg_offset < len(toks):
+                    break
+                seg_idx += 1
+                seg_offset = 0
+            else:
+                _evt_id, frames = payload
+                n_frames = len(frames)
+                n_splits = (n_frames - 1) // max_span if n_frames > 0 else 0
+                expected_len = 1 + n_frames + 2 * n_splits  # BOA + frames + splits*(EOA, BOA)
+                if kv_pos + expected_len > len(self._kv_tokens):
+                    break
+                matched = True
+                pos = kv_pos
+                if self._kv_tokens[pos] != BOA_ID:
+                    matched = False
+                else:
+                    pos += 1
+                    active = 0
+                    for idx in range(n_frames):
+                        if active >= max_span:
+                            if self._kv_tokens[pos] != EOA_ID or self._kv_tokens[pos + 1] != BOA_ID:
+                                matched = False
+                                break
+                            pos += 2
+                            active = 0
+                        cur = self._kv_tokens[pos]
+                        if not (isinstance(cur, tuple) and cur[0] == "audio" and cur[2] == idx):
+                            matched = False
+                            break
+                        pos += 1
+                        active += 1
+                if not matched:
+                    break
+                kv_pos = pos
+                seg_idx += 1
+                seg_offset = 0
+
+        if kv_pos < len(self._kv_tokens):
+            self._rollback(kv_pos)
+
+        # Decode remaining suffix
+        while seg_idx < len(segments):
+            kind, payload = segments[seg_idx]
+            if kind == "tokens":
+                rem = payload[seg_offset:]
+                if rem:
+                    self._decode_tokens(rem, compute_last_logits=False)
+                seg_offset = 0
+            else:
+                _evt_id, frames = payload
+                self._span_seq += 1
+                self._current_span_id = self._span_seq
+                self._span_audio_total = 0
+                self._active_span_tokens = 0
+                self.engine.open_audio_span([BOA_ID])
+                self._kv_tokens.append(BOA_ID)
+                self._push_frames(frames)
+                self.engine.close_audio_span((), compute_last_logits=False)
+            seg_idx += 1
+        return kv_pos
+
     def _trim_history_if_needed(self) -> None:
         while self.engine.cur_pos > self.cfg.ctx_soft_limit and len(self.history) > 2:
-            self.history.pop(0)
-            prefix = self.prompt.build_prefix_ids(self.system_text, self.history, max_span=self._max_audio_span())
-            self._sync_prefix(prefix)
+            dropped = self.history.pop(0)
+            self._history_audio_frames.pop(id(dropped), None)
+            self._sync_history_prefix()
 
     def start(self) -> None:
         """Reset KV cache, decode system + history prefix, and open initial listening span."""
         self.engine.reset()
         self._kv_tokens.clear()
+        self._history_audio_frames.clear()
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
         self._playing_frames.clear()
@@ -270,8 +382,7 @@ class DuplexSession:
 
     def _open_new_turn(self, evt_id: int) -> None:
         self._trim_history_if_needed()
-        prefix = self.prompt.build_prefix_ids(self.system_text, self.history, max_span=self._max_audio_span())
-        self._sync_prefix(prefix)
+        self._sync_history_prefix()
         self._turn_start = self.engine.checkpoint()
         self._open_span(evt_id)
 
@@ -562,15 +673,16 @@ class DuplexSession:
         initial_playing_pcm: np.ndarray | None = None,
     ) -> None:
         """Commit completed turn to history and open `EVT_PLAYING` audio monitoring."""
-        self.history.append(
-            HistoryTurn(
-                user_text=user_turn_text,
-                user_audio_n_tokens=user_audio_n_tokens,
-                ai_text=ai_text,
-                evt_id=EVT_LISTENING,
-                ai_action_id=None,
-            )
+        turn = HistoryTurn(
+            user_text=user_turn_text,
+            user_audio_n_tokens=user_audio_n_tokens,
+            ai_text=ai_text,
+            evt_id=EVT_LISTENING,
+            ai_action_id=ACT_SPEAK if user_turn_text is None else None,
         )
+        self.history.append(turn)
+        if user_turn_text is None and self._listening_frames:
+            self._history_audio_frames[id(turn)] = [f.copy() for f in self._listening_frames]
         self.playing = True
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
@@ -579,7 +691,18 @@ class DuplexSession:
         self._yield_streak = 0
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
-        self._open_new_turn(EVT_PLAYING)
+        if (
+            user_turn_text is None
+            and not self.engine.in_audio_span
+            and bool(self._kv_tokens)
+            and self._kv_tokens[-1] == TURN_END
+            and self.engine.cur_pos <= self.cfg.ctx_soft_limit
+        ):
+            self._decode_tokens(self.prompt.nl_ids, compute_last_logits=False)
+            self._turn_start = self.engine.checkpoint()
+            self._open_span(EVT_PLAYING)
+        else:
+            self._open_new_turn(EVT_PLAYING)
         if initial_playing_pcm is not None and initial_playing_pcm.size > 0:
             new_f, self._pending_pcm = _to_floor_frames(initial_playing_pcm, self._pending_pcm, self._rng)
             if new_f and not self._playing_frames:
@@ -592,6 +715,7 @@ class DuplexSession:
         for idx in range(len(self.history) - 1, -1, -1):
             turn = self.history[idx]
             if turn.user_text is None and turn.user_audio_n_tokens is not None:
+                self._history_audio_frames.pop(id(turn), None)
                 self.history[idx] = HistoryTurn(
                     user_text=asr_text,
                     user_audio_n_tokens=turn.user_audio_n_tokens,
@@ -610,25 +734,31 @@ class DuplexSession:
         interrupted_user_audio_n_tokens: int | None = None,
     ) -> int:
         """Return to `EVT_LISTENING`, committing `spoken_prefix` and replaying carryover PCM."""
+        unchanged_audio_history = False
         if self.playing and self.history:
             last = self.history[-1]
-            self.history[-1] = HistoryTurn(
+            unchanged_audio_history = (last.user_text is None and spoken_prefix == last.ai_text)
+            updated = HistoryTurn(
                 user_text=last.user_text,
                 user_audio_n_tokens=last.user_audio_n_tokens,
                 ai_text=spoken_prefix,
                 evt_id=last.evt_id,
                 ai_action_id=last.ai_action_id,
             )
+            if id(last) in self._history_audio_frames:
+                self._history_audio_frames[id(updated)] = self._history_audio_frames.pop(id(last))
+            self.history[-1] = updated
         elif not self.playing and (interrupted_user_text is not None or interrupted_user_audio_n_tokens is not None):
-            self.history.append(
-                HistoryTurn(
-                    user_text=interrupted_user_text,
-                    user_audio_n_tokens=interrupted_user_audio_n_tokens,
-                    ai_text=spoken_prefix,
-                    evt_id=EVT_LISTENING,
-                    ai_action_id=None,
-                )
+            turn = HistoryTurn(
+                user_text=interrupted_user_text,
+                user_audio_n_tokens=interrupted_user_audio_n_tokens,
+                ai_text=spoken_prefix,
+                evt_id=EVT_LISTENING,
+                ai_action_id=ACT_SPEAK if interrupted_user_text is None else None,
             )
+            if interrupted_user_text is None and self._listening_frames:
+                self._history_audio_frames[id(turn)] = [f.copy() for f in self._listening_frames]
+            self.history.append(turn)
         self.playing = False
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
@@ -651,7 +781,11 @@ class DuplexSession:
         if triggered_by_yield or carry_frames:
             self.speech_seen_in_span = True
 
-        self._open_new_turn(EVT_LISTENING)
+        if unchanged_audio_history and self.engine.cur_pos <= self.cfg.ctx_soft_limit:
+            self._rollback(self._turn_start)
+            self._open_span(EVT_LISTENING)
+        else:
+            self._open_new_turn(EVT_LISTENING)
         if carry_frames:
             self._listening_frames.extend(carry_frames)
             return self._push_frames(carry_frames)
@@ -664,8 +798,7 @@ class DuplexSession:
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
     ) -> GenerateResult:
         """Handle a Tofulive text prompt (comment/Thinker) safely with `parse_special=False`."""
-        prefix = self.prompt.build_prefix_ids(self.system_text, self.history, max_span=self._max_audio_span())
-        self._sync_prefix(prefix)
+        self._sync_history_prefix()
         self._turn_start = self.engine.checkpoint()
         open_ids = self.prompt.build_text_turn_open_ids(user_text)
         self._decode_tokens(open_ids, compute_last_logits=True)

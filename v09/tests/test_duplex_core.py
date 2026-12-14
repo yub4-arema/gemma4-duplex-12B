@@ -475,6 +475,54 @@ def test_streaming_hysteresis_onset_speak_and_yield_confirm() -> None:
     assert ry2 is not None and ry2.decision == ACT_YIELD and eng.in_audio_span is False
 
 
+def test_enter_playing_without_asr_preserves_live_audio_kv_embeddings() -> None:
+    eng = FakeAudioEngine()
+    sess = DuplexSession(eng, system_text="不変システム")
+    sess.start()
+
+    eng.push_logits_for_step({ACT_SPEAK: 5.0})
+    probe = sess.step_audio(_pcm_frames(6))
+    assert probe is not None and probe.decision == ACT_SPEAK
+
+    tok_a = eng._intern("c:お")
+    tok_b = eng._intern("c:は")
+    eng.push_logits_for_step({tok_a: 8.0})
+    eng.push_logits_for_step({tok_b: 8.0})
+    eng.push_logits_for_step({TURN_END: 8.0})
+    res = sess.generate_reply()
+    assert res.text == "おは"
+
+    eng.rollback_calls.clear()
+    eng.decode_calls.clear()
+    sess.enter_playing(user_turn_text=None, user_audio_n_tokens=6, ai_text=res.text)
+
+    # Zero rollbacks and zero literal AUDIO_PAD_ID text decodes
+    assert eng.rollback_calls == []
+    assert all(AUDIO_PAD_ID not in toks for _, toks in eng.decode_calls)
+    audio_entries = [x for x in sess._kv_tokens if isinstance(x, tuple) and x[0] == "audio"]
+    assert len(audio_entries) == 6
+
+    # Returning to LISTENING before ASR finishes (both full and truncated spoken_prefix) preserves audio tuples
+    eng.decode_calls.clear()
+    sess.transition_playing_to_listening(spoken_prefix=res.text, triggered_by_yield=False)
+    assert all(AUDIO_PAD_ID not in toks for _, toks in eng.decode_calls)
+    assert len([x for x in sess._kv_tokens if isinstance(x, tuple) and x[0] == "audio"]) == 6
+
+    # Also test truncated spoken_prefix path (triggers _sync_history_prefix)
+    eng.push_logits_for_step({ACT_SPEAK: 5.0})
+    sess.step_audio(_pcm_frames(6))
+    eng.push_logits_for_step({tok_a: 8.0})
+    eng.push_logits_for_step({tok_b: 8.0})
+    eng.push_logits_for_step({TURN_END: 8.0})
+    res2 = sess.generate_reply()
+    sess.enter_playing(user_turn_text=None, user_audio_n_tokens=6, ai_text=res2.text)
+
+    eng.decode_calls.clear()
+    sess.transition_playing_to_listening(spoken_prefix="お", triggered_by_yield=True)
+    assert all(AUDIO_PAD_ID not in toks for _, toks in eng.decode_calls)
+    assert len([x for x in sess._kv_tokens if isinstance(x, tuple) and x[0] == "audio"]) == 12
+
+
 @pytest.mark.skipif(not REAL_GGUF.exists(), reason="Local Gemma 4 GGUF not present")
 def test_real_gemma4_vocab_bijection_and_injection_guard() -> None:
     with Gemma4Tokenizer(REAL_GGUF, require_patched=False) as tok:
