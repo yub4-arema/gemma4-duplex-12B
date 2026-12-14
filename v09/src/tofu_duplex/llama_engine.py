@@ -269,6 +269,16 @@ class LlamaBindings:
         L.llama_get_logits_ith.argtypes = [c_void_p, c_int32]
         L.llama_get_logits_ith.restype = POINTER(c_float)
 
+        if hasattr(L, "llama_model_n_embd"):
+            L.llama_model_n_embd.argtypes = [c_void_p]
+            L.llama_model_n_embd.restype = c_int32
+        if hasattr(L, "llama_set_embeddings"):
+            L.llama_set_embeddings.argtypes = [c_void_p, c_bool]
+            L.llama_set_embeddings.restype = None
+        if hasattr(L, "llama_get_embeddings_ith"):
+            L.llama_get_embeddings_ith.argtypes = [c_void_p, c_int32]
+            L.llama_get_embeddings_ith.restype = POINTER(c_float)
+
         L.llama_get_memory.argtypes = [c_void_p]
         L.llama_get_memory.restype = c_void_p
 
@@ -520,6 +530,10 @@ class Gemma4AudioEngine:
             self.n_embd_inp = int(L.llama_model_n_embd_inp(self.model))
         else:
             self.n_embd_inp = int(L.llama_model_n_embd(self.model))
+        if hasattr(L, "llama_model_n_embd"):
+            self.n_embd = int(L.llama_model_n_embd(self.model))
+        else:
+            self.n_embd = self.n_embd_inp
         self.sample_rate = int(M.mtmd_get_audio_sample_rate(self.mtmd_ctx))
         marker = M.mtmd_default_marker()
         self.media_marker: bytes = marker if marker else b"<__media__>"
@@ -672,6 +686,22 @@ class Gemma4AudioEngine:
         if not ptr:
             raise RuntimeError("llama_get_logits_ith(-1) returned NULL (ensure compute_last_logits=True)")
         arr = np.ctypeslib.as_array(ptr, shape=(self.vocab_size,))
+        return np.array(arr, dtype=np.float32, copy=True)
+
+    def set_embeddings(self, enabled: bool) -> None:
+        """Toggle hidden-state embedding extraction on the llama context."""
+        if not hasattr(self.lib.llama, "llama_set_embeddings"):
+            raise RuntimeError("llama_set_embeddings is not exported by llama.dll")
+        self.lib.llama.llama_set_embeddings(self.ctx, bool(enabled))
+
+    def get_last_embeddings(self, ith: int = -1) -> np.ndarray:
+        """Return hidden-state vector `[n_embd]` for token `ith` in the last decoded batch."""
+        if not hasattr(self.lib.llama, "llama_get_embeddings_ith"):
+            raise RuntimeError("llama_get_embeddings_ith is not exported by llama.dll")
+        ptr = self.lib.llama.llama_get_embeddings_ith(self.ctx, int(ith))
+        if not ptr:
+            raise RuntimeError(f"llama_get_embeddings_ith({ith}) returned NULL (ensure set_embeddings(True))")
+        arr = np.ctypeslib.as_array(ptr, shape=(self.n_embd,))
         return np.array(arr, dtype=np.float32, copy=True)
 
     def encode_audio_pcm(self, pcm_f32: np.ndarray) -> np.ndarray:
