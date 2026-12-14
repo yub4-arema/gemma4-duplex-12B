@@ -69,6 +69,8 @@ class GuardConfig:
     # Why a cap: an open span grows by 25 tokens/s and `n_ctx` does not.
     max_listen_seconds: float = 45.0  # 0 disables
     recovery_history_turns: int = 6
+    # Uses the silence threshold above; the CLI turns it on.
+    playing_silence_guard: bool = False  # a silent tick never yields the playback
 
 
 class ListeningGuard:
@@ -115,6 +117,8 @@ class ListeningGuard:
         silent = self.observe(chunk)
         if playing:
             self.silent_ticks = 0
+            if silent and self.cfg.playing_silence_guard:
+                return ACT_IDLE, "playing_silence"
             return None, None
         self.silent_ticks = self.silent_ticks + 1 if silent else 0
         if self.cfg.max_listen_seconds and listening_seconds >= self.cfg.max_listen_seconds:
@@ -647,7 +651,7 @@ def create_app(
                             speech_seen=session.speech_seen_in_span,
                             listening_seconds=session.listening_pcm().size / 16000.0,
                         )
-                        if force == ACT_IDLE:
+                        if force == ACT_IDLE and not session.playing:
                             # Why clear it: IDLE after speech adds up to the P0-4 fallback reply, not a drop.
                             session.speech_seen_in_span = False
                         res = session.step_audio(chunk, force_decision=force, auto=True)
@@ -658,8 +662,13 @@ def create_app(
                             name = None
                         else:
                             runtime.guard_counts[name] += 1
-                            logger.warning(
-                                "GUARD %s: probe=%s forced=%s", name, CONTROL_NAMES.get(res.raw_decision), CONTROL_NAMES[force]
+                            # Why debug for playback silence: it overrides the probe on most silent ticks.
+                            logger.log(
+                                logging.DEBUG if name == "playing_silence" else logging.WARNING,
+                                "GUARD %s: probe=%s forced=%s",
+                                name,
+                                CONTROL_NAMES.get(res.raw_decision),
+                                CONTROL_NAMES[force],
                             )
                         return res, bool(session.playing), session.listening_pcm(), name
 
@@ -728,6 +737,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--max-listen-seconds", type=float, default=defaults.max_listen_seconds, help="0 disables the span cap."
     )
+    flag = argparse.BooleanOptionalAction
+    p.add_argument("--playing-silence-guard", action=flag, default=True, help="Never yield on a silent tick.")
     return p.parse_args(argv)
 
 
@@ -771,6 +782,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             silence_margin_db=args.silence_margin_db,
             silence_ticks=args.silence_ticks,
             max_listen_seconds=args.max_listen_seconds,
+            playing_silence_guard=args.playing_silence_guard,
         ),
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
