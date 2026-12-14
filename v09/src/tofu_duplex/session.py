@@ -14,6 +14,7 @@ from .protocol import (
     ACT_LISTEN,
     ACT_SPEAK,
     ACT_YIELD,
+    ALLOWED_DECISION_IDS,
     AUDIO_FRAME_SAMPLES,
     AUDIO_PAD_ID,
     BOA_ID,
@@ -72,6 +73,12 @@ class SessionConfig:
     repeat_penalty: float = 1.15
     repeat_last_n: int = 64
     decision_bias: dict[int, float] = field(default_factory=dict)
+    # Per-state calibration; `None` falls back to `decision_bias`.
+    listening_bias: dict[int, float] | None = None
+    playing_bias: dict[int, float] | None = None
+    # Causal EMA of the decision scores over the ticks of one span (1.0 = off).
+    logit_ema_alpha_listening: float = 1.0
+    logit_ema_alpha_playing: float = 1.0
     ctx_soft_limit: int = 6400
     in_gen_probe_token_interval: int = 8
     speech_onset_confirm_ticks: int = 1
@@ -191,6 +198,7 @@ class DuplexSession:
         self._current_span_id: int = 0
         self._span_audio_total: int = 0
         self._active_span_tokens: int = 0
+        self._span_scores: dict[int, float] | None = None  # EMA over the ticks of the live span
 
         self._kv_tokens: list[Any] = []
         self._pending_pcm = np.zeros(0, dtype=np.float32)
@@ -267,6 +275,7 @@ class DuplexSession:
         self._current_span_id = self._span_seq
         self._span_audio_total = 0
         self._active_span_tokens = 0
+        self._span_scores = None
         open_ids = self.prompt.build_audio_turn_open_ids(evt_id)
         self.engine.open_audio_span(open_ids)
         self._kv_tokens.extend(open_ids)
@@ -288,6 +297,17 @@ class DuplexSession:
             self._span_audio_total += 1
         self._audio_pos = self.engine.checkpoint()
         return pushed
+
+    def _smooth(self, scores: dict[int, float], playing: bool) -> dict[int, float]:
+        alpha = self.cfg.logit_ema_alpha_playing if playing else self.cfg.logit_ema_alpha_listening
+        prev = self._span_scores
+        if prev is None or alpha >= 1.0:
+            return scores
+        return {tid: alpha * val + (1.0 - alpha) * prev[tid] for tid, val in scores.items()}
+
+    def _bias_for(self, playing: bool) -> dict[int, float]:
+        bias = self.cfg.playing_bias if playing else self.cfg.listening_bias
+        return self.cfg.decision_bias if bias is None else bias
 
     def _close_span_with_tail(self, tail_ids: Sequence[int], compute_last_logits: bool = True) -> int:
         n = self.engine.close_audio_span(tail_ids, compute_last_logits=compute_last_logits)
@@ -492,8 +512,13 @@ class DuplexSession:
         saved_audio_tokens = self.engine.audio_span_tokens
         tail = self.prompt.build_probe_tail_ids()
         self._close_span_with_tail(tail, compute_last_logits=True)
-        logits = self.engine.get_last_logits()
-        raw_dec = pick_decision(logits, allowed, self.cfg.decision_bias)
+        logits: Any = self.engine.get_last_logits()
+        alpha = self.cfg.logit_ema_alpha_playing if self.playing else self.cfg.logit_ema_alpha_listening
+        if alpha < 1.0:
+            ids = sorted(ALLOWED_DECISION_IDS)
+            logits = self._smooth({tid: float(logits[tid]) for tid in ids}, self.playing)
+            self._span_scores = logits
+        raw_dec = pick_decision(logits, allowed, self._bias_for(self.playing))
         default_dec = raw_dec if auto else ACT_LISTEN
         dec = int(force_decision) if force_decision is not None else default_dec
         summary = _extract_logits_summary(logits, allowed)
@@ -623,7 +648,7 @@ class DuplexSession:
         self._push_frames(self._playing_frames)
         self._close_span_with_tail(self.prompt.build_probe_tail_ids(), compute_last_logits=True)
 
-        dec = pick_decision(self.engine.get_last_logits(), PLAYING_ALLOWED, self.cfg.decision_bias)
+        dec = pick_decision(self.engine.get_last_logits(), PLAYING_ALLOWED, self._bias_for(True))
         self._rollback(gen_pos)
         self.engine.audio_span_tokens = saved_engine_tokens
         self._current_span_id = saved_span_id
