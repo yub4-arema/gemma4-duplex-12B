@@ -788,9 +788,141 @@ def _select_tofulive_samples(eval_jsonl: Path, max_samples: int) -> list[dict[st
     return selected
 
 
-def run_gate1(args: argparse.Namespace) -> dict[str, Any]:
-    from tofu_duplex.protocol import BOS_ID, CHANNEL_END, CHANNEL_START, EOA_ID, TURN_START
+def _load_cv_items(cv_eval_jsonl: Path, max_cv: int) -> list[dict[str, Any]]:
+    """First `ACT_SPEAK` turn of every Common Voice JA eval session."""
+    cv_records = [
+        json.loads(line)
+        for line in Path(cv_eval_jsonl).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    cv_items: list[dict[str, Any]] = []
+    for rec in cv_records:
+        for t in rec.get("turns") or []:
+            if int(t.get("turn_index", -1)) == 0 and t.get("action") == "ACT_SPEAK":
+                cv_items.append(
+                    {
+                        "session_id": rec.get("session_id"),
+                        "ref": str(t["user_text"]),
+                        "audio_path": REPO_ROOT / Path(str(t["audio_path"]).replace("\\", "/")),
+                    }
+                )
+                break
+    return cv_items[:max_cv] if max_cv > 0 else cv_items
 
+
+def _transcribe_cv(
+    eng: Any,
+    pb: PromptBuilder,
+    forbidden: np.ndarray,
+    cv_items: Sequence[dict[str, Any]],
+    duplex_mode: bool,
+) -> dict[str, Any]:
+    """Greedy transcription of every CV item; returns the CER report."""
+    from tofu_duplex.protocol import TURN_START
+
+    refs: list[str] = []
+    hyps: list[str] = []
+    cv_ids: list[str] = []
+    for item in cv_items:
+        pcm = _load_pcm_16k_floored(item["audio_path"], seed=7)
+        eng.reset()
+        prefix_ids = pb.build_prefix_ids(CV_TRANSCRIBE_SYSTEM_PROMPT, [])
+        eng.decode_tokens(prefix_ids, compute_last_logits=False)
+        if duplex_mode:
+            open_ids = pb.build_audio_turn_open_ids(EVT_LISTENING)
+        else:
+            open_ids = [TURN_START, *pb.user_nl_ids, 256000]  # BOA_ID
+        eng.open_audio_span(open_ids)
+        eng.push_audio_pcm(pcm, flush_pad=True)
+        eng.close_audio_span(pb.build_probe_tail_ids(), compute_last_logits=True)
+        if duplex_mode:
+            eng.decode_tokens([ACT_SPEAK], compute_last_logits=True)
+        hyp, _ = _greedy_or_sample_generate(
+            eng,
+            forbidden_ids=forbidden,
+            max_tokens=128,
+            temperature=0.0,
+            repeat_penalty=1.0,
+        )
+        refs.append(item["ref"])
+        hyps.append(hyp)
+        cv_ids.append(str(item["session_id"]))
+
+    cer_report = compute_cer(refs, hyps)
+    for sid, sample in zip(cv_ids, cer_report["per_sample"]):
+        sample["session_id"] = sid
+    return cer_report
+
+
+def _tofulive_rows(
+    eng: Any,
+    pb: PromptBuilder,
+    forbidden: np.ndarray,
+    tofu_samples: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Generate one reply per Tofulive sample."""
+    forbidden_set = set(int(x) for x in forbidden.tolist())
+    tofu_rows: list[dict[str, Any]] = []
+    for idx, rec in enumerate(tofu_samples):
+        eng.reset()
+        sys_text = rec.get("system_text") or ""
+        _decode_prefix_with_audio(eng, pb, sys_text, rec.get("history") or [], V09_ROOT)
+        if rec.get("audio_path") is not None and rec.get("evt_id") is not None:
+            wav_path = V09_ROOT / str(rec["audio_path"])
+            pcm = _load_pcm_16k_floored(wav_path, seed=100 + idx)
+            eng.open_audio_span(pb.build_audio_turn_open_ids(int(rec["evt_id"])))
+            eng.push_audio_pcm(pcm, flush_pad=True)
+            eng.close_audio_span(pb.build_probe_tail_ids(), compute_last_logits=True)
+            eng.decode_tokens([ACT_SPEAK], compute_last_logits=True)
+        else:
+            open_ids = pb.build_text_turn_open_ids(str(rec.get("text_input") or ""))
+            eng.decode_tokens(open_ids, compute_last_logits=True)
+
+        gen_text, gen_ids = _greedy_or_sample_generate(
+            eng,
+            forbidden_ids=forbidden,
+            max_tokens=128,
+            temperature=0.0,
+            repeat_penalty=1.05,
+        )
+        is_skip = str(rec.get("subtype", "")) == "tofu_text_skip" or str(
+            rec.get("response_text", "")
+        ).strip().startswith("[skip]")
+        chk = check_tofulive_output(gen_text, gen_ids, forbidden_set, is_skip_target=is_skip)
+        tofu_rows.append(
+            {
+                "id": rec.get("id"),
+                "subtype": rec.get("subtype"),
+                "is_audio": rec.get("audio_path") is not None,
+                "response": gen_text,
+                **chk,
+            }
+        )
+    return tofu_rows
+
+
+def _tofulive_summary(tofu_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    total_leaks = sum(r["leak_count"] for r in tofu_rows)
+    non_skip_rows = [r for r in tofu_rows if not r["is_skip_target"]]
+    skip_rows = [r for r in tofu_rows if r["is_skip_target"]]
+    motion_rate = sum(1 for r in non_skip_rows if r["has_motion_tag"]) / max(1, len(non_skip_rows))
+    voice_tag_rate = sum(1 for r in non_skip_rows if r["has_voice_tag"]) / max(1, len(non_skip_rows))
+    skip_acc = sum(1 for r in skip_rows if r["skip_correct"]) / max(1, len(skip_rows))
+    false_skip_rate = sum(1 for r in non_skip_rows if r["pred_skip"]) / max(1, len(non_skip_rows))
+    return {
+        "n_samples": len(tofu_rows),
+        "n_skip_targets": len(skip_rows),
+        "total_leaks": total_leaks,
+        "motion_tag_rate": round(motion_rate, 4),
+        "voice_tag_rate": round(voice_tag_rate, 4),
+        "skip_accuracy": round(skip_acc, 4),
+        "false_skip_rate": round(false_skip_rate, 4),
+        "pass": total_leaks == 0,
+        "samples": tofu_rows,
+    }
+
+
+def run_gate1(args: argparse.Namespace) -> dict[str, Any]:
     cfg = EngineConfig(
         model_path=str(args.model),
         mmproj_path=str(args.mmproj),
@@ -802,60 +934,10 @@ def run_gate1(args: argparse.Namespace) -> dict[str, Any]:
     with Gemma4AudioEngine(cfg) as eng:
         pb = PromptBuilder(eng.tokenize)
         forbidden = build_forbidden_gen_ids(eng.tokenize, eng.vocab_size)
-        forbidden_set = set(int(x) for x in forbidden.tolist())
 
         # 1. Common Voice JA eval (61 items, turn_index == 0, ACT_SPEAK)
-        cv_records = [
-            json.loads(line)
-            for line in Path(args.cv_eval_jsonl).read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        cv_items: list[dict[str, Any]] = []
-        for rec in cv_records:
-            for t in rec.get("turns") or []:
-                if int(t.get("turn_index", -1)) == 0 and t.get("action") == "ACT_SPEAK":
-                    cv_items.append(
-                        {
-                            "session_id": rec.get("session_id"),
-                            "ref": str(t["user_text"]),
-                            "audio_path": REPO_ROOT / Path(str(t["audio_path"]).replace("\\", "/")),
-                        }
-                    )
-                    break
-        if args.max_cv > 0:
-            cv_items = cv_items[: args.max_cv]
-
-        refs: list[str] = []
-        hyps: list[str] = []
-        cv_ids: list[str] = []
-        for item in cv_items:
-            pcm = _load_pcm_16k_floored(item["audio_path"], seed=7)
-            eng.reset()
-            prefix_ids = pb.build_prefix_ids(CV_TRANSCRIBE_SYSTEM_PROMPT, [])
-            eng.decode_tokens(prefix_ids, compute_last_logits=False)
-            if args.duplex_mode:
-                open_ids = pb.build_audio_turn_open_ids(EVT_LISTENING)
-            else:
-                open_ids = [TURN_START, *pb.user_nl_ids, 256000]  # BOA_ID
-            eng.open_audio_span(open_ids)
-            eng.push_audio_pcm(pcm, flush_pad=True)
-            eng.close_audio_span(pb.build_probe_tail_ids(), compute_last_logits=True)
-            if args.duplex_mode:
-                eng.decode_tokens([ACT_SPEAK], compute_last_logits=True)
-            hyp, _ = _greedy_or_sample_generate(
-                eng,
-                forbidden_ids=forbidden,
-                max_tokens=128,
-                temperature=0.0,
-                repeat_penalty=1.0,
-            )
-            refs.append(item["ref"])
-            hyps.append(hyp)
-            cv_ids.append(str(item["session_id"]))
-
-        cer_report = compute_cer(refs, hyps)
-        for sid, sample in zip(cv_ids, cer_report["per_sample"]):
-            sample["session_id"] = sid
+        cv_items = _load_cv_items(args.cv_eval_jsonl, args.max_cv)
+        cer_report = _transcribe_cv(eng, pb, forbidden, cv_items, duplex_mode=args.duplex_mode)
 
         cer_delta_pt = None
         cer_pass = True
@@ -867,50 +949,7 @@ def run_gate1(args: argparse.Namespace) -> dict[str, Any]:
 
         # 2. Tofulive tag/comment/skip check (>= 20 samples)
         tofu_samples = _select_tofulive_samples(Path(args.eval_jsonl), args.max_tofulive)
-        tofu_rows: list[dict[str, Any]] = []
-        for idx, rec in enumerate(tofu_samples):
-            eng.reset()
-            sys_text = rec.get("system_text") or ""
-            _decode_prefix_with_audio(eng, pb, sys_text, rec.get("history") or [], V09_ROOT)
-            if rec.get("audio_path") is not None and rec.get("evt_id") is not None:
-                wav_path = V09_ROOT / str(rec["audio_path"])
-                pcm = _load_pcm_16k_floored(wav_path, seed=100 + idx)
-                eng.open_audio_span(pb.build_audio_turn_open_ids(int(rec["evt_id"])))
-                eng.push_audio_pcm(pcm, flush_pad=True)
-                eng.close_audio_span(pb.build_probe_tail_ids(), compute_last_logits=True)
-                eng.decode_tokens([ACT_SPEAK], compute_last_logits=True)
-            else:
-                open_ids = pb.build_text_turn_open_ids(str(rec.get("text_input") or ""))
-                eng.decode_tokens(open_ids, compute_last_logits=True)
-
-            gen_text, gen_ids = _greedy_or_sample_generate(
-                eng,
-                forbidden_ids=forbidden,
-                max_tokens=128,
-                temperature=0.0,
-                repeat_penalty=1.05,
-            )
-            is_skip = str(rec.get("subtype", "")) == "tofu_text_skip" or str(
-                rec.get("response_text", "")
-            ).strip().startswith("[skip]")
-            chk = check_tofulive_output(gen_text, gen_ids, forbidden_set, is_skip_target=is_skip)
-            tofu_rows.append(
-                {
-                    "id": rec.get("id"),
-                    "subtype": rec.get("subtype"),
-                    "is_audio": rec.get("audio_path") is not None,
-                    "response": gen_text,
-                    **chk,
-                }
-            )
-
-        total_leaks = sum(r["leak_count"] for r in tofu_rows)
-        non_skip_rows = [r for r in tofu_rows if not r["is_skip_target"]]
-        skip_rows = [r for r in tofu_rows if r["is_skip_target"]]
-        motion_rate = sum(1 for r in non_skip_rows if r["has_motion_tag"]) / max(1, len(non_skip_rows))
-        voice_tag_rate = sum(1 for r in non_skip_rows if r["has_voice_tag"]) / max(1, len(non_skip_rows))
-        skip_acc = sum(1 for r in skip_rows if r["skip_correct"]) / max(1, len(skip_rows))
-        false_skip_rate = sum(1 for r in non_skip_rows if r["pred_skip"]) / max(1, len(non_skip_rows))
+        tofulive = _tofulive_summary(_tofulive_rows(eng, pb, forbidden, tofu_samples))
 
         return {
             "mode": "gate1",
@@ -928,18 +967,8 @@ def run_gate1(args: argparse.Namespace) -> dict[str, Any]:
                 "cer_delta_pt": cer_delta_pt,
                 "pass": cer_pass,
             },
-            "tofulive": {
-                "n_samples": len(tofu_rows),
-                "n_skip_targets": len(skip_rows),
-                "total_leaks": total_leaks,
-                "motion_tag_rate": round(motion_rate, 4),
-                "voice_tag_rate": round(voice_tag_rate, 4),
-                "skip_accuracy": round(skip_acc, 4),
-                "false_skip_rate": round(false_skip_rate, 4),
-                "pass": total_leaks == 0,
-                "samples": tofu_rows,
-            },
-            "gate1_pass": bool(cer_pass and total_leaks == 0),
+            "tofulive": tofulive,
+            "gate1_pass": bool(cer_pass and tofulive["total_leaks"] == 0),
         }
 
 
