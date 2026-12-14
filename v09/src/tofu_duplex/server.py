@@ -14,10 +14,14 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import replace
+import io
 import json
 from pathlib import Path
 import threading
 from typing import Any, Callable, Sequence
+import urllib.request
+import uuid
+import wave
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -89,6 +93,36 @@ def _decode_pcm_bytes(data: bytes, pcm_format: str) -> np.ndarray:
     rem = len(data) % 2
     usable = data[: len(data) - rem] if rem else data
     return (np.frombuffer(usable, dtype="<i2").astype(np.float32) / 32768.0).copy()
+
+
+def make_http_asr(base_url: str, model: str | None = None, timeout: float = 60.0) -> AsrFn:
+    """ASR through an OpenAI-compatible `/v1/audio/transcriptions` server (speech.cpp on the CPU)."""
+    url = f"{base_url.rstrip('/')}/v1/audio/transcriptions"
+
+    def _transcribe(pcm: np.ndarray) -> str:
+        wav = io.BytesIO()
+        with wave.open(wav, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes((np.clip(pcm, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+        boundary = uuid.uuid4().hex
+        fields = {"language": "ja", **({"model": model} if model else {})}
+        head = "".join(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields.items()
+        )
+        head += (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="utterance.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n"
+        )
+        body = head.encode() + wav.getvalue() + f"\r\n--{boundary}--\r\n".encode()
+        req = urllib.request.Request(
+            url, data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            return str(json.load(res).get("text") or "")
+
+    return _transcribe
 
 
 class DuplexRuntime:
@@ -449,6 +483,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--yield-confirm", type=int, default=None, help="Ticks to confirm ACT_YIELD.")
     p.add_argument("--listening-bias", type=parse_bias, default=None, help='JSON, e.g. {"ACT_IDLE": 2.0}')
     p.add_argument("--playing-bias", type=parse_bias, default=None, help='JSON, e.g. {"ACT_YIELD": -0.25}')
+    p.add_argument("--asr-url", default=None, help="CPU ASR server for `transcript.ready`, e.g. http://127.0.0.1:8085")
+    p.add_argument("--asr-model", default=None, help="Model name sent to the ASR server.")
     return p.parse_args(argv)
 
 
@@ -483,6 +519,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     app = create_app(
         lambda: Gemma4AudioEngine(cfg),
+        asr_fn=make_http_asr(args.asr_url, args.asr_model) if args.asr_url else None,
         session_cfg=build_session_config(args, probe),
         probe=probe,
     )
