@@ -1,0 +1,13 @@
+# v09 実験・監査ログ索引 (`v09/docs/logs/`)
+
+開発経緯・失敗要因・実測ベンチマーク・監査結果を時系列で残すアーカイブです。外部の AI や人間が GitHub だけを見て「今どうなっているか・どこで失敗し何を直したか」を正確に追えるように整理しています。
+
+| # | ファイル | 内容・結論 |
+| :---: | --- | --- |
+| 01 | [01-v09-duplex-v1-audit.md](01-v09-duplex-v1-audit.md) | 初回 `duplex_v1` の従来監査ログ（この時点では機械テンプレ検査が未実装だった） |
+| 02 | [02-v09-ep15-gate3-comparison.md](02-v09-ep15-gate3-comparison.md) | 初回学習モデル `run_v09_ep15`（Option A LoRA マージ）の Gate 0–3 実測比較（Gate 1 CER 悪化・Gate 2.5 未達で不採用） |
+| 03 | [03-v091-opus-plan-review.md](03-v091-opus-plan-review.md) | Claude Opus による v09 失敗の根本原因分析（機械テンプレ・外部音声エンコーダ不在・Base KL 欠陥・生音声 KV 消失バグ）と Option C → B → A 提言 |
+| 04 | [04-claude-runtime-audit-1.md](04-claude-runtime-audit-1.md) | Claude 監査第 1 回: 決定論 FSM モデル検査（11 欠陥固定）・反テンプレ Hard Blocker（T1〜T6・T10・T11）・`eval_gates.py` 非公開属性迂回除去 |
+| 05 | [05-claude-runtime-fix.md](05-claude-runtime-fix.md) | Claude 実装ワーカー（Maker）によるランタイム 14 欠陥修正レポート（strict `xfail` 全 14 件 XPASS） |
+| 06 | [06-claude-runtime-audit-2.md](06-claude-runtime-audit-2.md) | Claude 監査第 2 回: 修正検証・S7 確定仕様パッチ提示・`xfail` 全解除（統合後 `200 passed / 2 skipped / 0 failed`） |
+| 07 | [07-option-c-v1-benchmark.md](07-option-c-v1-benchmark.md) | Option C 初回プロトタイプ（凍結純正 Gemma 4 12B QAT `Q4_0` + 隠れ状態プローブ）の RTX 5070 Ti ブラインド検証（劣化 0%・13.66ms・VRAM 13.3 GB・Macro F1 0.8848・無音 0.00/分・相槌 92.11%） |

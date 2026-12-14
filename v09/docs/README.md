@@ -25,5 +25,6 @@
 | [01-architecture-and-protocol.md](01-architecture-and-protocol.md) | Gemma 4 12B 前提、プロトコル方針、2 状態 FSM、VAD ゲート・ヒステリシス、VRAM 予算、Tofulive 統合 |
 | [02-dataset-policy.md](02-dataset-policy.md) | データ作成規約（機械テンプレ禁止）、再利用資産、エッジ状態、反テンプレ自動監査ゲート |
 | [03-training-and-gates.md](03-training-and-gates.md) | 学習・プローブ手順、v09 初回実験記録、Gate 0–4 リリース合格基準 |
+| [logs/README.md](logs/README.md) | 時系列の実験・失敗分析・監査ログ（`v09/docs/logs/`） |
 
 ※ 旧版（`docs/`・`v08/`・`v08_1/`）は参照専用アーカイブであり、v09 の方針には使用しません。
