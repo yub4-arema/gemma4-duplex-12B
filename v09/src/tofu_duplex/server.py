@@ -78,8 +78,17 @@ class ListeningGuard:
         self.cfg = cfg
         self._levels: deque[float] = deque(maxlen=125)  # 30 s of 240 ms ticks
         self.silent_ticks = 0
+        self.voiced_ticks = 0
+        self.heard = False
 
-    def reset(self) -> None:
+    def reset(self, heard: bool = False) -> None:
+        """A new span starts. `heard`: it already holds the user's voice (carried over from a barge-in)."""
+        self.silent_ticks = 0
+        self.voiced_ticks = 0
+        self.heard = heard
+
+    def pause(self) -> None:
+        """Playback ended: the span that follows keeps what was heard during it."""
         self.silent_ticks = 0
 
     def _is_silent(self, chunk: np.ndarray) -> bool:
@@ -91,8 +100,14 @@ class ListeningGuard:
     def decide(
         self, chunk: np.ndarray, playing: bool, speech_seen: bool, listening_seconds: float
     ) -> tuple[int | None, str | None]:
-        """Return `(force_decision, guard name)` for this tick, or `(None, None)`."""
+        """Return `(force_decision, guard name)` for this tick, or `(None, None)`.
+
+        `ACT_SPEAK` needs both the probe's `speech_seen` and two voiced ticks: the probe answers LISTEN to
+        digital silence too, so `speech_seen` alone would make the guard reply to nothing.
+        """
         silent = self._is_silent(chunk)
+        self.voiced_ticks = 0 if silent else self.voiced_ticks + 1
+        self.heard = self.heard or self.voiced_ticks >= 2
         if playing:
             self.silent_ticks = 0
             return None, None
@@ -104,7 +119,7 @@ class ListeningGuard:
         else:
             return None, None
         # Without speech there is nothing to answer: IDLE drops the span instead.
-        return (ACT_SPEAK if speech_seen else ACT_IDLE), guard
+        return (ACT_SPEAK if speech_seen and self.heard else ACT_IDLE), guard
 
 
 class JudgeRequest(BaseModel):
@@ -479,7 +494,7 @@ def create_app(
                 gen_res, turn_id = result if not recovered else (None, None)
             finally:
                 turn.set_result(turn_id)
-            guard.reset()
+            guard.reset(heard=bool(gen_res and gen_res.interrupted))
             with in_gen_pcm_lock:
                 pcm_buf = np.concatenate(in_gen_pcm_queue) if in_gen_pcm_queue else np.zeros(0, dtype=np.float32)
                 in_gen_pcm_queue.clear()
@@ -595,7 +610,10 @@ def create_app(
                         )
                         yield_sent = False
                         playback_id = None
-                        guard.reset()
+                        if by_yield:
+                            guard.reset(heard=True)
+                        else:
+                            guard.pause()
                         if recovered:
                             await _recovered("playback.stopped")
                         await _send_json({"type": "listening.resumed", "carryover_tokens": carry_toks or 0})
@@ -622,7 +640,12 @@ def create_app(
                             speech_seen=session.speech_seen_in_span,
                             listening_seconds=session.listening_pcm().size / 16000.0,
                         )
+                        if force == ACT_IDLE:
+                            # Why clear it: IDLE after speech adds up to the P0-4 fallback reply, not a drop.
+                            session.speech_seen_in_span = False
                         res = session.step_audio(chunk, force_decision=force, auto=True)
+                        if res is not None and res.dropped_idle:
+                            guard.reset()
                         # A trigger is counted only when it overrode the probe.
                         if res is None or force is None or res.raw_decision == force:
                             name = None
