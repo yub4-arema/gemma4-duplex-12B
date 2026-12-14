@@ -1,9 +1,12 @@
 ﻿# ブラウザで話せる簡易音声会話 (http://127.0.0.1:8083/talk) をまとめて起動する。Ctrl+C で止める。
 # speech.cpp の TTS (:8081, GPU)、tofu-duplex (:8083, GPU)、相手の発話を画面に出す文字起こし (:8085, CPU)。
 # すでに動いている :8081 / :8085 はそのまま使い、終了時も止めない。
+# 会話のログと録音は v09\work\talk_logs\<日時> に残る (-LogDir で変更、-NoLog で無効)。
 param(
   [switch]$NoBrowser,
   [switch]$NoAsr,
+  [switch]$NoLog,
+  [string]$LogDir = "",
   [string]$Model = "$env:USERPROFILE\models\gemma-4-12b-it-qat-q4_0.gguf",
   [string]$Mmproj = "$env:USERPROFILE\models\mmproj-gemma-4-12B-it-BF16.gguf",
   [string]$ProbeDir = "",
@@ -21,6 +24,14 @@ if (-not $ProbeDir) { $ProbeDir = Join-Path $root "v09\work\probe_bundles\option
 $python = Join-Path $root ".venv\Scripts\python.exe"
 foreach ($path in $python, $Model, $Mmproj, $ProbeDir, $Speech) {
   if (-not (Test-Path $path)) { throw "見つかりません: $path" }
+}
+
+$logArgs = ""
+if (-not $NoLog) {
+  if (-not $LogDir) { $LogDir = Join-Path $root ("v09\work\talk_logs\" + (Get-Date -Format "yyyyMMdd_HHmmss")) }
+  # Why trim: 引用符の直前の \ は引用符を打ち消す。
+  $LogDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogDir).TrimEnd('\')
+  $logArgs = " --log-dir `"$LogDir`""
 }
 
 function Test-Up([string]$Url) {
@@ -84,11 +95,12 @@ try {
   $env:PYTHONPATH = Join-Path $root "v09\src"
   $duplex = Start-Process $python -NoNewWindow -PassThru -ArgumentList (
     "-m tofu_duplex.server --model `"$Model`" --mmproj `"$Mmproj`" --probe-dir `"$ProbeDir`"" +
-    " --tts-url http://127.0.0.1:$TtsPort --port $Port" + $asrArgs)
+    " --tts-url http://127.0.0.1:$TtsPort --port $Port" + $asrArgs + $logArgs)
   Wait-Up "http://127.0.0.1:$Port/health" $duplex "tofu-duplex"
   if (-not (Invoke-RestMethod "http://127.0.0.1:$Port/health").ready) { throw "tofu-duplex が ready になりません" }
 
   Write-Host "http://127.0.0.1:$Port/talk"
+  if (-not $NoLog) { Write-Host "ログ保存先: $LogDir" }
   if (-not $NoBrowser) { Start-Process "http://127.0.0.1:$Port/talk" }
   while (-not $duplex.HasExited) { Start-Sleep -Seconds 1 }
 } finally {
