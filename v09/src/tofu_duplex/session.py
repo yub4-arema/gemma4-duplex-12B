@@ -123,7 +123,6 @@ class _LiveState:
     onset_idx: int | None
     speech_run: int
     speech_confirmed: bool
-    idle_run: int
     yield_streak: int
 
 
@@ -184,7 +183,6 @@ class DuplexSession:
         self._yield_streak: int = 0
         self._playing_speech_run: int = 0
         self._playing_speech_confirmed: bool = False
-        self._playing_idle_run: int = 0
         self._yield_awaiting_stop: bool = False
 
         self._turn_start: int = 0
@@ -454,21 +452,18 @@ class DuplexSession:
         self.playing_speech_onset_idx = None
         self._playing_speech_run = 0
         self._playing_speech_confirmed = False
-        self._playing_idle_run = 0
         self._yield_streak = 0
         self._yield_awaiting_stop = False
 
     def _note_playing_idle(self) -> None:
         self._yield_streak = 0
         self._playing_speech_run = 0
-        self._playing_idle_run += 1
 
     def _note_playing_speech(self, pre_len: int) -> None:
         """Record a non-idle playback tick; it counts as speech only after the onset confirmation."""
         self.speech_seen_in_playing_span = True
         if self.playing_speech_onset_idx is None:
             self.playing_speech_onset_idx = pre_len
-        self._playing_idle_run = 0
         self._playing_speech_run += 1
         if self._playing_speech_run >= max(1, int(self.cfg.speech_onset_confirm_ticks)):
             self._playing_speech_confirmed = True
@@ -866,11 +861,10 @@ class DuplexSession:
             start_idx = max(0, onset - self.cfg.playing_carryover_preroll_frames)
             carry_frames = [f.copy() for f in self._playing_frames[start_idx:]]
 
-        # An unconfirmed blip followed by a whole fallback window of silence is replayed, not speech.
-        # Why not expire it on the first idle tick: a recent blip may be the start of the next utterance.
-        heard_speech = self._playing_speech_confirmed or (
-            self._playing_idle_run < self.cfg.post_speech_idle_fallback_ticks
-        )
+        # An unconfirmed run is not speech. One still in progress keeps counting while listening,
+        # exactly as it would have without the playback boundary; an idle tick has already reset it.
+        heard_speech = self._playing_speech_confirmed
+        self._listen_onset_streak = self._playing_speech_run
         self._reset_playing_speech()
         self._yield_followup_pending = bool(triggered_by_yield)
         if triggered_by_yield or (carry_frames and heard_speech):
@@ -899,7 +893,6 @@ class DuplexSession:
             onset_idx=self.playing_speech_onset_idx,
             speech_run=self._playing_speech_run,
             speech_confirmed=self._playing_speech_confirmed,
-            idle_run=self._playing_idle_run,
             yield_streak=self._yield_streak,
         )
 
@@ -915,7 +908,6 @@ class DuplexSession:
             self.playing_speech_onset_idx = live.onset_idx
             self._playing_speech_run = live.speech_run
             self._playing_speech_confirmed = live.speech_confirmed
-            self._playing_idle_run = live.idle_run
             self._yield_streak = live.yield_streak
             return
         self._listening_frames = frames
