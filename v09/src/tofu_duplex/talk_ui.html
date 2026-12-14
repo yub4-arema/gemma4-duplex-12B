@@ -46,6 +46,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const TAG = /\[[a-z_]+(?::[^\]]*)?\]/gi;
+const VOICE_TAG = /\[[^\]]*\]|<[^>]*>/g;  // e.g. "[calm, dry]", "<slow>": not read aloud
 const VOICE_DBFS = -45;
 const MIN_SPOKEN_CHARS = 6;  // a shorter piece alone ("えっ、") comes out of the TTS as noise
 
@@ -112,7 +113,7 @@ async function synthesize(text, signal) {
 function addClause(r, piece) {
   if (r.text.trimStart().startsWith("[skip]")) return;
   r.short.push(piece);
-  if (r.short.join("").replace(TAG, "").replace(/[^\p{L}\p{N}]/gu, "").length >= MIN_SPOKEN_CHARS) speakClause(r);
+  if (r.short.join("").replace(VOICE_TAG, "").replace(/[^\p{L}\p{N}]/gu, "").length >= MIN_SPOKEN_CHARS) speakClause(r);
 }
 
 function speakClause(r) {
