@@ -63,7 +63,8 @@ Option B / 修正版 Option A を採用する場合、および現行回帰テ�
    - 発話確定後に `ACT_IDLE` が `post_speech_idle_fallback_ticks`（既定 10 ティック = 2.4 秒）連続したら `ACT_SPEAK` へフォールバックする。
 5. **P0-5（デジタルゼロ排除＆取り込み遅延短縮）**:
    - `Tofu/apps/aituber/tools/audio-capture/AudioCapture.cs` に `--rate 16000 --pad-ms 40` を追加する。
-   - 共通 `audio_dsp.py` で低レベルコンフォートフロア（`-58 dBFS` 相当）を付与し、ゼロ入力が `RMSNorm(640, eps=1e-6)` へ入るのを防ぐ。
+   - ランタイム（`session.py`）はゼロ入力が `RMSNorm(640, eps=1e-6)` へ入るのを防ぐ。再生中（`PLAYING`）の音声には `audio_dsp.py` の低レベルコンフォートフロア（`-58 dBFS` 相当）を付与し、聞き取り中（`LISTENING`）の音声は厳密なゼロを `1e-6` へ置き換えるだけにする（床を足すと実マイク音声の聞き取りが崩れるため）。割り込みで `LISTENING` へ持ち越す冒頭の音声には床が残る。
+   - 学習・評価データの生成（`audio_dsp.py`）は従来どおり全体にコンフォートフロアを付与する。
 
 ### 非同期 ASR・PCM キャリーオーバー・KV 整合
 - **投機的非同期 CPU ASR**: 発話終了時に裏スレッドで CPU `qwen3-asr-1.7b:q6_k` を走らせ、各ジョブに一意なターン ID を紐付けて該当ターンのみを安全に置換し、`transcript.ready` を返す。再生中の未確定音声は ASR 入力（`utterance_pcm`）へ混ぜない。

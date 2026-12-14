@@ -194,12 +194,21 @@ def _to_floor_frames(
     pcm_chunk: np.ndarray,
     pending_tail: np.ndarray,
     rng: np.random.Generator,
+    playing: bool,
 ) -> tuple[list[np.ndarray], np.ndarray]:
-    """Apply comfort floor (P0-5) and slice into exact 40 ms (640-sample) frames."""
+    """Remove digital zeros (P0-5) and slice into exact 40 ms (640-sample) frames.
+
+    `playing` audio gets the comfort floor; listening audio only has its exact zeros replaced.
+    """
     arr = np.asarray(pcm_chunk, dtype=np.float32).reshape(-1)
     if arr.size == 0:
         return [], pending_tail
-    protected = dsp.ensure_comfort_floor(arr, rng)
+    if playing:
+        protected = dsp.ensure_comfort_floor(arr, rng)
+    else:
+        # Why not the floor here too: even added to silent frames only, it broke transcription of real
+        # microphone speech. Why keep it while playing: without it fewer real barge-ins yielded.
+        protected = np.where(arr == 0.0, np.float32(1e-6), arr)
     buf = np.concatenate([pending_tail, protected]) if pending_tail.size else protected
     n_frames = buf.size // AUDIO_FRAME_SAMPLES
     frames = [buf[i * AUDIO_FRAME_SAMPLES : (i + 1) * AUDIO_FRAME_SAMPLES].copy() for i in range(n_frames)]
@@ -664,7 +673,7 @@ class DuplexSession:
         resume_yield = self.playing and self._yield_awaiting_stop
         if not self.engine.in_audio_span and not resume_yield:
             raise RuntimeError("Audio span is closed; open a turn before stepping audio")
-        frames, self._pending_pcm = _to_floor_frames(pcm_chunk, self._pending_pcm, self._rng)
+        frames, self._pending_pcm = _to_floor_frames(pcm_chunk, self._pending_pcm, self._rng, self.playing)
         if not frames:
             return None
         if resume_yield:
@@ -882,7 +891,7 @@ class DuplexSession:
             ):
                 raw_pcm = pop_incoming_pcm()
                 if raw_pcm is not None and raw_pcm.size > 0:
-                    new_f, pending_gen_pcm = _to_floor_frames(raw_pcm, pending_gen_pcm, self._rng)
+                    new_f, pending_gen_pcm = _to_floor_frames(raw_pcm, pending_gen_pcm, self._rng, playing=True)
                     if new_f:
                         pre_len = len(self._playing_frames)
                         self._playing_frames.extend(new_f)
@@ -980,7 +989,9 @@ class DuplexSession:
             self._open_new_turn(EVT_PLAYING)
         self._push_frames(heard_in_generation, observe=True)
         if initial_playing_pcm is not None and initial_playing_pcm.size > 0:
-            new_f, self._pending_pcm = _to_floor_frames(initial_playing_pcm, self._pending_pcm, self._rng)
+            new_f, self._pending_pcm = _to_floor_frames(
+                initial_playing_pcm, self._pending_pcm, self._rng, playing=True
+            )
             self._playing_frames.extend(new_f)
             self._push_frames(new_f, observe=True)
 
