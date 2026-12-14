@@ -12,3 +12,4 @@
 | 06 | [06-claude-runtime-audit-2.md](06-claude-runtime-audit-2.md) | Claude 監査第 2 回: 修正検証・S7 確定仕様パッチ提示・`xfail` 全解除（統合後 `200 passed / 2 skipped / 0 failed`） |
 | 07 | [07-option-c-v1-benchmark.md](07-option-c-v1-benchmark.md) | Option C 初回プロトタイプ（凍結純正 Gemma 4 12B QAT `Q4_0` + 隠れ状態プローブ）の RTX 5070 Ti ブラインド検証（劣化 0%・13.66ms・VRAM 13.3 GB・Macro F1 0.8848・無音 0.00/分・相槌 92.11%） |
 | 08 | [08-option-c-v2-benchmark.md](08-option-c-v2-benchmark.md) | Option C v2 ブラインド検証（純 `audio_emb` 5-seed: Macro F1 0.8948・無音 0.00/分・相槌 86.0%・発話遅延 221ms・YIELD 停止 569ms 達成。未達は `mid_speech` 0.1864［`listen_gap_v5` に文末完結 33% 混入、除外診断 0.066］と `yield_recall` 0.825［`yield_barge` / `play_bc_long` 75%］） |
+| 09 | [09-option-c-prod-integration.md](09-option-c-prod-integration.md) | Option C 本番ランタイム統合レポート（純 NumPy `probe.py` 誤差 2.9e-6・CPU 0.23–0.71ms・実 GPU 14–15ms・200 passed 維持） |
