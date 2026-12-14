@@ -1,7 +1,7 @@
 """Clean-room FastAPI + WebSocket server (`tofu-duplex`, port 8083) for `v09`.
 
 Exposes:
-- `GET /health`: readiness, model metadata, and tokenizer bijection status.
+- `GET /health`: readiness, decision mode, model metadata, and tokenizer bijection status.
 - `POST /v1/judge`: Tofulive text turns (comment / manual / topic / Thinker memo) via `DuplexSession.generate_text_turn`.
 - `WS /v1/duplex`: continuous 16 kHz PCM streaming, 240 ms probe decisions, clause streaming, P0-3 `ACT_YIELD` barge-in, `playback.stopped` (`spokenPrefix`), and non-blocking async CPU ASR (`transcript.ready`).
 """
@@ -13,6 +13,7 @@ import asyncio
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import json
 from pathlib import Path
 import threading
@@ -22,6 +23,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 import numpy as np
 
+from .probe import OptionCProbe, parse_bias
 from .protocol import (
     ACT_SPEAK,
     ACT_YIELD,
@@ -97,11 +99,15 @@ class DuplexRuntime:
         engine_or_factory: EngineOrFactory,
         asr_fn: AsrFn | None = None,
         session_cfg: SessionConfig | None = None,
+        probe: OptionCProbe | None = None,
     ) -> None:
         self._engine_or_factory = engine_or_factory
         self._engine: AudioEngineLike | None = None if callable(engine_or_factory) else engine_or_factory
         self.asr_fn = asr_fn
-        self.session_cfg = session_cfg or SessionConfig()
+        self.probe = probe
+        if session_cfg is None:
+            session_cfg = SessionConfig(**probe.session_config_overrides()) if probe else SessionConfig()
+        self.session_cfg = session_cfg
         self.kv_lock = threading.Lock()
         self.session: DuplexSession | None = None
         self.asr_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tofu-asr")
@@ -112,7 +118,7 @@ class DuplexRuntime:
                 assert callable(self._engine_or_factory)
                 self._engine = self._engine_or_factory()
             if self.session is None:
-                self.session = DuplexSession(self._engine, cfg=self.session_cfg)
+                self.session = DuplexSession(self._engine, cfg=self.session_cfg, probe=self.probe)
                 self.session.start()
             return self._engine
 
@@ -128,6 +134,7 @@ class DuplexRuntime:
         return {
             "status": "ok",
             "ready": True,
+            "mode": "option_c" if self.probe is not None else "control_token",
             "model": str(getattr(cfg, "model_path", "unknown")),
             "n_ctx": int(getattr(cfg, "n_ctx", 0)),
             "vocab_size": int(getattr(eng, "vocab_size", 0)),
@@ -159,9 +166,13 @@ def create_app(
     engine_factory_or_engine: EngineOrFactory,
     asr_fn: AsrFn | None = None,
     session_cfg: SessionConfig | None = None,
+    probe: OptionCProbe | None = None,
 ) -> FastAPI:
-    """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`)."""
-    runtime = DuplexRuntime(engine_factory_or_engine, asr_fn=asr_fn, session_cfg=session_cfg)
+    """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
+
+    `probe` selects Option C; without it decisions are control tokens.
+    """
+    runtime = DuplexRuntime(engine_factory_or_engine, asr_fn=asr_fn, session_cfg=session_cfg, probe=probe)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -432,7 +443,26 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--port", type=int, default=8083)
     p.add_argument("--n-ctx", type=int, default=8192)
     p.add_argument("--no-require-patched", dest="require_patched", action="store_false", default=True)
+    p.add_argument("--probe-dir", type=Path, default=None, help="Option C probe bundle (stock GGUF).")
+    p.add_argument("--onset-confirm", type=int, default=None, help="Ticks to confirm speech onset.")
+    p.add_argument("--speak-confirm", type=int, default=None, help="Ticks to confirm ACT_SPEAK.")
+    p.add_argument("--yield-confirm", type=int, default=None, help="Ticks to confirm ACT_YIELD.")
+    p.add_argument("--listening-bias", type=parse_bias, default=None, help='JSON, e.g. {"ACT_IDLE": 2.0}')
+    p.add_argument("--playing-bias", type=parse_bias, default=None, help='JSON, e.g. {"ACT_YIELD": -0.25}')
     return p.parse_args(argv)
+
+
+def build_session_config(args: argparse.Namespace, probe: OptionCProbe | None = None) -> SessionConfig:
+    """Defaults, then the probe bundle's calibration, then explicit CLI values."""
+    cfg = SessionConfig(**probe.session_config_overrides()) if probe else SessionConfig()
+    cli = {
+        "speech_onset_confirm_ticks": args.onset_confirm,
+        "speak_confirm_ticks": args.speak_confirm,
+        "yield_confirm_ticks": args.yield_confirm,
+        "listening_bias": args.listening_bias,
+        "playing_bias": args.playing_bias,
+    }
+    return replace(cfg, **{k: v for k, v in cli.items() if v is not None})
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -441,6 +471,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     from .llama_engine import EngineConfig, Gemma4AudioEngine
 
     args = parse_args(argv)
+    probe = OptionCProbe(args.probe_dir) if args.probe_dir else None
     cfg = EngineConfig(
         model_path=str(args.model),
         mmproj_path=str(args.mmproj),
@@ -448,8 +479,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         kv_q8_0=True,
         swa_full=True,
         require_patched_tokens=args.require_patched,
+        verify_control_tokens=probe is None,
     )
-    app = create_app(lambda: Gemma4AudioEngine(cfg))
+    app = create_app(
+        lambda: Gemma4AudioEngine(cfg),
+        session_cfg=build_session_config(args, probe),
+        probe=probe,
+    )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 
