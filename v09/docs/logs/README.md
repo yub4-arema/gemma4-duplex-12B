@@ -14,3 +14,5 @@
 | 08 | [08-option-c-v2-benchmark.md](08-option-c-v2-benchmark.md) | Option C v2 ブラインド検証（純 `audio_emb` 5-seed: Macro F1 0.8948・無音 0.00/分・相槌 86.0%・発話遅延 221ms・YIELD 停止 569ms 達成。未達は `mid_speech` 0.1864［`listen_gap_v5` に文末完結 33% 混入、除外診断 0.066］と `yield_recall` 0.825［`yield_barge` / `play_bc_long` 75%］） |
 | 09 | [09-option-c-prod-integration.md](09-option-c-prod-integration.md) | Option C 本番ランタイム統合レポート（純 NumPy `probe.py` 誤差 2.9e-6・CPU 0.23–0.71ms・実 GPU 14–15ms・200 passed 維持） |
 | 10 | [10-option-c-runtime-audit.md](10-option-c-runtime-audit.md) | Option C 監査＆`eval_gates --probe-dir` 対応（正常系欠陥 0、異常入力 6 件を防御修正・`xfail` 全解除し 359 passed / 0 failed 確定） |
+| 11 | [11-option-c-v3-blind-eval-v2.md](11-option-c-v3-blind-eval-v2.md) | **Option C v3（6 フレーム `pool6_mean_last` GRU・多様プロンプト）ブラインド `eval_v2` 結果**: 全体 **Gate 2.5 全 6 項目 PASS**（Macro F1 `0.911`・mid `8.6%`・speak `241ms`・ambient `0.0/分`［未知 11 プロンプトでも 0］・YIELD `89.9%`/`521ms`・相槌 `89.7%`・15.1ms）。注意点: 新規長尺 `listen_gap_clean`/`speak_general` 単体では課題残存 |
+| 12 | [12-duplex-v2-audit.md](12-duplex-v2-audit.md) | Web Gemini Task クリーン台本による `duplex_v2` 自動監査ログ（train 5,143 / val 555 / eval_v2 872・全 15 Hard Blocker PASS） |

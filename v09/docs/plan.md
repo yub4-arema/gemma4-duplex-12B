@@ -23,9 +23,9 @@
 | 領域 | 正本 | 実装状態 | 検証状態 | 残課題 |
 | --- | --- | --- | --- | --- |
 | ランタイム・FSM・サーバー (`src/tofu_duplex/`) | `01` | Option C 本番統合＋異常入力防御 6 件修正完了 | **CPU 359 passed / 3 skipped / 0 failed / 0 xfailed** | 実機 Gate 0–4（Option C v3） |
-| データ構築・監査 (`scripts/audit_dataset.py`) | `02` | 反テンプレ Hard Blocker（T1〜T6, T10, T11）実装済み | **`duplex_v2` 全 15 Hard Blocker PASS**（5,143 / 555 / 872） | `build_duplex_v2.py` コミット |
+| データ構築・監査 (`scripts/audit_dataset.py`) | `02` | 反テンプレ Hard Blocker（T1〜T6, T10, T11）実装済み・`build_duplex_v2.py` コミット済み | **`duplex_v2` 全 15 Hard Blocker PASS**（5,143 / 555 / 872） | 必要時、長尺 8 秒発話・言いよどみ学習補強 |
 | v09 初回モデル (`run_v09_ep15`) | `03` | 学習・量子化・HF 退避・`gpu02` 撤収完了 | Gate 0/1/2.5 **FAIL**（不採用確定） | 履歴として保持 |
-| v09.1 Option C 検証 (`v09/work/option_c_exp/`) | `01`, `03` | v1/v2 ブラインド検証完了（純 `audio_emb` 採用確定） | Macro F1 `0.8948`・無音 `0.00/分`・相槌 `86.0%`・13.66ms・劣化 0%（残り: `listen_gap_v5` 完結文ラベル問題、`yield_barge` / `play_bc_long` 強化） | Option C 本番統合（6フレーム集約＋状態別バイアス）＋新 holdout・対照データ刷新 |
+| v09.1 Option C v3 (`probe_bundles/option_c_v3`) | `01`, `03` | `pool6_mean_last` 純 NumPy バンドル凍結完了（52MB・CPU 0.3ms） | **ブラインド `eval_v2` 全体 Gate 2.5 全 6 項目 PASS**（F1 `0.911`・mid `8.6%`・ambient `0.0/分`・YIELD `89.9%`・相槌 `89.7%`・15.1ms） | 公式 `eval_gates --probe-dir` Gate 0–3・実聴レビュー ZIP・Gate 4（`Tofu` `:8083`） |
 | Tofulive 統合（`Tofu` `:8083` / Gate 4） | `01`, `03` | 統合箇所特定済み（未編集） | 未着手（Gate 0–3 合格後） | `AudioCapture.cs` 16kHz 化・WS/HTTP 接続・10 分耐久 |
 
 ---
