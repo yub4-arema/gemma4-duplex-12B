@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
@@ -36,6 +36,7 @@ from tofu_duplex.protocol import (  # noqa: E402
     ACT_SPEAK,
     ACT_YIELD,
     AUDIO_FRAME_SAMPLES,
+    AUDIO_PAD_ID,
     CONTROL_NAMES,
     EVT_LISTENING,
     EVT_PLAYING,
@@ -385,6 +386,128 @@ def _decode_prefix_with_audio(
         ai_toks.extend(pb.tokenize_plain(h.get("ai_text") or ""))
         ai_toks.extend([TURN_END, *pb.nl_ids])
         engine.decode_tokens(ai_toks, compute_last_logits=False)
+
+
+def _history_turns(history: Sequence[dict[str, Any]]) -> list[HistoryTurn]:
+    return [
+        HistoryTurn(
+            user_text=h.get("user_text"),
+            user_audio_n_tokens=h.get("user_audio_n_tokens"),
+            user_audio_path=h.get("user_audio_path"),
+            ai_text=h.get("ai_text") or "",
+            evt_id=int(h["evt_id"]) if h.get("evt_id") is not None else EVT_LISTENING,
+            ai_action_id=int(h["ai_action_id"]) if h.get("ai_action_id") is not None else None,
+        )
+        for h in history
+    ]
+
+
+def _step_chunks(pcm: np.ndarray) -> list[np.ndarray]:
+    """Cut a clip into zero-padded 240 ms probe chunks."""
+    step = STEP_FRAMES * AUDIO_FRAME_SAMPLES
+    n_chunks = max(1, (pcm.size + step - 1) // step)
+    padded = np.zeros(n_chunks * step, dtype=np.float32)
+    padded[: pcm.size] = pcm
+    return [padded[i * step : (i + 1) * step] for i in range(n_chunks)]
+
+
+def _commit_user_turn(sess: DuplexSession, pcm: np.ndarray) -> int:
+    """Speak one utterance into the session and confirm its end; return its audio frame count."""
+    confirm = max(1, int(sess.cfg.speak_confirm_ticks))
+    pcm = _pad_to_frame(pcm)
+    if pcm.size < confirm * AUDIO_FRAME_SAMPLES:
+        raise ValueError(f"utterance of {pcm.size} samples is shorter than {confirm} confirm ticks")
+    cut_at = pcm.size - (confirm - 1) * AUDIO_FRAME_SAMPLES
+    for chunk in (pcm[:cut_at], *pcm[cut_at:].reshape(-1, AUDIO_FRAME_SAMPLES)):
+        res = sess.step_audio(chunk, force_decision=ACT_SPEAK)
+    if res is None or res.decision != ACT_SPEAK:
+        raise RuntimeError("forced end-of-turn was not confirmed by the session")
+    return res.audio_tokens_in_turn
+
+
+def _prime_session(
+    engine: Any,
+    system_text: str,
+    history: Sequence[dict[str, Any]],
+    v09_root: Path,
+    playing: bool,
+    cfg: SessionConfig,
+    seed: int,
+) -> DuplexSession:
+    """Bring a new session to the start of the evaluated clip through its public API only.
+
+    Turns from the first audio turn onwards are spoken and committed with `enter_playing`, so the
+    KV layout is the runtime one. `playing=True` leaves the last turn's playback open.
+    """
+    turns = _history_turns(history)
+    if playing and not turns:
+        sess = DuplexSession(engine=engine, system_text=system_text, cfg=cfg, seed=seed)
+        sess.start(playing=True)
+        return sess
+    live_from = next((i for i, t in enumerate(turns) if t.user_text is None), len(turns))
+    if playing:
+        live_from = min(live_from, len(turns) - 1)
+    sess = DuplexSession(engine=engine, system_text=system_text, history=turns[:live_from], cfg=cfg, seed=seed)
+    sess.start()
+    rng = np.random.default_rng(seed)
+    for i in range(live_from, len(turns)):
+        turn = turns[i]
+        if turn.user_text is None:
+            if not turn.user_audio_path:
+                raise ValueError("audio history turn has no user_audio_path")
+            pcm = _load_pcm_16k_floored(v09_root / turn.user_audio_path, seed=seed + i)
+        else:
+            # A text turn only needs a closed span; `enter_playing` replaces this audio with the text.
+            silence = np.zeros(max(1, cfg.speak_confirm_ticks) * AUDIO_FRAME_SAMPLES, dtype=np.float32)
+            pcm = dsp.ensure_comfort_floor(silence, rng)
+        n_frames = _commit_user_turn(sess, pcm)
+        sess.enter_playing(turn.user_text, n_frames if turn.user_text is None else None, turn.ai_text)
+        if not (playing and i == len(turns) - 1):
+            sess.transition_playing_to_listening(spoken_prefix=turn.ai_text, triggered_by_yield=False)
+    return sess
+
+
+def check_multi_turn_audio_history(
+    engine: Any,
+    user_pcms: Sequence[np.ndarray],
+    system_text: str = "",
+    cfg: SessionConfig | None = None,
+) -> dict[str, Any]:
+    """Hold several spoken turns in one session; earlier audio must stay in the KV as embeddings."""
+    if len(user_pcms) < 2:
+        return {"pass": False, "reason": "needs at least two audio clips"}
+    literal_pads = 0
+    original_decode = engine.decode_tokens
+
+    def _counting_decode(tokens: Sequence[int], compute_last_logits: bool = False) -> int:
+        nonlocal literal_pads
+        literal_pads += sum(1 for t in tokens if int(t) == AUDIO_PAD_ID)
+        return original_decode(tokens, compute_last_logits=compute_last_logits)
+
+    reply = "はい、わかりました。"
+    expected: list[int] = []
+    held: list[int] = []
+    engine.decode_tokens = _counting_decode
+    try:
+        sess = DuplexSession(engine=engine, system_text=system_text, cfg=cfg or SessionConfig())
+        sess.start()
+        for i, pcm in enumerate(user_pcms):
+            n_frames = _commit_user_turn(sess, pcm)
+            sess.enter_playing(None, n_frames, reply)
+            # Truncate the last reply so that the history is resynced, not just reused.
+            heard = reply if i < len(user_pcms) - 1 else reply[:2]
+            sess.transition_playing_to_listening(spoken_prefix=heard, triggered_by_yield=False)
+            expected.append((expected[-1] if expected else 0) + n_frames)
+            held.append(sess.trace_tokens().count(AUDIO_PAD_ID))
+    finally:
+        engine.decode_tokens = original_decode
+    return {
+        "pass": literal_pads == 0 and held == expected,
+        "turns": len(user_pcms),
+        "literal_pad_decodes": literal_pads,
+        "audio_positions_expected": expected,
+        "audio_positions_in_kv": held,
+    }
 
 
 def _greedy_or_sample_generate(
@@ -904,50 +1027,18 @@ def evaluate_streaming_replay(
         if category == "idle" and evt_id == EVT_LISTENING:
             idle_clips.append(pcm)
 
-        hist_turns = [
-            HistoryTurn(
-                user_text=h.get("user_text"),
-                user_audio_n_tokens=h.get("user_audio_n_tokens"),
-                user_audio_path=h.get("user_audio_path"),
-                ai_text=h.get("ai_text") or "",
-                evt_id=int(h["evt_id"]) if h.get("evt_id") is not None else EVT_LISTENING,
-                ai_action_id=int(h["ai_action_id"]) if h.get("ai_action_id") is not None else None,
-            )
-            for h in (rec.get("history") or [])
-        ]
-        # Note: if history has raw audio turns, use text fallback only when DuplexSession.start()
-        # is called; for audio-history turns, decode via _decode_prefix_with_audio and open span.
-        sess = DuplexSession(
-            engine=engine,
-            system_text=rec.get("system_text") or "",
-            history=hist_turns,
-            cfg=SessionConfig(
-                decision_bias=dict(decision_bias),
-                speech_onset_confirm_ticks=speech_onset_confirm_ticks,
-                speak_confirm_ticks=speak_confirm_ticks,
-                yield_confirm_ticks=yield_confirm_ticks,
-            ),
-            seed=3000 + idx,
+        cfg = SessionConfig(
+            decision_bias=dict(decision_bias),
+            speech_onset_confirm_ticks=speech_onset_confirm_ticks,
+            speak_confirm_ticks=speak_confirm_ticks,
+            yield_confirm_ticks=yield_confirm_ticks,
         )
-        has_audio_hist = any(h.user_text is None and h.user_audio_path for h in hist_turns)
-        if has_audio_hist:
-            engine.reset()
-            _decode_prefix_with_audio(engine, sess.prompt, sess.system_text, rec.get("history") or [], v09_root)
-            sess._turn_start = engine.checkpoint()
-            sess._open_span(evt_id)
-            sess.playing = (evt_id == EVT_PLAYING)
-        else:
-            sess.start()
-            if evt_id == EVT_PLAYING:
-                sess.playing = True
-                sess._open_new_turn(EVT_PLAYING)
-
+        history = rec.get("history") or []
+        system_text = rec.get("system_text") or ""
+        chunks = _step_chunks(pcm)
+        sess = _prime_session(engine, system_text, history, v09_root, evt_id == EVT_PLAYING, cfg, 3000 + idx)
         ticks: list[int] = []
-        n_chunks = max(1, (pcm.size + step_samples - 1) // step_samples)
-        for t_idx in range(n_chunks):
-            chunk = pcm[t_idx * step_samples : (t_idx + 1) * step_samples]
-            if chunk.size < step_samples:
-                chunk = np.concatenate([chunk, np.zeros(step_samples - chunk.size, dtype=np.float32)])
+        for chunk in chunks:
             res = sess.step_audio(chunk, auto=True)
             if res is None:
                 continue
@@ -956,21 +1047,13 @@ def evaluate_streaming_replay(
                 break
             if evt_id == EVT_PLAYING and res.decision == ACT_YIELD:
                 break
+        latched = (
+            _playback_speech_confirmed(ticks, speech_onset_confirm_ticks)
+            if evt_id == EVT_PLAYING
+            else sess.speech_seen_in_span
+        )
 
-        if evt_id == EVT_LISTENING:
-            if ACT_SPEAK in ticks:
-                pred_act = ACT_SPEAK
-            elif ACT_LISTEN in ticks:
-                pred_act = ACT_LISTEN
-            else:
-                pred_act = ticks[-1] if ticks else ACT_IDLE
-        else:
-            if ACT_YIELD in ticks:
-                pred_act = ACT_YIELD
-            elif ACT_LISTEN in ticks:
-                pred_act = ACT_LISTEN
-            else:
-                pred_act = ticks[-1] if ticks else ACT_IDLE
+        pred_act = _confirmed_action(evt_id, ticks, latched)
 
         y_true.append(true_act)
         y_pred.append(pred_act)
@@ -1122,37 +1205,14 @@ def _collect_val_streaming_trajectories(
         if category == "idle" and evt_id == EVT_LISTENING:
             val_idle_clips.append(pcm)
 
-        hist_turns = [
-            HistoryTurn(
-                user_text=h.get("user_text"),
-                user_audio_n_tokens=h.get("user_audio_n_tokens"),
-                user_audio_path=h.get("user_audio_path"),
-                ai_text=h.get("ai_text") or "",
-                evt_id=int(h["evt_id"]) if h.get("evt_id") is not None else EVT_LISTENING,
-                ai_action_id=int(h["ai_action_id"]) if h.get("ai_action_id") is not None else None,
-            )
-            for h in (rec.get("history") or [])
-        ]
-        sess = DuplexSession(engine=engine, system_text=rec.get("system_text") or "", history=hist_turns, seed=6000 + idx)
-        has_audio_hist = any(h.user_text is None and h.user_audio_path for h in hist_turns)
-        if has_audio_hist:
-            engine.reset()
-            _decode_prefix_with_audio(engine, sess.prompt, sess.system_text, rec.get("history") or [], v09_root)
-            sess._turn_start = engine.checkpoint()
-            sess._open_span(evt_id)
-            sess.playing = (evt_id == EVT_PLAYING)
-        else:
-            sess.start()
-            if evt_id == EVT_PLAYING:
-                sess.playing = True
-                sess._open_new_turn(EVT_PLAYING)
-
+        history = rec.get("history") or []
+        system_text = rec.get("system_text") or ""
+        chunks = _step_chunks(pcm)
         tick_logits: list[dict[int, float]] = []
-        n_chunks = max(1, (pcm.size + step_samples - 1) // step_samples)
-        for t_idx in range(n_chunks):
-            chunk = pcm[t_idx * step_samples : (t_idx + 1) * step_samples]
-            if chunk.size < step_samples:
-                chunk = np.concatenate([chunk, np.zeros(step_samples - chunk.size, dtype=np.float32)])
+        sess = _prime_session(
+            engine, system_text, history, v09_root, evt_id == EVT_PLAYING, SessionConfig(), 6000 + idx
+        )
+        for chunk in chunks:
             # Force ACT_LISTEN so every 240ms tick is probed without dropping or early-stopping.
             res = sess.step_audio(chunk, force_decision=ACT_LISTEN, auto=False)
             if res is not None:
@@ -1192,6 +1252,89 @@ def _collect_val_streaming_trajectories(
     return trajectories, ambient_tick_logits
 
 
+def _run_streaming_fsm(
+    raw_decisions: Iterable[int],
+    evt_id: int,
+    speech_onset_confirm_ticks: int,
+    speak_confirm_ticks: int,
+    yield_confirm_ticks: int,
+    fallback_ticks: int = 10,
+) -> tuple[list[int], bool]:
+    """Apply `DuplexSession.step_audio` hysteresis to raw per-tick picks; stop at SPEAK / YIELD.
+
+    Returns the per-tick decisions and whether the runtime would have confirmed user speech.
+    """
+    ticks: list[int] = []
+    speech_seen = False
+    post_idle = 0
+    onset_streak = 0
+    speak_streak = 0
+    yield_streak = 0
+
+    for best_id in raw_decisions:
+        if evt_id == EVT_PLAYING:
+            if best_id == ACT_YIELD:
+                yield_streak += 1
+                if yield_streak >= yield_confirm_ticks:
+                    ticks.append(ACT_YIELD)
+                    break
+                ticks.append(ACT_LISTEN)
+            else:
+                yield_streak = 0
+                ticks.append(best_id)
+        else:
+            if best_id == ACT_LISTEN:
+                speak_streak = 0
+                onset_streak += 1
+                if onset_streak >= speech_onset_confirm_ticks:
+                    speech_seen = True
+                post_idle = 0
+                ticks.append(ACT_LISTEN)
+            elif best_id == ACT_IDLE:
+                speak_streak = 0
+                onset_streak = 0
+                if not speech_seen:
+                    ticks.append(ACT_IDLE)
+                else:
+                    post_idle += 1
+                    if post_idle >= fallback_ticks:
+                        ticks.append(ACT_SPEAK)
+                        break
+                    ticks.append(ACT_LISTEN)
+            else:  # ACT_SPEAK
+                onset_streak = 0
+                speak_streak += 1
+                if speak_streak >= speak_confirm_ticks:
+                    ticks.append(ACT_SPEAK)
+                    break
+                post_idle = 0
+                ticks.append(ACT_LISTEN)
+    if evt_id == EVT_PLAYING:
+        speech_seen = _playback_speech_confirmed(ticks, speech_onset_confirm_ticks)
+    return ticks, speech_seen
+
+
+def _playback_speech_confirmed(ticks: Sequence[int], speech_onset_confirm_ticks: int) -> bool:
+    """The runtime confirms playback speech after consecutive non-IDLE ticks or a confirmed YIELD."""
+    run = 0
+    for tick in ticks:
+        run = 0 if tick == ACT_IDLE else run + 1
+        if tick == ACT_YIELD or run >= max(1, speech_onset_confirm_ticks):
+            return True
+    return False
+
+
+def _confirmed_action(evt_id: int, ticks: Sequence[int], speech_latched: bool) -> int:
+    """Score a clip by what the FSM committed to, not by any single tick.
+
+    An unconfirmed onset blip is dropped by the next IDLE, so it counts as IDLE.
+    """
+    turn_change = ACT_YIELD if evt_id == EVT_PLAYING else ACT_SPEAK
+    if turn_change in ticks:
+        return turn_change
+    return ACT_LISTEN if speech_latched else ACT_IDLE
+
+
 def simulate_streaming_fsm_on_trajectories(
     trajectories: Sequence[dict[str, Any]],
     ambient_tick_logits: Sequence[dict[int, float]],
@@ -1217,66 +1360,17 @@ def simulate_streaming_fsm_on_trajectories(
         evt_id = int(traj["evt_id"])
         true_act = int(traj["action_id"])
         category = str(traj.get("category", ""))
-        ticks: list[int] = []
+        ticks, speech_latched = _run_streaming_fsm(
+            (pick_decision(lg, PLAYING_ALLOWED if evt_id == EVT_PLAYING else USER_TURN_ALLOWED, decision_bias)
+             for lg in traj["tick_logits"]),
+            evt_id,
+            speech_onset_confirm_ticks=speech_onset_confirm_ticks,
+            speak_confirm_ticks=speak_confirm_ticks,
+            yield_confirm_ticks=yield_confirm_ticks,
+            fallback_ticks=fallback_ticks,
+        )
 
-        speech_seen = False
-        post_idle = 0
-        onset_streak = 0
-        speak_streak = 0
-        yield_streak = 0
-
-        for lg in traj["tick_logits"]:
-            allowed = PLAYING_ALLOWED if evt_id == EVT_PLAYING else USER_TURN_ALLOWED
-            best_id = allowed[0]
-            best_val = -float("inf")
-            for tid in allowed:
-                v = float(lg[tid]) + float(decision_bias.get(tid, 0.0))
-                if v > best_val:
-                    best_val = v
-                    best_id = tid
-
-            if evt_id == EVT_PLAYING:
-                if best_id == ACT_YIELD:
-                    yield_streak += 1
-                    if yield_streak >= yield_confirm_ticks:
-                        ticks.append(ACT_YIELD)
-                        break
-                    ticks.append(ACT_LISTEN)
-                else:
-                    yield_streak = 0
-                    ticks.append(best_id)
-            else:
-                if best_id == ACT_LISTEN:
-                    speak_streak = 0
-                    onset_streak += 1
-                    if onset_streak >= speech_onset_confirm_ticks:
-                        speech_seen = True
-                    post_idle = 0
-                    ticks.append(ACT_LISTEN)
-                elif best_id == ACT_IDLE:
-                    speak_streak = 0
-                    onset_streak = 0
-                    if not speech_seen:
-                        ticks.append(ACT_IDLE)
-                    else:
-                        post_idle += 1
-                        if post_idle >= fallback_ticks:
-                            ticks.append(ACT_SPEAK)
-                            break
-                        ticks.append(ACT_LISTEN)
-                else:  # ACT_SPEAK
-                    onset_streak = 0
-                    speak_streak += 1
-                    if speak_streak >= speak_confirm_ticks:
-                        ticks.append(ACT_SPEAK)
-                        break
-                    post_idle = 0
-                    ticks.append(ACT_LISTEN)
-
-        if evt_id == EVT_LISTENING:
-            pred_act = ACT_SPEAK if ACT_SPEAK in ticks else (ACT_LISTEN if ACT_LISTEN in ticks else (ticks[-1] if ticks else ACT_IDLE))
-        else:
-            pred_act = ACT_YIELD if ACT_YIELD in ticks else (ACT_LISTEN if ACT_LISTEN in ticks else (ticks[-1] if ticks else ACT_IDLE))
+        pred_act = _confirmed_action(evt_id, ticks, speech_latched)
 
         y_true.append(true_act)
         y_pred.append(pred_act)
@@ -1404,7 +1498,7 @@ def grid_search_streaming_params(
                 bias = {ACT_SPEAK: 0.0, ACT_LISTEN: 0.0, ACT_IDLE: b_idle, ACT_YIELD: b_yield}
                 sim = simulate_streaming_fsm_on_trajectories(
                     p_trajs, (), bias,
-                    speech_onset_confirm_ticks=1, speak_confirm_ticks=1, yield_confirm_ticks=yield_k,
+                    speech_onset_confirm_ticks=best_l_params[1], speak_confirm_ticks=1, yield_confirm_ticks=yield_k,
                 )
                 g = sim["gate2_5"]
                 y_rec = float(g["yield_recall"])
@@ -1508,12 +1602,24 @@ def run_gate2(args: argparse.Namespace) -> dict[str, Any]:
             speak_confirm_ticks=speak_k,
             yield_confirm_ticks=yield_k,
         )
+        utterances = [
+            r
+            for r in eval_records
+            if r.get("audio_path") and r.get("evt_id") == EVT_LISTENING and r.get("action_id") == ACT_SPEAK
+        ]
+        multi_turn = check_multi_turn_audio_history(
+            eng,
+            [_load_pcm_16k_floored(V09_ROOT / r["audio_path"], seed=4000 + i) for i, r in enumerate(utterances[:3])],
+            cfg=SessionConfig(decision_bias=dict(bias_int), speak_confirm_ticks=speak_k),
+        )
         return {
             "mode": "gate2",
             "model": str(args.model),
             "mmproj": str(args.mmproj),
             "val_calibration": val_report,
             **eval_report,
+            "multi_turn_audio_history": multi_turn,
+            "gate2_pass": bool(eval_report["gate2_pass"] and multi_turn["pass"]),
         }
 
 

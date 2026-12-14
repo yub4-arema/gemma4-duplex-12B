@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import re
 from typing import Any, Callable, Protocol, Sequence
 
@@ -102,6 +102,31 @@ class GenerateResult:
     stopped_reason: str = "eog"
 
 
+@dataclass
+class _CachedAudio:
+    """Raw frames of one history turn, kept until ASR text replaces it."""
+
+    # Why not key on `id(turn)` alone: the strong reference keeps that id from being recycled.
+    turn: HistoryTurn
+    audio_id: int
+    frames: list[np.ndarray]
+
+
+@dataclass
+class _LiveState:
+    """What a text turn has to put back after borrowing the KV cache."""
+
+    playing: bool
+    pending_reply: bool
+    frames: list[np.ndarray]
+    heard: bool
+    onset_idx: int | None
+    speech_run: int
+    speech_confirmed: bool
+    idle_run: int
+    yield_streak: int
+
+
 _CLAUSE_PUNCT_RE = re.compile(r"[、。！？!?]$")
 
 
@@ -144,8 +169,10 @@ class DuplexSession:
         self._rng = np.random.default_rng(seed)
 
         self.system_text: str = system_text
-        self.history: list[HistoryTurn] = list(history or [])
+        self._history_audio: dict[int, _CachedAudio] = {}
+        self.history = list(history or [])
         self.playing: bool = False
+        self.committed_turn_id: int | None = None
 
         self.speech_seen_in_span: bool = False
         self.post_speech_idle_ticks: int = 0
@@ -155,6 +182,10 @@ class DuplexSession:
         self._listen_onset_streak: int = 0
         self._speak_streak: int = 0
         self._yield_streak: int = 0
+        self._playing_speech_run: int = 0
+        self._playing_speech_confirmed: bool = False
+        self._playing_idle_run: int = 0
+        self._yield_awaiting_stop: bool = False
 
         self._turn_start: int = 0
         self._audio_pos: int = 0
@@ -164,10 +195,53 @@ class DuplexSession:
         self._active_span_tokens: int = 0
 
         self._kv_tokens: list[Any] = []
-        self._history_audio_frames: dict[int, list[np.ndarray]] = {}
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames: list[np.ndarray] = []
         self._playing_frames: list[np.ndarray] = []
+
+    @property
+    def history(self) -> list[HistoryTurn]:
+        return self._history
+
+    @history.setter
+    def history(self, turns: Sequence[HistoryTurn]) -> None:
+        """Adopt a new history; audio turns whose frames this session never heard lose their audio."""
+        self._history = [self._replayable(t) for t in turns]
+        live = {id(t) for t in self._history}
+        self._history_audio = {k: v for k, v in self._history_audio.items() if k in live}
+
+    def _cached_audio(self, turn: HistoryTurn) -> _CachedAudio | None:
+        record = self._history_audio.get(id(turn))
+        return record if record is not None and record.turn is turn else None
+
+    def _replayable(self, turn: HistoryTurn) -> HistoryTurn:
+        # Why not keep the frame count: without frames it renders as literal `AUDIO_PAD_ID` text.
+        if turn.user_text is None and turn.user_audio_n_tokens is not None and self._cached_audio(turn) is None:
+            return replace(turn, user_text="", user_audio_n_tokens=None)
+        return turn
+
+    def _commit_turn(self, turn: HistoryTurn) -> None:
+        """Append a finished turn, taking over the audio of the span it was heard in."""
+        self.committed_turn_id = None
+        if turn.user_text is None and self._listening_frames:
+            frames = [f.copy() for f in self._listening_frames]
+            self._history_audio[id(turn)] = _CachedAudio(turn, self._current_span_id, frames)
+            self.committed_turn_id = self._current_span_id
+        self.history.append(self._replayable(turn))
+
+    def _replace_turn(self, idx: int, updated: HistoryTurn) -> None:
+        old = self.history[idx]
+        record = self._cached_audio(old)
+        self._history_audio.pop(id(old), None)
+        if record is not None and updated.user_text is None:
+            self._history_audio[id(updated)] = _CachedAudio(updated, record.audio_id, record.frames)
+        self.history[idx] = updated
+
+    def listening_pcm(self) -> np.ndarray:
+        """Return the audio of the current user utterance, excluding dropped and playback-time audio."""
+        if not self._listening_frames:
+            return np.zeros(0, dtype=np.float32)
+        return np.concatenate(self._listening_frames)
 
     def trace_tokens(self) -> list[int]:
         """Return KV token IDs substituting `AUDIO_PAD_ID` for audio frame entries (for tests)."""
@@ -240,7 +314,7 @@ class DuplexSession:
 
     def _sync_history_prefix(self) -> int:
         """Sync KV cache to `system_text + history`, preserving live audio embeddings when present."""
-        if not any(id(t) in self._history_audio_frames for t in self.history):
+        if not any(self._cached_audio(t) for t in self.history):
             prefix = self.prompt.build_prefix_ids(self.system_text, self.history, max_span=self._max_audio_span())
             return self._sync_prefix(prefix)
 
@@ -249,11 +323,11 @@ class DuplexSession:
         sys_ids = self.prompt.build_prefix_ids(self.system_text, [], max_span=max_span)
         segments: list[tuple[str, Any]] = [("tokens", sys_ids)]
         for turn in self.history:
-            frames = self._history_audio_frames.get(id(turn))
-            if turn.user_text is None and frames is not None:
+            record = self._cached_audio(turn)
+            if turn.user_text is None and record is not None:
                 open_ids = self.prompt.build_audio_turn_open_ids(turn.evt_id)
                 segments.append(("tokens", open_ids[:-1]))  # `<|turn>user\n<EVT>\n`
-                segments.append(("audio", (turn.evt_id, frames)))
+                segments.append(("audio", (record.audio_id, record.frames)))
                 segments.append(("tokens", [EOA_ID, TURN_END, *self.prompt.nl_ids]))
             else:
                 turn_prefix = self.prompt.build_prefix_ids("", [turn], max_span=max_span)
@@ -292,7 +366,7 @@ class DuplexSession:
                 seg_idx += 1
                 seg_offset = 0
             else:
-                _evt_id, frames = payload
+                audio_id, frames = payload
                 n_frames = len(frames)
                 n_splits = (n_frames - 1) // max_span if n_frames > 0 else 0
                 expected_len = 1 + n_frames + 2 * n_splits  # BOA + frames + splits*(EOA, BOA)
@@ -313,7 +387,7 @@ class DuplexSession:
                             pos += 2
                             active = 0
                         cur = self._kv_tokens[pos]
-                        if not (isinstance(cur, tuple) and cur[0] == "audio" and cur[2] == idx):
+                        if cur != ("audio", audio_id, idx):
                             matched = False
                             break
                         pos += 1
@@ -336,9 +410,8 @@ class DuplexSession:
                     self._decode_tokens(rem, compute_last_logits=False)
                 seg_offset = 0
             else:
-                _evt_id, frames = payload
-                self._span_seq += 1
-                self._current_span_id = self._span_seq
+                audio_id, frames = payload
+                self._current_span_id = audio_id
                 self._span_audio_total = 0
                 self._active_span_tokens = 0
                 self.engine.open_audio_span([BOA_ID])
@@ -351,34 +424,54 @@ class DuplexSession:
     def _trim_history_if_needed(self) -> None:
         while self.engine.cur_pos > self.cfg.ctx_soft_limit and len(self.history) > 2:
             dropped = self.history.pop(0)
-            self._history_audio_frames.pop(id(dropped), None)
+            self._history_audio.pop(id(dropped), None)
             self._sync_history_prefix()
 
-    def start(self) -> None:
-        """Reset KV cache, decode system + history prefix, and open initial listening span."""
+    def start(self, playing: bool = False) -> None:
+        """Reset KV cache, decode system + history, and open the first listening (or playing) span."""
         self.engine.reset()
         self._kv_tokens.clear()
-        self._history_audio_frames.clear()
+        # Re-adopt so that turns appended in place are checked for missing audio too.
+        self.history = self.history
+        self.committed_turn_id = None
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
-        self._playing_frames.clear()
-        self.playing = False
+        self.playing = bool(playing)
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
         self._listen_onset_streak = 0
         self._speak_streak = 0
-        self._yield_streak = 0
+        self._reset_playing_speech()
+        self._yield_followup_pending = False
+
+        self._sync_history_prefix()
+        self._turn_start = self.engine.checkpoint()
+        self._open_span(EVT_PLAYING if self.playing else EVT_LISTENING)
+
+    def _reset_playing_speech(self) -> None:
+        self._playing_frames.clear()
         self.speech_seen_in_playing_span = False
         self.playing_speech_onset_idx = None
-        self._yield_followup_pending = False
-        self._listen_onset_streak = 0
-        self._speak_streak = 0
+        self._playing_speech_run = 0
+        self._playing_speech_confirmed = False
+        self._playing_idle_run = 0
         self._yield_streak = 0
+        self._yield_awaiting_stop = False
 
-        prefix = self.prompt.build_prefix_ids(self.system_text, self.history, max_span=self._max_audio_span())
-        self._decode_tokens(prefix, compute_last_logits=False)
-        self._turn_start = self.engine.checkpoint()
-        self._open_span(EVT_LISTENING)
+    def _note_playing_idle(self) -> None:
+        self._yield_streak = 0
+        self._playing_speech_run = 0
+        self._playing_idle_run += 1
+
+    def _note_playing_speech(self, pre_len: int) -> None:
+        """Record a non-idle playback tick; it counts as speech only after the onset confirmation."""
+        self.speech_seen_in_playing_span = True
+        if self.playing_speech_onset_idx is None:
+            self.playing_speech_onset_idx = pre_len
+        self._playing_idle_run = 0
+        self._playing_speech_run += 1
+        if self._playing_speech_run >= max(1, int(self.cfg.speech_onset_confirm_ticks)):
+            self._playing_speech_confirmed = True
 
     def _open_new_turn(self, evt_id: int) -> None:
         self._trim_history_if_needed()
@@ -412,6 +505,12 @@ class DuplexSession:
         self._last_saved_audio_tokens = saved_audio_tokens
         return dec, raw_dec, summary
 
+    def _resume_span_after_probe(self) -> None:
+        """Rewind the transient probe tail so the audio span accepts further frames."""
+        self._rollback(self._audio_pos)
+        self.engine.in_audio_span = True
+        self.engine.audio_span_tokens = self._last_saved_audio_tokens
+
     def step_audio(
         self,
         pcm_chunk: np.ndarray,
@@ -419,11 +518,16 @@ class DuplexSession:
         auto: bool = True,
     ) -> ProbeResult | None:
         """Append 16 kHz PCM into the active audio span and evaluate turn-taking FSM rules."""
-        if not self.engine.in_audio_span:
+        resume_yield = self.playing and self._yield_awaiting_stop
+        if not self.engine.in_audio_span and not resume_yield:
             raise RuntimeError("Audio span is closed; open a turn before stepping audio")
         frames, self._pending_pcm = _to_floor_frames(pcm_chunk, self._pending_pcm, self._rng)
         if not frames:
             return None
+        if resume_yield:
+            # The user keeps talking until the client confirms the stop: keep listening to them.
+            self._resume_span_after_probe()
+            self._yield_awaiting_stop = False
 
         evt_id = EVT_PLAYING if self.playing else EVT_LISTENING
         if self.playing:
@@ -441,30 +545,22 @@ class DuplexSession:
         self._yield_followup_pending = False
 
         if self.playing:
-            if dec == ACT_LISTEN:
+            if dec == ACT_IDLE:
+                self._note_playing_idle()
+                self._resume_span_after_probe()
+            elif dec == ACT_LISTEN:
                 self._yield_streak = 0
-                self.speech_seen_in_playing_span = True
-                if self.playing_speech_onset_idx is None:
-                    self.playing_speech_onset_idx = pre_len
-                self._rollback(self._audio_pos)
-                self.engine.in_audio_span = True
-                self.engine.audio_span_tokens = self._last_saved_audio_tokens
-            elif dec == ACT_IDLE:
-                self._yield_streak = 0
-                self._rollback(self._audio_pos)
-                self.engine.in_audio_span = True
-                self.engine.audio_span_tokens = self._last_saved_audio_tokens
+                self._note_playing_speech(pre_len)
+                self._resume_span_after_probe()
             elif dec == ACT_YIELD:
                 self._yield_streak += 1
-                self.speech_seen_in_playing_span = True
-                if self.playing_speech_onset_idx is None:
-                    self.playing_speech_onset_idx = pre_len
+                self._note_playing_speech(pre_len)
                 if self._yield_streak < max(1, int(self.cfg.yield_confirm_ticks)):
-                    self._rollback(self._audio_pos)
-                    self.engine.in_audio_span = True
-                    self.engine.audio_span_tokens = self._last_saved_audio_tokens
+                    self._resume_span_after_probe()
                     return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
                 self._yield_streak = 0
+                self._playing_speech_confirmed = True
+                self._yield_awaiting_stop = True
             return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
         # EVT_LISTENING state machine
@@ -474,9 +570,7 @@ class DuplexSession:
             if self._listen_onset_streak >= max(1, int(self.cfg.speech_onset_confirm_ticks)):
                 self.speech_seen_in_span = True
             self.post_speech_idle_ticks = 0
-            self._rollback(self._audio_pos)
-            self.engine.in_audio_span = True
-            self.engine.audio_span_tokens = self._last_saved_audio_tokens
+            self._resume_span_after_probe()
             return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
         if dec == ACT_IDLE:
@@ -498,9 +592,7 @@ class DuplexSession:
                     fallback_speak=True,
                     audio_tokens_in_turn=audio_tokens,
                 )
-            self._rollback(self._audio_pos)
-            self.engine.in_audio_span = True
-            self.engine.audio_span_tokens = self._last_saved_audio_tokens
+            self._resume_span_after_probe()
             return ProbeResult(ACT_LISTEN, raw_dec, summary, dropped_idle=False, audio_tokens_in_turn=audio_tokens)
 
         # ACT_SPEAK: require consecutive ticks if speak_confirm_ticks > 1; otherwise leave probe tail in KV.
@@ -508,9 +600,7 @@ class DuplexSession:
         self._speak_streak += 1
         if self._speak_streak < max(1, int(self.cfg.speak_confirm_ticks)):
             self.post_speech_idle_ticks = 0
-            self._rollback(self._audio_pos)
-            self.engine.in_audio_span = True
-            self.engine.audio_span_tokens = self._last_saved_audio_tokens
+            self._resume_span_after_probe()
             return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
         self._speak_streak = 0
         self.post_speech_idle_ticks = 0
@@ -527,6 +617,7 @@ class DuplexSession:
         saved_span_id = self._current_span_id
         saved_audio_total = self._span_audio_total
         saved_active_tokens = self._active_span_tokens
+        saved_engine_tokens = self.engine.audio_span_tokens
 
         self._span_seq += 1
         self._current_span_id = self._span_seq
@@ -539,23 +630,27 @@ class DuplexSession:
 
         dec = pick_decision(self.engine.get_last_logits(), PLAYING_ALLOWED, self.cfg.decision_bias)
         self._rollback(gen_pos)
+        self.engine.audio_span_tokens = saved_engine_tokens
         self._current_span_id = saved_span_id
         self._span_audio_total = saved_audio_total
         self._active_span_tokens = saved_active_tokens
 
-        if dec == ACT_YIELD:
-            self.speech_seen_in_playing_span = True
-            if self.playing_speech_onset_idx is None:
-                self.playing_speech_onset_idx = pre_len
-            onset = max(0, (self.playing_speech_onset_idx or 0) - self.cfg.playing_carryover_preroll_frames)
-            carry = np.concatenate(self._playing_frames[onset:]) if self._playing_frames[onset:] else None
-            return True, carry
+        if dec == ACT_IDLE:
+            self._note_playing_idle()
+            return False, None
 
-        if dec == ACT_LISTEN:
-            self.speech_seen_in_playing_span = True
-            if self.playing_speech_onset_idx is None:
-                self.playing_speech_onset_idx = pre_len
-        return False, None
+        self._note_playing_speech(pre_len)
+        if dec != ACT_YIELD:
+            self._yield_streak = 0
+            return False, None
+        self._yield_streak += 1
+        if self._yield_streak < max(1, int(self.cfg.yield_confirm_ticks)):
+            return False, None
+        self._yield_streak = 0
+        self._playing_speech_confirmed = True
+        onset = max(0, (self.playing_speech_onset_idx or 0) - self.cfg.playing_carryover_preroll_frames)
+        carry = np.concatenate(self._playing_frames[onset:]) if self._playing_frames[onset:] else None
+        return True, carry
 
     def _generate_tokens_loop(
         self,
@@ -659,9 +754,7 @@ class DuplexSession:
         """Decode `ACT_SPEAK (12)` (P0-1) and sample reply text with optional P0-3 probes."""
         if self.engine.in_audio_span:
             raise RuntimeError("Audio span must be closed at probe tail before calling generate_reply()")
-        self._playing_frames.clear()
-        self.speech_seen_in_playing_span = False
-        self.playing_speech_onset_idx = None
+        self._reset_playing_speech()
         self._decode_tokens([ACT_SPEAK], compute_last_logits=True)
         return self._generate_tokens_loop(on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm)
 
@@ -673,6 +766,11 @@ class DuplexSession:
         initial_playing_pcm: np.ndarray | None = None,
     ) -> None:
         """Commit completed turn to history and open `EVT_PLAYING` audio monitoring."""
+        if self.engine.in_audio_span:
+            # No reply was probed for this span: drop it, and history replays the turn's audio.
+            self._rollback(self._turn_start)
+        # Audio that arrived while the reply was being generated belongs to this playback.
+        heard_in_generation = [] if self.playing else list(self._playing_frames)
         turn = HistoryTurn(
             user_text=user_turn_text,
             user_audio_n_tokens=user_audio_n_tokens,
@@ -680,15 +778,14 @@ class DuplexSession:
             evt_id=EVT_LISTENING,
             ai_action_id=ACT_SPEAK if user_turn_text is None else None,
         )
-        self.history.append(turn)
-        if user_turn_text is None and self._listening_frames:
-            self._history_audio_frames[id(turn)] = [f.copy() for f in self._listening_frames]
+        self._commit_turn(turn)
         self.playing = True
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
         self._listen_onset_streak = 0
         self._speak_streak = 0
         self._yield_streak = 0
+        self._yield_awaiting_stop = False
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
         if (
@@ -703,26 +800,27 @@ class DuplexSession:
             self._open_span(EVT_PLAYING)
         else:
             self._open_new_turn(EVT_PLAYING)
+        self._push_frames(heard_in_generation)
         if initial_playing_pcm is not None and initial_playing_pcm.size > 0:
             new_f, self._pending_pcm = _to_floor_frames(initial_playing_pcm, self._pending_pcm, self._rng)
-            if new_f and not self._playing_frames:
-                self._playing_frames.extend(new_f)
-            if new_f:
-                self._push_frames(new_f)
+            self._playing_frames.extend(new_f)
+            self._push_frames(new_f)
 
     def replace_last_user_audio_with_asr(self, asr_text: str) -> bool:
         """Substitute the latest audio-placeholder history turn with finished CPU ASR text."""
         for idx in range(len(self.history) - 1, -1, -1):
             turn = self.history[idx]
             if turn.user_text is None and turn.user_audio_n_tokens is not None:
-                self._history_audio_frames.pop(id(turn), None)
-                self.history[idx] = HistoryTurn(
-                    user_text=asr_text,
-                    user_audio_n_tokens=turn.user_audio_n_tokens,
-                    ai_text=turn.ai_text,
-                    evt_id=turn.evt_id,
-                    ai_action_id=turn.ai_action_id,
-                )
+                self._replace_turn(idx, replace(turn, user_text=asr_text))
+                return True
+        return False
+
+    def replace_user_audio_with_asr(self, turn_id: int, asr_text: str) -> bool:
+        """Substitute ASR text into the turn reported as `committed_turn_id`, if it is still there."""
+        for idx, turn in enumerate(self.history):
+            record = self._cached_audio(turn)
+            if record is not None and record.audio_id == turn_id:
+                self._replace_turn(idx, replace(turn, user_text=asr_text))
                 return True
         return False
 
@@ -733,22 +831,18 @@ class DuplexSession:
         interrupted_user_text: str | None = None,
         interrupted_user_audio_n_tokens: int | None = None,
     ) -> int:
-        """Return to `EVT_LISTENING`, committing `spoken_prefix` and replaying carryover PCM."""
+        """Return to `EVT_LISTENING`, committing `spoken_prefix` and replaying carryover PCM.
+
+        A repeated stop while already listening (no interrupted turn given) changes nothing.
+        """
+        if not self.playing and interrupted_user_text is None and interrupted_user_audio_n_tokens is None:
+            return 0
         unchanged_audio_history = False
         if self.playing and self.history:
             last = self.history[-1]
             unchanged_audio_history = (last.user_text is None and spoken_prefix == last.ai_text)
-            updated = HistoryTurn(
-                user_text=last.user_text,
-                user_audio_n_tokens=last.user_audio_n_tokens,
-                ai_text=spoken_prefix,
-                evt_id=last.evt_id,
-                ai_action_id=last.ai_action_id,
-            )
-            if id(last) in self._history_audio_frames:
-                self._history_audio_frames[id(updated)] = self._history_audio_frames.pop(id(last))
-            self.history[-1] = updated
-        elif not self.playing and (interrupted_user_text is not None or interrupted_user_audio_n_tokens is not None):
+            self._replace_turn(len(self.history) - 1, replace(last, ai_text=spoken_prefix))
+        elif not self.playing:
             turn = HistoryTurn(
                 user_text=interrupted_user_text,
                 user_audio_n_tokens=interrupted_user_audio_n_tokens,
@@ -756,9 +850,7 @@ class DuplexSession:
                 evt_id=EVT_LISTENING,
                 ai_action_id=ACT_SPEAK if interrupted_user_text is None else None,
             )
-            if interrupted_user_text is None and self._listening_frames:
-                self._history_audio_frames[id(turn)] = [f.copy() for f in self._listening_frames]
-            self.history.append(turn)
+            self._commit_turn(turn)
         self.playing = False
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
@@ -774,11 +866,14 @@ class DuplexSession:
             start_idx = max(0, onset - self.cfg.playing_carryover_preroll_frames)
             carry_frames = [f.copy() for f in self._playing_frames[start_idx:]]
 
-        self._playing_frames.clear()
-        self.speech_seen_in_playing_span = False
-        self.playing_speech_onset_idx = None
+        # An unconfirmed blip followed by a whole fallback window of silence is replayed, not speech.
+        # Why not expire it on the first idle tick: a recent blip may be the start of the next utterance.
+        heard_speech = self._playing_speech_confirmed or (
+            self._playing_idle_run < self.cfg.post_speech_idle_fallback_ticks
+        )
+        self._reset_playing_speech()
         self._yield_followup_pending = bool(triggered_by_yield)
-        if triggered_by_yield or carry_frames:
+        if triggered_by_yield or (carry_frames and heard_speech):
             self.speech_seen_in_span = True
 
         if unchanged_audio_history and self.engine.cur_pos <= self.cfg.ctx_soft_limit:
@@ -791,18 +886,59 @@ class DuplexSession:
             return self._push_frames(carry_frames)
         return 0
 
+    def _suspend_live_state(self) -> _LiveState | None:
+        """Snapshot the live span (or the reply waiting on it) that a text turn is about to roll back."""
+        pending_reply = not self.engine.in_audio_span and not self.playing and bool(self._listening_frames)
+        if not (self.engine.in_audio_span or self.playing or pending_reply):
+            return None
+        return _LiveState(
+            playing=self.playing,
+            pending_reply=pending_reply,
+            frames=list(self._playing_frames if self.playing else self._listening_frames),
+            heard=self.speech_seen_in_playing_span,
+            onset_idx=self.playing_speech_onset_idx,
+            speech_run=self._playing_speech_run,
+            speech_confirmed=self._playing_speech_confirmed,
+            idle_run=self._playing_idle_run,
+            yield_streak=self._yield_streak,
+        )
+
+    def _restore_live_state(self, live: _LiveState) -> None:
+        arrived = list(self._playing_frames)
+        frames = live.frames + arrived
+        self._sync_history_prefix()
+        self._open_new_turn(EVT_PLAYING if live.playing else EVT_LISTENING)
+        self._push_frames(frames)
+        if live.playing:
+            self._playing_frames = frames
+            self.speech_seen_in_playing_span = live.heard
+            self.playing_speech_onset_idx = live.onset_idx
+            self._playing_speech_run = live.speech_run
+            self._playing_speech_confirmed = live.speech_confirmed
+            self._playing_idle_run = live.idle_run
+            self._yield_streak = live.yield_streak
+            return
+        self._listening_frames = frames
+        if live.pending_reply:
+            self._close_span_with_tail(self.prompt.build_probe_tail_ids(), compute_last_logits=False)
+
     def generate_text_turn(
         self,
         user_text: str,
         on_clause: Callable[[str], None] | None = None,
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
     ) -> GenerateResult:
-        """Handle a Tofulive text prompt (comment/Thinker) safely with `parse_special=False`."""
+        """Handle a Tofulive text prompt (comment/Thinker) safely with `parse_special=False`.
+
+        The live audio stream resumes afterwards; the text turn itself is not added to history.
+        """
+        live = self._suspend_live_state()
         self._sync_history_prefix()
         self._turn_start = self.engine.checkpoint()
         open_ids = self.prompt.build_text_turn_open_ids(user_text)
         self._decode_tokens(open_ids, compute_last_logits=True)
-        self._playing_frames.clear()
-        self.speech_seen_in_playing_span = False
-        self.playing_speech_onset_idx = None
-        return self._generate_tokens_loop(on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm)
+        self._reset_playing_speech()
+        result = self._generate_tokens_loop(on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm)
+        if live is not None:
+            self._restore_live_state(live)
+        return result

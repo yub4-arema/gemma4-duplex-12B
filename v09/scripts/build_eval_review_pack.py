@@ -26,9 +26,9 @@ for p in (V09_SRC, Path(__file__).resolve().parent):
         sys.path.insert(0, str(p))
 
 from eval_gates import (  # noqa: E402
-    _decode_prefix_with_audio,
     _load_pcm_16k_floored,
     _pad_to_frame,
+    _prime_session,
 )
 from tofu_duplex import audio_dsp as dsp  # noqa: E402
 from tofu_duplex.llama_engine import EngineConfig, Gemma4AudioEngine  # noqa: E402
@@ -42,7 +42,6 @@ from tofu_duplex.protocol import (  # noqa: E402
     EVT_LISTENING,
     EVT_PLAYING,
     STEP_FRAMES,
-    HistoryTurn,
 )
 from tofu_duplex.session import DuplexSession, SessionConfig  # noqa: E402
 
@@ -207,37 +206,13 @@ def evaluate_curated_samples(
         dsp.save_wav_pcm16(wav_out, pcm)
         pcm_padded = _pad_to_frame(pcm)
 
-        hist_turns = [
-            HistoryTurn(
-                user_text=h.get("user_text"),
-                user_audio_n_tokens=h.get("user_audio_n_tokens"),
-                user_audio_path=h.get("user_audio_path"),
-                ai_text=h.get("ai_text") or "",
-                evt_id=int(h["evt_id"]) if h.get("evt_id") is not None else EVT_LISTENING,
-                ai_action_id=int(h["ai_action_id"]) if h.get("ai_action_id") is not None else None,
-            )
-            for h in (rec.get("history") or [])
-        ]
-
-        sess = DuplexSession(
-            engine=engine,
-            system_text=str(rec.get("system_text") or ""),
-            history=hist_turns,
-            cfg=cfg,
-            seed=8000 + idx,
-        )
-        has_audio_hist = any(h.user_text is None and h.user_audio_path for h in hist_turns)
-        if has_audio_hist:
-            engine.reset()
-            _decode_prefix_with_audio(engine, sess.prompt, sess.system_text, rec.get("history") or [], v09_root)
-            sess._turn_start = engine.checkpoint()
-            sess._open_span(evt_id)
-            sess.playing = (evt_id == EVT_PLAYING)
+        system_text = str(rec.get("system_text") or "")
+        history = rec.get("history") or []
+        if evt_id == EVT_PLAYING and not history:
+            sess = DuplexSession(engine=engine, system_text=system_text, cfg=cfg, seed=8000 + idx)
+            sess.start(playing=True)
         else:
-            sess.start()
-            if evt_id == EVT_PLAYING:
-                sess.playing = True
-                sess._open_new_turn(EVT_PLAYING)
+            sess = _prime_session(engine, system_text, history, v09_root, evt_id == EVT_PLAYING, cfg, 8000 + idx)
 
         ticks: list[int] = []
         reply_text = ""
