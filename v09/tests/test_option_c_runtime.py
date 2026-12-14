@@ -348,6 +348,34 @@ def test_non_finite_hidden_states_never_start_a_reply(readout: Path) -> None:
     assert result is not None and result.decision != ACT_SPEAK
 
 
+def test_non_finite_scores_after_speech_keep_listening_and_do_not_linger(readout: Path) -> None:
+    engine = OptionCEngine()
+    session = _session(
+        engine, readout, speech_onset_confirm_ticks=1, speak_confirm_ticks=1, logit_ema_alpha_listening=0.5
+    )
+    session.step_audio(level_pcm(ACT_LISTEN))
+    engine.nonfinite = True
+    for i in range(session.cfg.post_speech_idle_fallback_ticks + 2):
+        r = session.step_audio(level_pcm(ACT_IDLE, i))
+        assert r is not None
+        assert (r.decision, r.dropped_idle, r.fallback_speak, r.logits_summary) == (ACT_LISTEN, False, False, {})
+    engine.nonfinite = False
+    r = session.step_audio(level_pcm(ACT_SPEAK))
+    assert r is not None and r.decision == ACT_SPEAK
+
+
+def test_non_finite_scores_during_playback_do_not_yield(readout: Path) -> None:
+    engine = OptionCEngine()
+    session = _session(engine, readout, yield_confirm_ticks=1, logit_ema_alpha_playing=0.5)
+    session.enter_playing(user_turn_text="や", user_audio_n_tokens=None, ai_text="よ")
+    engine.nonfinite = True
+    r = session.step_audio(level_pcm(ACT_YIELD))
+    assert r is not None and (r.decision, r.logits_summary) == (ACT_IDLE, {})
+    engine.nonfinite = False
+    r = session.step_audio(level_pcm(ACT_YIELD, 1))
+    assert r is not None and r.decision == ACT_YIELD
+
+
 def test_exported_torch_probe_matches_numpy(tmp_path: Path) -> None:
     """Runs only where torch is installed; the runtime venv has none."""
     torch = pytest.importorskip("torch")
@@ -615,6 +643,18 @@ def test_control_token_mode_uses_the_same_bias_and_ema_rules() -> None:
     assert q.logits_summary[ACT_LISTEN] == 0.0
 
 
+def test_control_token_mode_ignores_non_finite_logits_and_recovers() -> None:
+    engine = _ScriptedLogitsEngine()
+    session = DuplexSession(engine, cfg=SessionConfig(logit_ema_alpha_listening=0.5))
+    session.start()
+    engine.scripts.extend([_logits(third=float("nan")), _logits(third=4.0)])
+    bad = session.step_audio(level_pcm(ACT_SPEAK))
+    good = session.step_audio(level_pcm(ACT_SPEAK, 1))
+    assert bad is not None and good is not None
+    assert (bad.decision, bad.dropped_idle) == (ACT_IDLE, True)
+    assert good.decision == ACT_SPEAK
+
+
 def test_control_token_defaults_leave_logits_untouched() -> None:
     cfg = SessionConfig()
     assert (cfg.listening_bias, cfg.playing_bias) == (None, None)
@@ -713,6 +753,15 @@ def test_in_generation_yield_needs_consecutive_probes(readout: Path, confirm: in
     assert [len(b) for b in engine.audio_blocks()] == [6, confirm * 6]
     follow = session.step_audio(level_pcm(ACT_IDLE))
     assert follow is not None and follow.decision != ACT_IDLE and not follow.dropped_idle
+    _assert_native_kv(session, engine)
+
+
+def test_in_generation_probe_with_non_finite_scores_does_not_interrupt(readout: Path) -> None:
+    session, engine = _sealed(readout, yield_confirm_ticks=1)
+    engine.say(REPLY)
+    engine.nonfinite = True
+    result = session.generate_reply(pop_incoming_pcm=_once(level_pcm(ACT_YIELD)))
+    assert (result.interrupted, result.text) == (False, REPLY)
     _assert_native_kv(session, engine)
 
 
