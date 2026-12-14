@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
 import sys
@@ -538,12 +539,20 @@ def test_real_gemma4_vocab_bijection_and_injection_guard() -> None:
         assert {9, 10, 11, 12, 14, 15, 105, 106, BOA_ID}.isdisjoint(inj)
 
 
-def test_llama_bindings_expose_embedding_helpers() -> None:
-    from tofu_duplex.llama_engine import Gemma4AudioEngine, LlamaBindings
+def test_engine_exposes_embedding_helpers() -> None:
+    from tofu_duplex.llama_engine import Gemma4AudioEngine
 
+    assert hasattr(Gemma4AudioEngine, "set_embeddings")
+    assert hasattr(Gemma4AudioEngine, "get_last_embeddings")
+
+
+def test_llama_bindings_expose_embedding_helpers() -> None:
+    from tofu_duplex.llama_engine import LlamaBindings, default_llama_cpp_dir
+
+    library = default_llama_cpp_dir() / ("llama.dll" if os.name == "nt" else "libllama.so")
+    if not library.exists():
+        pytest.skip(f"llama.cpp shared library not present: {library}")
     bindings = LlamaBindings(load_mtmd=False)
     assert hasattr(bindings.llama, "llama_set_embeddings")
     assert hasattr(bindings.llama, "llama_get_embeddings_ith")
     assert hasattr(bindings.llama, "llama_model_n_embd")
-    assert hasattr(Gemma4AudioEngine, "set_embeddings")
-    assert hasattr(Gemma4AudioEngine, "get_last_embeddings")
