@@ -20,6 +20,7 @@ for p in (V09_SRC, V09_SCRIPTS, V09_TRAIN):
         sys.path.insert(0, str(p))
 
 import eval_gates  # noqa: E402
+import build_eval_review_pack  # noqa: E402
 import merge_and_quantize  # noqa: E402
 from tofu_duplex.protocol import (  # noqa: E402
     ACT_IDLE,
@@ -39,7 +40,11 @@ from tofu_duplex.protocol import (  # noqa: E402
 
 def test_clean_room_imports_eval_and_merge() -> None:
     forbidden = {"tofu_llm", "v08", "v08_1"}
-    for path in (V09_SCRIPTS / "eval_gates.py", V09_TRAIN / "merge_and_quantize.py"):
+    for path in (
+        V09_SCRIPTS / "eval_gates.py",
+        V09_SCRIPTS / "build_eval_review_pack.py",
+        V09_TRAIN / "merge_and_quantize.py",
+    ):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -460,3 +465,44 @@ def test_streaming_val_calibration_selects_hysteresis_and_bias() -> None:
     assert g25["ambient_false_fire_per_min"] == 0.0
     assert g25["yield_recall"] == 1.0
     assert g25["playing_listen_passthrough_rate"] == 1.0
+
+
+def test_build_eval_review_pack_outputs_and_zip(tmp_path: Path) -> None:
+    pack_dir = tmp_path / "pack"
+    audio_dir = pack_dir / "audio"
+    audio_dir.mkdir(parents=True)
+    _write_wav_16k(audio_dir / "s1.wav", 16000)
+
+    rows = [
+        {
+            "id": "s1",
+            "category": "common_voice_ja",
+            "subtype": "headset_clean",
+            "evt": "EVT_LISTENING",
+            "true_action": "ACT_SPEAK",
+            "pred_action": "ACT_SPEAK",
+            "pass": True,
+            "ticks": ["ACT_LISTEN", "ACT_SPEAK"],
+            "duration_ms": 1000.0,
+            "history": [{"user_text": "こんにちは", "ai_text": "やあ！"}],
+            "heard_text": "今日の天気は？",
+            "full_text": "今日の天気は？",
+            "reply_text": "[motion:smile] いい天気ですよ！",
+            "forced_reply_preview": False,
+            "hyp_raw": "今日の天気は",
+            "hyp_duplex": "いい天気",
+            "cer_raw": 0.0,
+            "cer_duplex": 0.8,
+            "audio_rel": "audio/s1.wav",
+        }
+    ]
+    (pack_dir / "conversations.jsonl").write_text(json.dumps(rows[0], ensure_ascii=False) + "\n", encoding="utf-8")
+    build_eval_review_pack.write_review_html(rows, pack_dir / "review.html")
+    build_eval_review_pack.write_conversations_md(rows, None, pack_dir / "conversations.md")
+    build_eval_review_pack.write_review_prompt_md(len(rows), pack_dir / "REVIEW_PROMPT.md")
+    zip_path = tmp_path / "out_for_gemini.zip"
+    n_files, size_mb = build_eval_review_pack.build_review_zip(pack_dir, zip_path)
+    assert n_files == 5
+    assert size_mb > 0.0
+    assert "./audio/s1.wav" in (pack_dir / "review.html").read_text(encoding="utf-8")
+    assert "[motion:smile]" in (pack_dir / "conversations.md").read_text(encoding="utf-8")
