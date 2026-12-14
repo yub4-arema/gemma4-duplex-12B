@@ -3,7 +3,10 @@
 Exposes:
 - `GET /health`: readiness, decision mode, model metadata, and tokenizer bijection status.
 - `POST /v1/judge`: Tofulive text turns (comment / manual / topic / Thinker memo) via `DuplexSession.generate_text_turn`.
-- `WS /v1/duplex`: continuous 16 kHz PCM streaming, 240 ms probe decisions, clause streaming, P0-3 `ACT_YIELD` barge-in, `playback.stopped` (`spokenPrefix`), and non-blocking async CPU ASR (`transcript.ready`).
+- `WS /v1/duplex`: continuous 16 kHz PCM streaming, 240 ms probe decisions, clause streaming, P0-3 `ACT_YIELD` barge-in, `playback.started` / `playback.stopped` (`spokenPrefix`), and non-blocking async CPU ASR (`transcript.ready`).
+
+A voice reply carries `utterance_id` (`clause`, `reply.done`, `transcript.ready`) and is played back under
+`playback_id = "u<utterance_id>"`; a text turn is played back under the id its `playback.started` names.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import io
+import itertools
 import json
 from pathlib import Path
 import threading
@@ -242,12 +246,16 @@ def create_app(
         deferred: deque[Any] = deque()  # received during generation, handled after it
         recv_task: asyncio.Task[Any] | None = None
         yield_sent = False
+        playback_id: str | None = None  # what the client is playing while the session is `playing`
+        utterance_ids = itertools.count(1)
 
         async def _send_json(payload: dict[str, Any]) -> None:
             async with ws_send_lock:
                 await websocket.send_text(json.dumps(payload, ensure_ascii=False))
 
-        async def _run_async_asr(audio_arr: np.ndarray, turn: asyncio.Future[int | None]) -> None:
+        async def _run_async_asr(
+            audio_arr: np.ndarray, turn: asyncio.Future[int | None], utterance_id: int
+        ) -> None:
             assert runtime.asr_fn is not None
             loop = asyncio.get_running_loop()
             try:
@@ -263,14 +271,16 @@ def create_app(
                         return turn_id is not None and runtime.session.replace_user_audio_with_asr(turn_id, clean)
 
                 replaced = await asyncio.to_thread(_replace)
-                await _send_json({"type": "transcript.ready", "text": clean, "replaced": replaced})
+                await _send_json(
+                    {"type": "transcript.ready", "text": clean, "replaced": replaced, "utterance_id": utterance_id}
+                )
             except Exception as exc:
                 await _send_json({"type": "asr.error", "message": str(exc)})
 
-        def _spawn_asr(audio_arr: np.ndarray, turn: asyncio.Future[int | None]) -> None:
+        def _spawn_asr(audio_arr: np.ndarray, turn: asyncio.Future[int | None], utterance_id: int) -> None:
             if runtime.asr_fn is None or audio_arr.size == 0:
                 return
-            task = asyncio.create_task(_run_async_asr(audio_arr, turn))
+            task = asyncio.create_task(_run_async_asr(audio_arr, turn, utterance_id))
             active_asr_tasks.add(task)
             task.add_done_callback(active_asr_tasks.discard)
 
@@ -317,9 +327,10 @@ def create_app(
             return await job
 
         async def _reply(audio_tokens: int, utt_arr: np.ndarray) -> None:
-            nonlocal pcm_buf, yield_sent
+            nonlocal pcm_buf, yield_sent, playback_id
             turn: asyncio.Future[int | None] = asyncio.get_running_loop().create_future()
-            _spawn_asr(utt_arr, turn)
+            utterance_id = next(utterance_ids)
+            _spawn_asr(utt_arr, turn, utterance_id)
             clauses: list[str] = []
 
             def _generate_sync() -> tuple[Any, int | None]:
@@ -362,11 +373,27 @@ def create_app(
             if any(m.get("type") == "websocket.disconnect" for m in deferred):
                 raise WebSocketDisconnect()
             if gen_res.interrupted:
-                await _send_json({"type": "yield", "reason": "in_gen_barge_in", "text": gen_res.text})
+                playback_id = None
+                await _send_json(
+                    {
+                        "type": "yield",
+                        "reason": "in_gen_barge_in",
+                        "text": gen_res.text,
+                        "utterance_id": utterance_id,
+                    }
+                )
                 return
+            playback_id = f"u{utterance_id}"
             for c_idx, clause in enumerate(clauses):
-                await _send_json({"type": "clause", "index": c_idx, "text": clause})
-            await _send_json({"type": "reply.done", "text": gen_res.text, "stopped_reason": gen_res.stopped_reason})
+                await _send_json({"type": "clause", "index": c_idx, "text": clause, "utterance_id": utterance_id})
+            await _send_json(
+                {
+                    "type": "reply.done",
+                    "text": gen_res.text,
+                    "stopped_reason": gen_res.stopped_reason,
+                    "utterance_id": utterance_id,
+                }
+            )
 
         try:
             while True:
@@ -392,6 +419,7 @@ def create_app(
                         await asyncio.to_thread(_start_sess)
                         pcm_buf = np.zeros(0, dtype=np.float32)
                         yield_sent = False
+                        playback_id = None
                         await _send_json(
                             {
                                 "type": "session.ready",
@@ -400,7 +428,36 @@ def create_app(
                                 "pcm_format": pcm_format,
                             }
                         )
+                    elif mtype == "playback.started":
+                        # A text turn (`/v1/judge`) is about to be heard: listen over it, so it can be yielded.
+                        user_text = str(data.get("userText") or data.get("user_text") or "")
+                        ai_text = str(data.get("text") or "")
+                        wanted = str(data.get("playback_id") or "")
+
+                        def _announce() -> bool:
+                            with runtime.kv_lock:
+                                assert runtime.session is not None
+                                # Why not enter playback over the user's speech: it would be dropped unanswered.
+                                if runtime.session.playing or runtime.session.speech_seen_in_span:
+                                    return False
+                                runtime.session.enter_playing(
+                                    user_turn_text=user_text, user_audio_n_tokens=None, ai_text=ai_text
+                                )
+                                return True
+
+                        accepted = await asyncio.to_thread(_announce)
+                        if accepted:
+                            playback_id = wanted or None
+                            yield_sent = False
+                        await _send_json(
+                            {"type": "playback.accepted" if accepted else "playback.rejected", "playback_id": wanted}
+                        )
                     elif mtype == "playback.stopped":
+                        stopped_id = str(data.get("playback_id") or "")
+                        if stopped_id and stopped_id != playback_id:
+                            # A stop for a playback that is already over must not end the current one.
+                            await _send_json({"type": "listening.resumed", "carryover_tokens": 0})
+                            continue
                         spoken = str(data.get("spokenPrefix") or data.get("spoken_prefix") or "")
                         by_yield = bool(data.get("triggeredByYield") or data.get("triggered_by_yield") or False)
 
@@ -414,6 +471,7 @@ def create_app(
 
                         carry_toks = await asyncio.to_thread(_resume)
                         yield_sent = False
+                        playback_id = None
                         await _send_json({"type": "listening.resumed", "carryover_tokens": carry_toks})
                     continue
 
@@ -455,7 +513,9 @@ def create_app(
                         # The session keeps listening until `playback.stopped`; ask for the stop once.
                         if not yield_sent:
                             yield_sent = True
-                            await _send_json({"type": "yield", "reason": "playing_barge_in"})
+                            await _send_json(
+                                {"type": "yield", "reason": "playing_barge_in", "playback_id": playback_id}
+                            )
                     elif (not is_playing) and probe_res.decision == ACT_SPEAK:
                         await _reply(probe_res.audio_tokens_in_turn, utt_arr)
         except WebSocketDisconnect:
