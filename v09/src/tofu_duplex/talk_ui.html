@@ -312,7 +312,8 @@ async function connect() {
     ctx.createMediaStreamSource(mic).connect(node);
     node.connect(ctx.destination);  // silent output; keeps the node pulled
     await promptLoaded;
-    ws = new WebSocket(`ws://${location.host}/v1/duplex`);
+    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${wsProto}//${location.host}/v1/duplex`);
     ws.onopen = startSession;
     ws.onmessage = onMessage;
     ws.onclose = disconnect;

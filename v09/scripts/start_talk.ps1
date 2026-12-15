@@ -1,4 +1,4 @@
-﻿# ブラウザで話せる簡易音声会話 (http://127.0.0.1:8083/talk) をまとめて起動する。Ctrl+C で止める。
+﻿# ブラウザで話せる簡易音声会話 (http://localhost:8083/talk) をまとめて起動する。Ctrl+C で止める。
 # speech.cpp の TTS (:8081, GPU)、tofu-duplex (:8083, GPU)、相手の発話を画面に出す文字起こし (:8085, CPU)。
 # すでに動いている :8081 / :8085 はそのまま使い、終了時も止めない。
 # 会話のログと録音は v09\work\talk_logs\<日時> に残る (-LogDir で変更、-NoLog で無効)。
@@ -99,9 +99,9 @@ try {
   Wait-Up "http://127.0.0.1:$Port/health" $duplex "tofu-duplex"
   if (-not (Invoke-RestMethod "http://127.0.0.1:$Port/health").ready) { throw "tofu-duplex が ready になりません" }
 
-  Write-Host "http://127.0.0.1:$Port/talk"
+  Write-Host "http://localhost:$Port/talk"
   if (-not $NoLog) { Write-Host "ログ保存先: $LogDir" }
-  if (-not $NoBrowser) { Start-Process "http://127.0.0.1:$Port/talk" }
+  if (-not $NoBrowser) { Start-Process "http://localhost:$Port/talk" }
   while (-not $duplex.HasExited) { Start-Sleep -Seconds 1 }
 } finally {
   Stop-Tree $duplex
