@@ -813,8 +813,9 @@ def create_app(
 
     @app.websocket("/v1/duplex")
     async def ws_duplex(websocket: WebSocket) -> None:
-        await websocket.accept()
+        # Why before the accept: a client may speak, or look at the session, as soon as it is connected.
         my_turn = await asyncio.to_thread(runtime.take_over)
+        await websocket.accept()
         judge_recoveries = runtime.judge_recoveries
         pcm_format = "int16"
         pcm_stream = PcmStream()
