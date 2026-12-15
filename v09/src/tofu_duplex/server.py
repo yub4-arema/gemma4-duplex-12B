@@ -207,6 +207,10 @@ class ListeningGuard:
         self.heard = False
         self.quiet_run = 0  # silent ticks in a row on the wire; a new span does not restart it
         self.last_silent = True  # whether the tick observed last was silent
+        # Whether the live span holds a voiced tick (its kept lead-in and carried PCM included), and the
+        # last ticks' flags that tell what a dropped span keeps.
+        self.voiced_in_span = False
+        self._recent_voiced: deque[bool] = deque(maxlen=8)
 
     # Why forget `heard` after this many silent ticks while nothing is latched: a noise heard long ago
     # must not keep a later LISTEN on silence from being muted.
@@ -217,15 +221,20 @@ class ListeningGuard:
         self.silent_ticks = 0
         self.voiced_ticks = 0
         self.heard = False
+        self.voiced_in_span = False
+        self._recent_voiced.clear()
 
-    def dropped_span(self) -> None:
-        """The session rewound an idle span: only the silence count restarts.
+    def dropped_span(self, kept_ticks: int = 2) -> None:
+        """The session rewound an idle span: the silence count restarts and the span keeps `kept_ticks` ticks.
 
         Why not `reset`: the tick that starts a speech is often the one dropped, and forgetting it here
         made the voiced run that follows start from zero (`heard` then came a tick late or never).
+        Why the kept ticks count: the 480 ms lead-in stays in the span, and a later LISTEN that latches
+        it must not be muted as if the span held nothing but silence.
         """
         self.silent_ticks = 0
-
+        kept = list(self._recent_voiced)[-kept_ticks:] if kept_ticks > 0 else []
+        self.voiced_in_span = any(kept)
     def pause(self, keep_heard: bool = True) -> None:
         """Playback ended with speech carried over: the span that follows keeps what was heard during it.
 
@@ -245,15 +254,19 @@ class ListeningGuard:
 
     @property
     def silent_before_speech(self) -> bool:
-        """Two silent ticks in a row and nothing heard in this span yet."""
+        """Two silent ticks in a row and no sound at all in this span yet."""
         # Why two: `heard` takes two voiced ticks too, and one quiet tick may be a gap inside an onset.
         # Why not `silent_ticks`: it restarts with every dropped span, so each drop would let a LISTEN out.
-        return self.quiet_run >= 2 and not self.heard
+        # Why `voiced_in_span` too: one voiced tick is a short utterance (`heard` needs two) that the
+        # session may have latched; dropping it would break P0-4.
+        return self.quiet_run >= 2 and not self.heard and not self.voiced_in_span
 
     def observe(self, chunk: np.ndarray) -> bool:
         """Note whether this tick holds sound; return True when it is silent."""
         silent = self._is_silent(chunk)
         self.last_silent = silent
+        self._recent_voiced.append(not silent)
+        self.voiced_in_span = self.voiced_in_span or not silent
         self.voiced_ticks = 0 if silent else self.voiced_ticks + 1
         self.quiet_run = self.quiet_run + 1 if silent else 0
         self.heard = self.heard or self.voiced_ticks >= 2
@@ -279,6 +292,7 @@ class ListeningGuard:
         silent = self.observe(chunk)
         if not playing and not speech_seen and self.quiet_run >= self._HEARD_EXPIRY_TICKS:
             self.heard = False
+            self.voiced_in_span = False
         if playing:
             self.silent_ticks = 0
             if silent and self.cfg.playing_silence_guard:
@@ -1142,7 +1156,7 @@ def create_app(
                             veto_speak=runtime.guard_cfg.hold_speak_on_voice and not guard.last_silent,
                         )
                         if res is not None and res.dropped_idle:
-                            guard.dropped_span()
+                            guard.dropped_span(kept_ticks=session.cfg.idle_lookback_frames // STEP_FRAMES)
                         # A trigger is counted only when it overrode the probe.
                         if res is not None and res.muted:
                             name = "pre_speech_silence"
