@@ -399,19 +399,31 @@ def test_strict_fake_detects_literal_pad_and_foreign_audio() -> None:
 
 
 # ---------------------------------------------------------------------------
-# AST firewall: eval and tests must not steer the session through private state
+# AST firewall: nothing outside `session.py` may steer the session through its private or FSM state
 # ---------------------------------------------------------------------------
+#
+# Scope (AGENTS.md "AST 防火壁の全層適用"): eval scripts, tests and every module of `src/tofu_duplex/` except the
+# one that defines `DuplexSession`. Reading a latch (`session.playing`) is allowed; writing it, or touching a
+# private member in any way, is not. State changes go through the public methods of the session.
 
-_FSM_STATE = frozenset(
-    {"playing", "speech_seen_in_span", "speech_seen_in_playing_span", "post_speech_idle_ticks", "playing_speech_onset_idx"}
-)
+SRC_PACKAGE = V09_ROOT / "src" / "tofu_duplex"
+SESSION_SOURCE = SRC_PACKAGE / "session.py"
+# Public attributes the server legitimately sets: the prompt and the history it is handed by the client.
+_PUBLIC_SETTERS = frozenset({"system_text", "history"})
 _FORBIDDEN_PACKAGES = frozenset({"tofu_llm", "v08", "v08_1"})
+_ATTR_ACCESS_HELPERS = frozenset({"attrgetter", "methodcaller"})
+_DYNAMIC_CODE = frozenset({"exec", "eval", "compile"})
+_DUNDER_BACKDOORS = frozenset({"__dict__", "__setattr__", "__delattr__", "__getattribute__"})
+
+
+def _session_class() -> ast.ClassDef:
+    tree = ast.parse(SESSION_SOURCE.read_text(encoding="utf-8"))
+    return next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "DuplexSession")
 
 
 def _private_session_names() -> frozenset[str]:
     """Every `_name` that `DuplexSession` defines, taken from its source so new ones are covered."""
-    tree = ast.parse((V09_ROOT / "src" / "tofu_duplex" / "session.py").read_text(encoding="utf-8"))
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "DuplexSession")
+    cls = _session_class()
     names = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)}
     names |= {
         n.attr
@@ -421,6 +433,22 @@ def _private_session_names() -> frozenset[str]:
     return frozenset(n for n in names if n.startswith("_") and not n.startswith("__"))
 
 
+def _fsm_state_names() -> frozenset[str]:
+    """Every public attribute `DuplexSession` assigns on itself (latches, counters, config), bar the setters."""
+    names = {
+        n.attr
+        for n in ast.walk(_session_class())
+        if isinstance(n, ast.Attribute)
+        and isinstance(n.value, ast.Name)
+        and n.value.id == "self"
+        and not isinstance(n.ctx, ast.Load)
+    }
+    return frozenset(n for n in names if not n.startswith("_")) - _PUBLIC_SETTERS
+
+
+_FSM_STATE = _fsm_state_names()
+
+
 def _session_bypasses(source: str) -> list[str]:
     private = _private_session_names()
     found: list[str] = []
@@ -428,8 +456,8 @@ def _session_bypasses(source: str) -> list[str]:
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.Attribute):
             own = isinstance(node.value, ast.Name) and node.value.id == "self"
-            if node.attr == "__dict__":
-                found.append(f"{line}: __dict__ access")
+            if node.attr in _DUNDER_BACKDOORS:
+                found.append(f"{line}: {node.attr} access")
             elif not own and node.attr in private:
                 found.append(f"{line}: private member .{node.attr}")
             elif not own and node.attr in _FSM_STATE and not isinstance(node.ctx, ast.Load):
@@ -443,8 +471,14 @@ def _session_bypasses(source: str) -> list[str]:
                     found.append(f"{line}: {name} with a computed name")
                 elif target.value in private or (name in ("setattr", "delattr") and target.value in _FSM_STATE):
                     found.append(f"{line}: {name}({target.value!r})")
+            elif name in _ATTR_ACCESS_HELPERS:
+                names = [a.value for a in node.args if isinstance(a, ast.Constant)]
+                if len(names) != len(node.args) or any(str(n).split(".")[0] in private for n in names):
+                    found.append(f"{line}: {name} reaches a private member or computes the name")
             elif name == "vars" and node.args:
                 found.append(f"{line}: vars() access")
+            elif isinstance(func, ast.Name) and name in _DYNAMIC_CODE:
+                found.append(f"{line}: {name}() builds code at run time")
             elif name in ("import_module", "__import__") and node.args:
                 module = node.args[0]
                 if not isinstance(module, ast.Constant) or str(module.value).split(".")[0] in _FORBIDDEN_PACKAGES:
@@ -455,23 +489,52 @@ def _session_bypasses(source: str) -> list[str]:
     return found
 
 
+def _runtime_modules() -> list[Path]:
+    """Every module of the package except the session itself."""
+    return sorted(p for p in SRC_PACKAGE.rglob("*.py") if p != SESSION_SOURCE and "__pycache__" not in p.parts)
+
+
+def test_firewall_scope_covers_the_server_and_every_non_session_module() -> None:
+    names = {p.name for p in _runtime_modules()}
+    assert {"server.py", "llama_engine.py", "protocol.py", "probe.py", "audio_dsp.py"} <= names
+    assert "session.py" not in names
+    # Latches and counters must be in the written-state set, so renaming one cannot quietly drop it.
+    assert {
+        "playing", "speech_seen_in_span", "speech_seen_in_playing_span", "post_speech_idle_ticks",
+        "playing_speech_onset_idx", "committed_turn_id", "quarantined_turns",
+    } <= _FSM_STATE  # fmt: skip
+    assert not _FSM_STATE & _PUBLIC_SETTERS
+
+
+def test_no_private_session_bypass_in_src_outside_the_session() -> None:
+    """`server.py` and the rest of the runtime may read the latches but never write them or reach privates."""
+    for module in _runtime_modules():
+        assert _session_bypasses(module.read_text(encoding="utf-8")) == [], module.name
+
+
 def test_no_private_session_bypass_in_eval_and_tests() -> None:
-    for script in ("eval_gates.py", "build_eval_review_pack.py"):
-        source = (V09_ROOT / "scripts" / script).read_text(encoding="utf-8")
-        assert _session_bypasses(source) == [], script
+    scripts = sorted((V09_ROOT / "scripts").glob("*.py"))
+    assert {p.name for p in scripts} >= {"eval_gates.py", "build_eval_review_pack.py"}
+    for script in scripts:
+        assert _session_bypasses(script.read_text(encoding="utf-8")) == [], script.name
     private = _private_session_names()
     assert {"_turn_start", "_open_span", "_open_new_turn", "_kv_tokens", "_audio_pos", "_sync_prefix"} <= private
-    # Tests may observe the KV mirror, but may not write private members or call private methods.
+    # Tests may observe the KV mirror, but may not write private members or FSM state, or call private methods.
     for test_file in sorted((V09_ROOT / "tests").glob("*.py")):
         for node in ast.walk(ast.parse(test_file.read_text(encoding="utf-8"))):
             target = node.func if isinstance(node, ast.Call) else node
-            if not isinstance(target, ast.Attribute) or target.attr not in private:
+            if not isinstance(target, ast.Attribute):
                 continue
             if isinstance(target.value, ast.Name) and target.value.id == "self":
                 continue
-            assert not isinstance(node, ast.Call) and isinstance(target.ctx, ast.Load), (
-                f"{test_file.name}:{target.lineno} steers the session through .{target.attr}"
-            )
+            if target.attr in private:
+                assert not isinstance(node, ast.Call) and isinstance(target.ctx, ast.Load), (
+                    f"{test_file.name}:{target.lineno} steers the session through .{target.attr}"
+                )
+            elif target.attr in _FSM_STATE:
+                assert isinstance(target.ctx, ast.Load), (
+                    f"{test_file.name}:{target.lineno} writes the FSM state .{target.attr}"
+                )
 
 
 @pytest.mark.parametrize(
@@ -487,7 +550,90 @@ def test_no_private_session_bypass_in_eval_and_tests() -> None:
         "import tofu_llm.core",
         "from v08_1.scripts import x",
         "importlib.import_module('v08.thing')",
+        # The forms a server step handler could use to rewrite what the session latched.
+        "session.speech_seen_in_span = False",
+        "session.speech_seen_in_playing_span = False",
+        "session.post_speech_idle_ticks += 1",
+        "session.playing_speech_onset_idx: int = 0",
+        "session.quarantined_turns = 0",
+        "session.committed_turn_id = None",
+        "session._drop_idle_span(evt_id)",
+        "a, session.playing = 1, True",
+        "for session.playing in (True,): pass",
+        "del session.speech_seen_in_span",
+        "setattr(session, 'speech_seen_in_span', False)",
+        "delattr(session, 'playing')",
+        "object.__setattr__(session, 'playing', True)",
+        "session.__setattr__('playing', True)",
+        "operator.attrgetter('_turn_start')(session)",
+        "operator.methodcaller('_drop_idle_span', evt)(session)",
+        "eval('session._turn_start')",
+        "exec('session.playing = True')",
+        (
+            "def _step_once():\n"
+            "    res = session.step_audio(chunk, force_decision=force)\n"
+            "    if force == ACT_IDLE and not session.playing:\n"
+            "        session.speech_seen_in_span = False\n"
+            "    return res\n"
+        ),
+        (
+            "async def handler():\n"
+            "    res = session.step_audio(chunk)\n"
+            "    if muted:\n"
+            "        session._drop_idle_span(evt_id)\n"
+            "        res = replace(res, decision=ACT_IDLE)\n"
+        ),
     ],
 )
 def test_firewall_detects_each_bypass_form(snippet: str) -> None:
-    assert _session_bypasses(snippet)
+    assert _session_bypasses(snippet), snippet
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "ready = session.playing or session.speech_seen_in_span",
+        "n = session.post_speech_idle_ticks + (session.playing_speech_onset_idx or 0)",
+        "if session.playing or session.speech_seen_in_span:\n    return False",
+        "x = session.quarantined_turns if session is not None else 0",
+        "return runtime.session.committed_turn_id",
+        "session.system_text = text\nsession.history = turns",
+        "res = session.step_audio(chunk, veto_listen_if_unheard=guard.silent_before_speech)",
+        "session.transition_playing_to_listening(spoken_prefix='', triggered_by_yield=False)",
+        "class Guard:\n    def reset(self):\n        self._levels = []\n        self.heard = False",
+    ],
+)
+def test_firewall_allows_reads_and_public_methods(snippet: str) -> None:
+    """Negative control of the negative controls: the firewall must not forbid what the server needs."""
+    assert _session_bypasses(snippet) == [], snippet
+
+
+def test_firewall_reports_the_line_of_a_server_style_bypass() -> None:
+    source = (
+        "def _step_once():\n"
+        "    res = session.step_audio(chunk)\n"
+        "    if muted:\n"
+        "        session.speech_seen_in_span = False\n"
+        "        session._drop_idle_span(evt_id)\n"
+    )
+    assert _session_bypasses(source) == [
+        "4: writes FSM state .speech_seen_in_span",
+        "5: private member ._drop_idle_span",
+    ]
+
+
+def test_real_server_reads_the_latches_the_firewall_guards() -> None:
+    """The server does read them (`session.playing`, `speech_seen_in_span`), so the scan is not vacuous."""
+    tree = ast.parse((SRC_PACKAGE / "server.py").read_text(encoding="utf-8"))
+    read = {
+        n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load)
+    } & _FSM_STATE
+    assert {"playing", "speech_seen_in_span"} <= read
+
+
+@pytest.mark.parametrize("injected", ("session.speech_seen_in_span = False", "session._drop_idle_span(evt_id)"))
+def test_firewall_catches_a_bypass_injected_into_the_real_server_source(injected: str) -> None:
+    """Mutation check on the real file: the scan must fail on `server.py` itself once a bypass is added."""
+    source = (SRC_PACKAGE / "server.py").read_text(encoding="utf-8")
+    assert _session_bypasses(source) == []
+    assert _session_bypasses(source + "\n" + injected + "\n") != []
