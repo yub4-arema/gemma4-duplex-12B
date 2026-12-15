@@ -1,7 +1,8 @@
 """Regressions for the /talk, reply-streaming, silence-guard and playback-boundary changes.
 
 CPU only: strict fake KV engine, a local stand-in TTS server, and no private session state.
-The `xfail(strict=True)` tests pin defects found by the audit; each turns red once the defect is fixed.
+Every test here must pass: a defect found by an audit is fixed in `src/` and pinned by a plain test, never
+parked as an expected failure.
 """
 
 from __future__ import annotations
@@ -135,10 +136,6 @@ def test_speech_still_running_at_the_end_of_playback_is_answered(onset: int) -> 
         assert seen[-1]["decision"] == ACT_SPEAK and seen[-1]["guard"] == "silence"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="598a87c resets the guard although an unconfirmed run continues (onset >= 2); ae2e297 then drops it",
-)
 def test_speech_straddling_the_end_of_playback_is_not_lost() -> None:
     """S7: one voiced tick before the stop and one after it are a confirmed utterance."""
     engine = _ServerEngine()
@@ -153,10 +150,6 @@ def test_speech_straddling_the_end_of_playback_is_not_lost() -> None:
         assert ACT_SPEAK in [m["decision"] for m in seen]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`confirmed` stays set for the whole playback, so a later 1-tick blip carries the ended backchannel",
-)
 def test_blip_after_an_ended_backchannel_does_not_latch() -> None:
     engine = _ServerEngine()
     app, client = _app(engine, onset=2)
@@ -426,10 +419,6 @@ def test_candidate_sampling_picks_the_same_token(scale: float, temperature: floa
         assert full == fast, seed
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="top_p=1.0: the candidate sum can exceed the total by 1 ulp, which sends it to the candidate path",
-)
 def test_candidate_sampling_with_top_p_one_in_a_peaked_distribution() -> None:
     rng = np.random.default_rng(1)
     pairs = [_both((12.0 * rng.standard_normal(VOCAB)).astype(np.float32), seed, top_p=1.0) for seed in range(200)]
@@ -457,7 +446,6 @@ def test_candidate_sampling_when_every_candidate_is_forbidden_or_not_finite() ->
         assert full == fast
 
 
-@pytest.mark.xfail(strict=True, reason="ties at the 4096th logit inside the nucleus: argpartition keeps any subset")
 def test_candidate_sampling_with_ties_at_the_cut() -> None:
     logits = np.full(VOCAB, -100.0, dtype=np.float32)
     logits[:6000] = 1.0
@@ -465,7 +453,6 @@ def test_candidate_sampling_with_ties_at_the_cut() -> None:
     assert [f for f, _ in pairs] == [c for _, c in pairs]
 
 
-@pytest.mark.xfail(strict=True, reason="top_p=0 disables truncation in the full sort but not among candidates")
 def test_candidate_sampling_with_top_p_zero() -> None:
     logits = np.random.default_rng(1).standard_normal(VOCAB).astype(np.float32)
     pairs = [_both(logits, seed, top_p=0.0) for seed in range(50)]
