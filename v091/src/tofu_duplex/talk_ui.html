@@ -311,6 +311,7 @@ function onMessage(event) {
       break;
     case "error":
       addMessage("error", msg.message);
+      if (slide && msg.image_id === slide.id) clearSlide();  // the model does not see it
       break;
     case "decision":
       if (!(reply && reply.sources.size)) setState(msg.name.replace("ACT_", ""));

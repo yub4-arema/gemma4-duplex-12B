@@ -826,9 +826,13 @@ class DuplexSession:
         n = len(enc.before_ids) + int(enc.n_tokens) + len(enc.after_ids)
         shown = ShownImage(uid, enc, tuple(("image", uid, k, n) for k in range(n)))
         live = self._suspend_live_state()
-        self._shown = shown
+        before, self._shown = self._shown, shown
         if live is not None and not live.playing:
-            self._restore_live_state(live, exact=True)
+            try:
+                self._restore_live_state(live, exact=True)
+            except Exception:
+                self._shown = before  # the caller is told it failed, so the rebuild must not show it
+                raise
         return n
 
     def clear_image(self) -> None:
@@ -839,6 +843,8 @@ class DuplexSession:
         self._shown = None
         stripped = self._strip_history_images()
         if live is not None and (stripped or self._live_image is not None):
+            if live.playing:
+                self._playing_frames.clear()  # in the snapshot; the restore adds only what arrived after it
             self._restore_live_state(live, exact=True)
 
     def _reset_playing_speech(self) -> None:
