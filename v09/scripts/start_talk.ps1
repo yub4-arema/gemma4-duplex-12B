@@ -20,7 +20,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-if (-not $ProbeDir) { $ProbeDir = Join-Path $root "v09\work\probe_bundles\option_c_v3" }
+if (-not $ProbeDir) { $ProbeDir = Join-Path $root "v09\work\probe_bundles\option_c_v4" }
 $python = Join-Path $root ".venv\Scripts\python.exe"
 foreach ($path in $python, $Model, $Mmproj, $ProbeDir, $Speech) {
   if (-not (Test-Path $path)) { throw "見つかりません: $path" }
