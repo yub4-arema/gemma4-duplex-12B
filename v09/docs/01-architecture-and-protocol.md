@@ -45,9 +45,10 @@ Option B / 修正版 Option A を採用する場合、および現行回帰テ�
 ## 3. 2 状態 FSM・前段ゲート・ヒステリシス・P0 修正
 
 1. **軽量 RMS 無音ガード（`server.py` `ListeningGuard`）**:
-   - CPU VAD は未導入で、`server.py` の適応 RMS しきい値（`clamp(直近 30 秒中央値 + 6 dB, -48, -38) dBFS`）による 4 種のガードを実装している（CLI 既定で有効）：
-     - 聴取中：無音が 10 ティック（2.4 秒）連続または聴取スパンが 45 秒上限に達したら強制終了（発話あり＋有音 2 ティックなら `ACT_SPEAK`、なければ `ACT_IDLE`）。
-     - 発話開始前：無音が 2 ティック連続かつ未発話なら、プローブの `ACT_LISTEN` を `ACT_IDLE` 扱いにして発話ラッチも解除（無音 `speaking` 固着防止）。
+   - CPU VAD は未導入で、`server.py` の適応 RMS しきい値（`clamp(直近 30 秒の下位 25 パーセンタイル + 6 dB, -48, -38) dBFS`。環境ノイズ床を基準にするため、話者自身のレベルに追従しない。25 ティック未満は `-48 dBFS` 固定）による 5 種のガードを実装している（CLI 既定で有効）：
+     - 聴取中：無音が 10 ティック（2.4 秒）連続または聴取スパンが 45 秒上限に達したら強制終了（発話あり＋有音 2 ティックなら `ACT_SPEAK`、なければ `ACT_IDLE`）。発話確定済み（`speech_seen_in_span`）のスパンへ強制 `ACT_IDLE` が入っても、ラッチは書き換えず P0-4 のフォールバック経路（下記 4）に乗る。
+     - 発話開始前（`pre_speech_silence`）：無音が 2 ティック連続かつ有音 2 ティックを一度も聞いていないなら、プローブの `ACT_LISTEN` を `ACT_IDLE` として扱う。`server.py` は `step_audio(veto_listen_if_unheard=True)` を渡すだけで、`DuplexSession` 内で `_drop_idle_span` と同じ巻き戻しをする（KV・聴取フレーム・GRU 状態・発話ラッチ・onset 連続数を戻し、直近 480ms だけ再投入するので `audio_tokens_in_turn` は 12 以下）。無音は KV にも履歴の生音声にも残らない。`ListeningGuard` の `quiet_run`（無音が続いた tick 数）と `heard`（有音 2 ティック）はスパンのドロップでは消さず、ターン境界・接続・復旧の `reset()` でだけ消す。未ラッチのまま 4 ティック無音が続いたら `heard` は忘れる。
+     - 発話中の有音 tick の `ACT_SPEAK` 保留（`hold_speak_on_voice`、CLI 既定で有効）：現在の tick が有音ならプローブの `ACT_SPEAK` を 1 ティックだけ `ACT_LISTEN` として保留する（応答遅延は最大 240ms）。保留は連続する `ACT_SPEAK` に対して 1 回だけで、ガードの強制 `ACT_SPEAK`（無音・45 秒上限）は保留しない。
      - 再生中（`playing_silence_guard`）：無音ティックでは `ACT_YIELD` を出さず `ACT_IDLE` 扱い。
      - 生成中（`in_gen_silence_skip`）：生成中に届いた無音では P0-3 プローブを省く。
 2. **非対称ヒステリシス（`LISTENING` / `PLAYING` 共通原則）**:
@@ -59,7 +60,7 @@ Option B / 修正版 Option A を採用する場合、および現行回帰テ�
    - 生成中に新規音声が 240ms 溜まった文節境界（および 8 トークン周期）で `gen_pos` を退避し、一時的に `EVT_PLAYING` プローブで `{LISTEN, YIELD, IDLE}` を判定する。`YIELD` 確定なら生成を中断、`LISTEN/IDLE` なら `rollback(gen_pos)` で生成を継続する。
    - CLI 起動時は `stream_reply=True` となり、生成中に `reply.start` → トークンごとの `reply.delta` → Tofu `sentences.ts` 準拠（1 文目は動作タグ除外 11 文字以降の `、` または `[。！？!?\n]`、2 文目以降は `[。！？!?\n]`）の逐次 `clause` → `reply.done` を配信する。割り込み停止時はクライアントから `playback.stopped` の `spokenPrefix` を受けて履歴を整合させる。
 4. **P0-4（`IDLE` によるユーザー発話消去ガード）**:
-   - 現音声スパン内で発話開始が確定（`speech_seen_in_span == True`）した後は `drop_idle_span(lookback=480ms)` を禁止する。
+   - 現音声スパン内で発話開始が確定（`speech_seen_in_span == True`）した後は `drop_idle_span(lookback=480ms)` を禁止する。`server.py` を含む `DuplexSession` の外側から `speech_seen_in_span` などの FSM 状態・ラッチを書き換えてこの禁止を迂回してはならない（状態変更は `step_audio` の引数など公開メソッド経由）。
    - 発話確定後に `ACT_IDLE` が `post_speech_idle_fallback_ticks`（既定 10 ティック = 2.4 秒）連続したら `ACT_SPEAK` へフォールバックする。
 5. **P0-5（デジタルゼロ排除＆取り込み遅延短縮）**:
    - `Tofu/apps/aituber/tools/audio-capture/AudioCapture.cs` に `--rate 16000 --pad-ms 40` を追加する。
@@ -69,9 +70,12 @@ Option B / 修正版 Option A を採用する場合、および現行回帰テ�
 ### 非同期 ASR・PCM キャリーオーバー・KV 整合
 - **投機的非同期 CPU ASR**: 発話終了時に裏スレッドで CPU `qwen3-asr-1.7b:q6_k` を走らせ、各ジョブに一意なターン ID を紐付けて`transcript.ready` を返す（画面表示用）。モデルの履歴では過去ターンを**生音声のまま保持する**のが既定で、ASR テキストへの置換は `--replace-history-with-asr`（既定 OFF）のときだけ該当ターンに限って行う（実機で過去ターンのテキスト置換と信号系語彙を含むプロンプトが「えっ、何ですか／ノイズ／英語」の逃避ループを起こしたため）。再生中の未確定音声は ASR 入力（`utterance_pcm`）へ混ぜない。
 - **生音声 KV の保護**: 履歴トリムや `enter_playing` 時に音声ターンを `AUDIO_PAD` 平文へ再デコードして音声内容を消失させてはならない。一意な音声 ID で KV スロットとフレームを対応付ける。
-- **PCM キャリーオーバー**: `PLAYING -> LISTENING` 遷移時に、**`YIELD` で停止した場合、または再生終了時点で発話が継続中（`confirmed and play_run > 0`）の場合のみ** onset の 480ms 前（プリロール）から該当 PCM を `LISTENING` へ引き継ぐ。再生中に `IDLE` へ戻って終わった相槌は持ち越さず、持ち越しがない場合は `server.py` 側も `guard.reset()` する。`YIELD` 直後の初回プローブは `{ACT_SPEAK, ACT_LISTEN}` に限定し `IDLE` を禁止する。
+- **PCM キャリーオーバー**: `PLAYING -> LISTENING` 遷移時に、**`YIELD` で停止した場合、または再生終了時点で発話ランが継続中（`play_run > 0`）の場合のみ** onset の 480ms 前（プリロール）から該当 PCM を `LISTENING` へ引き継ぎ、`play_run` を `_listen_onset_streak` へ渡す。ランが `speech_onset_confirm_ticks` に達していた（`confirmed`）場合と `YIELD` ではラッチ（`speech_seen_in_span`）も立てる。再生中に `IDLE` へ戻ったら `play_run` と `confirmed` を戻すので、終わった相槌は持ち越さず、後続の単発 blip でラッチもしない。`server.py` は持ち越し結果で `ListeningGuard` を分ける：ラッチあり→`pause()`（`heard` も維持）、PCM のみ持ち越し（onset 未達）→`pause(keep_heard=False)`（有音ランは維持し、`heard` は忘れる。聴取側 1 ティック目で onset を満たせば発話確定できる）、持ち越しなし→`reset()`。`YIELD` 直後の初回プローブは `{ACT_SPEAK, ACT_LISTEN}` に限定し `IDLE` を禁止する。
 - **LCP KV 再利用**: `n_ctx = 8192` とし、静的システムプロンプト＋不変履歴を KV 上で再利用する。
 - **逃避ターンの検疫**: 返答が「えっ、何ですか」「ノイズ」「英語」「通信状態」「聞き取れ」等の定型逃避（`session.is_escape_reply`）になったターンは履歴にも KV にも残さない（既定 ON、`--no-quarantine-escape` で無効化）。その返答の再生中に聞こえた分（`spokenPrefix`）で直前のターンを書き換えない。
+- **丸コピー検疫**: 返答が直近 3 ターンの AI 返答と、空白・句読点を除いて完全一致、または `difflib.SequenceMatcher` 類似度 0.9 以上（`session.is_repeat_reply`。5 文字未満の相づちは対象外）のとき、逃避ターンと同じ経路（履歴にも KV にも残さず、`quarantined_turns` に加算）で扱う（`SessionConfig.quarantine_repeat_replies`、CLI は `--quarantine-repeat` 既定 ON）。
+- **ターン跨ぎの反復ペナルティ**: 返答のサンプリング（`repeat_penalty`・`presence_penalty`）の窓（`repeat_last_n`）に、KV 末尾の音声以外のテキストトークン（直前の AI 返答を含む）と今回の生成分を入れる（`SessionConfig.cross_turn_repeat_penalty`、既定 ON。公式 `llama-server` と同じ）。返答 1 トークン目から直前の返答が抑制される。
+- **生音声履歴の上限窓**: 生音声のまま保持する過去ターンは直近 `max_audio_history_turns` 個までとし、古いターンは ASR テキストへ置換せずターンごと履歴から外す。`tofu-duplex` サーバの既定は 3（`--max-audio-history-turns`、`0` で無制限）、`SessionConfig` 単体の既定は無制限（`None`）。同様に `quarantine_repeat_replies` も `SessionConfig` 単体の既定は OFF で、サーバ起動時（`SERVING_SESSION_DEFAULTS`）にだけ ON になる。
 - **長時間会話の KV 耐久**: 履歴の生音声は KV に残るため、`ctx_soft_limit = 6400` を超えたら古いターンを `ctx_trim_target = 4800` まで一度にまとめて追い出して 1 回だけ再デコードする（1 ターンずつ追い出すと毎ターン全履歴を再デコードするため）。
 
 ### 将来拡張予約（`v09.2`）
