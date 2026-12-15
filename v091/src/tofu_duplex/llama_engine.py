@@ -20,17 +20,14 @@ from ctypes import (
     c_int8,
     c_int32,
     c_size_t,
-    c_ubyte,
     c_uint32,
     c_void_p,
 )
-from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import sys
-import time
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
@@ -39,19 +36,13 @@ from .protocol import (
     BOA_ID,
     EOA_ID,
     MAX_AUDIO_SPAN_TOKENS,
-    EOI_ID,
-    IMAGE_BOI_ID,
     STEP_FRAMES,
     verify_tokenizer_bijection,
 )
-from .vision import EncodedImage, image_digest
 
 LLAMA_FLASH_ATTN_TYPE_DISABLED = 0
 LLAMA_FLASH_ATTN_TYPE_ENABLED = 1
 GGML_TYPE_Q8_0 = 8
-GEMMA4_IMAGE_MAX_TOKENS = 1120  # mmproj metadata value (llama-server logs it as `original=1120`)
-MTMD_INPUT_CHUNK_TYPE_TEXT = 0
-MTMD_INPUT_CHUNK_TYPE_IMAGE = 1
 MTMD_INPUT_CHUNK_TYPE_AUDIO = 2
 
 
@@ -292,9 +283,6 @@ class LlamaBindings:
         L.llama_get_memory.argtypes = [c_void_p]
         L.llama_get_memory.restype = c_void_p
 
-        L.llama_set_causal_attn.argtypes = [c_void_p, c_bool]
-        L.llama_set_causal_attn.restype = None
-
         L.llama_memory_clear.argtypes = [c_void_p, c_bool]
         L.llama_memory_clear.restype = None
 
@@ -353,24 +341,6 @@ class LlamaBindings:
             c_void_p, c_void_p, POINTER(MtmdInputText), POINTER(c_void_p), c_size_t
         ]
         M.mtmd_tokenize.restype = c_int32
-
-        M.mtmd_support_vision.argtypes = [c_void_p]
-        M.mtmd_support_vision.restype = c_bool
-
-        M.mtmd_decode_use_non_causal.argtypes = [c_void_p, c_void_p]
-        M.mtmd_decode_use_non_causal.restype = c_bool
-
-        M.mtmd_decode_use_mrope.argtypes = [c_void_p]
-        M.mtmd_decode_use_mrope.restype = c_bool
-
-        M.mtmd_bitmap_init.argtypes = [c_uint32, c_uint32, POINTER(c_ubyte)]
-        M.mtmd_bitmap_init.restype = c_void_p
-
-        M.mtmd_input_chunk_get_tokens_text.argtypes = [c_void_p, POINTER(c_size_t)]
-        M.mtmd_input_chunk_get_tokens_text.restype = POINTER(c_int32)
-
-        M.mtmd_input_chunk_get_n_pos.argtypes = [c_void_p]
-        M.mtmd_input_chunk_get_n_pos.restype = c_int32
 
         M.mtmd_encode_chunk.argtypes = [c_void_p, c_void_p]
         M.mtmd_encode_chunk.restype = c_int32
@@ -487,9 +457,6 @@ class EngineConfig:
     kv_q8_0: bool = True
     swa_full: bool = True
     mtmd_use_gpu: bool = True
-    # Cap on image tokens per still (0 = the mmproj default of 1120). A still is decoded with non-causal
-    # attention inside one ubatch, so the effective cap is `min(this, n_ubatch)`, as llama-server does.
-    image_max_tokens: int = 0
     max_audio_span_tokens: int = MAX_AUDIO_SPAN_TOKENS
     require_patched_tokens: bool = True
     # Option C never puts control tokens in the KV, so the stock GGUF needs no check.
@@ -547,8 +514,6 @@ class Gemma4AudioEngine:
         mtmd_params.print_timings = False
         mtmd_params.warmup = False
         mtmd_params.flash_attn_type = cparams.flash_attn_type
-        # Why always set: left at the default, a large still (1120 tokens) would exceed one ubatch and be refused.
-        mtmd_params.image_max_tokens = min(int(cfg.image_max_tokens) or GEMMA4_IMAGE_MAX_TOKENS, int(cfg.n_ubatch))
 
         self.mtmd_ctx = M.mtmd_init_from_file(cfg.mmproj_path.encode("utf-8"), self.model, mtmd_params)
         if not self.mtmd_ctx:
@@ -600,8 +565,6 @@ class Gemma4AudioEngine:
         self.audio_span_tokens: int = 0
         self._pcm_tail = np.zeros(0, dtype=np.float32)
         self._frame_embeddings: list[np.ndarray] = []
-        # (first, end) KV positions of each pushed image's embedding rows, in push order.
-        self._image_spans: list[tuple[int, int]] = []
         self.embeddings_enabled: bool = False
         self._embeddings_auto: bool = False  # enabled by a frame decode, not by `set_embeddings`
 
@@ -644,7 +607,6 @@ class Gemma4AudioEngine:
         self.audio_span_tokens = 0
         self._pcm_tail = np.zeros(0, dtype=np.float32)
         self._frame_embeddings = []
-        self._image_spans = []
 
     def checkpoint(self) -> int:
         return self.cur_pos
@@ -654,18 +616,12 @@ class Gemma4AudioEngine:
             raise ValueError(f"Invalid rollback pos={pos} (cur_pos={self.cur_pos})")
         if pos == self.cur_pos:
             return
-        for first, end in self._image_spans:
-            # Why refuse: the rows of one image attend to each other (non-causal), so a cut inside it would
-            # leave early rows that already saw the removed ones; a cut at `first` would leave a bare `<|image>`.
-            if first <= pos < end:
-                raise ValueError(f"Invalid rollback pos={pos}: inside image rows [{first}, {end})")
         ok = self.lib.llama.llama_memory_seq_rm(self.mem, 0, int(pos), -1)
         if not ok:
             raise RuntimeError(
                 f"llama_memory_seq_rm(seq=0, p0={pos}, p1=-1) failed; verify swa_full=True."
             )
         self.cur_pos = int(pos)
-        self._image_spans = [sp for sp in self._image_spans if sp[1] <= pos]
         # Why also here: a partial frame and the embeddings of rewound frames belong to audio that is gone.
         self._pcm_tail = np.zeros(0, dtype=np.float32)
         self._frame_embeddings = []
@@ -860,133 +816,6 @@ class Gemma4AudioEngine:
         finally:
             M.mtmd_input_chunks_free(chunks)
             M.mtmd_bitmap_free(bmp)
-
-    @contextmanager
-    def _non_causal_attention(self) -> Iterator[None]:
-        """Switch the context to non-causal attention, and always switch back (also on error)."""
-        L = self.lib.llama
-        L.llama_set_causal_attn(self.ctx, False)
-        try:
-            yield
-        finally:
-            L.llama_set_causal_attn(self.ctx, True)
-
-    @property
-    def supports_vision(self) -> bool:
-        """Whether the loaded mmproj has a vision tower (asked lazily: an audio-only mmproj stays usable)."""
-        fn = getattr(self.lib.mtmd, "mtmd_support_vision", None)
-        return bool(fn is not None and self.mtmd_ctx and fn(self.mtmd_ctx))
-
-    @property
-    def image_spans(self) -> tuple[tuple[int, int], ...]:
-        """`(first, end)` KV positions of the embedding rows of every image still in the KV cache."""
-        return tuple(self._image_spans)
-
-    def encode_image(self, rgb: np.ndarray) -> EncodedImage:
-        """Project an `[H, W, 3]` uint8 RGB still into decoder rows. No KV change; `cur_pos` is untouched.
-
-        mtmd resizes the image itself (aspect ratio kept, token count depends on the size).
-        """
-        if not self.supports_vision:
-            raise RuntimeError("Loaded mmproj does not support image input")
-        rgb = np.ascontiguousarray(rgb)
-        if rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
-            raise ValueError(f"Expected uint8 [H, W, 3] RGB, got {rgb.dtype} {rgb.shape}")
-        height, width = int(rgb.shape[0]), int(rgb.shape[1])
-        t0 = time.perf_counter()
-        M = self.lib.mtmd
-        assert M is not None
-        bmp = M.mtmd_bitmap_init(width, height, rgb.ctypes.data_as(POINTER(c_ubyte)))
-        if not bmp:
-            raise RuntimeError("mtmd_bitmap_init failed")
-        chunks = M.mtmd_input_chunks_init()
-        try:
-            inp = MtmdInputText(
-                text=self.media_marker,
-                text_len=len(self.media_marker),
-                add_special=False,
-                parse_special=True,
-            )
-            bmps = (c_void_p * 1)(bmp)
-            rc = int(M.mtmd_tokenize(self.mtmd_ctx, chunks, byref(inp), bmps, 1))
-            if rc != 0:
-                raise RuntimeError(f"mtmd_tokenize(image) failed: rc={rc}")
-
-            before: list[int] = []
-            after: list[int] = []
-            image_chunk = None
-            for i in range(int(M.mtmd_input_chunks_size(chunks))):
-                ch = M.mtmd_input_chunks_get(chunks, i)
-                kind = int(M.mtmd_input_chunk_get_type(ch))
-                if kind == MTMD_INPUT_CHUNK_TYPE_IMAGE:
-                    image_chunk = ch
-                elif kind == MTMD_INPUT_CHUNK_TYPE_TEXT:
-                    n_out = c_size_t(0)
-                    ptr = M.mtmd_input_chunk_get_tokens_text(ch, byref(n_out))
-                    ids = [int(ptr[j]) for j in range(int(n_out.value))]
-                    (after if image_chunk is not None else before).extend(ids)
-            if image_chunk is None:
-                raise RuntimeError("mtmd_tokenize produced no image chunk")
-            # Why strict: the protocol builder hard-codes these two ids; a different mmproj must not slip by.
-            if before != [IMAGE_BOI_ID] or after != [EOI_ID]:
-                raise RuntimeError(f"Unexpected image framing tokens before={before} after={after}")
-            if M.mtmd_decode_use_mrope(self.mtmd_ctx):
-                raise RuntimeError("M-RoPE image positions are not supported by this engine")
-            n_toks = int(M.mtmd_input_chunk_get_n_tokens(image_chunk))
-            if int(M.mtmd_input_chunk_get_n_pos(image_chunk)) != n_toks:
-                raise RuntimeError("Image takes a different number of positions than tokens")
-            if not M.mtmd_decode_use_non_causal(self.mtmd_ctx, image_chunk):
-                raise RuntimeError("Image chunk is causal; this engine only implements the non-causal path")
-            rc = int(M.mtmd_encode_chunk(self.mtmd_ctx, image_chunk))
-            if rc != 0:
-                raise RuntimeError(f"mtmd_encode_chunk(image) failed: rc={rc}")
-            embd_ptr = M.mtmd_get_output_embd(self.mtmd_ctx)
-            if not embd_ptr:
-                raise RuntimeError("mtmd_get_output_embd returned NULL")
-            arr = np.array(np.ctypeslib.as_array(embd_ptr, shape=(n_toks, self.n_embd_inp)), dtype=np.float32, copy=True)
-        finally:
-            M.mtmd_input_chunks_free(chunks)
-            M.mtmd_bitmap_free(bmp)
-        arr.setflags(write=False)
-        return EncodedImage(
-            embd=arr,
-            before_ids=tuple(before),
-            after_ids=tuple(after),
-            width=width,
-            height=height,
-            digest=image_digest(rgb),
-            encode_ms=(time.perf_counter() - t0) * 1000.0,
-        )
-
-    def push_image(self, image: EncodedImage) -> int:
-        """Decode `<|image>` + image rows + `<image|>` at `cur_pos`; returns the KV positions used.
-
-        Call it where text can go (between turn pieces, outside an open audio span). The rows are decoded in
-        one non-causal ubatch; the framing tokens stay causal.
-        """
-        if self.in_audio_span:
-            raise RuntimeError("Cannot push an image inside an open audio span")
-        n = image.n_tokens
-        if n > self.cfg.n_ubatch:
-            raise ValueError(
-                f"Image has {n} tokens but n_ubatch={self.cfg.n_ubatch}: non-causal attention needs one ubatch "
-                f"(raise n_ubatch or set image_max_tokens)"
-            )
-        start = self.cur_pos
-        try:
-            self.decode_tokens(image.before_ids, compute_last_logits=False)
-            first = self.cur_pos
-            with self._non_causal_attention():
-                self.decode_embeddings(image.embd, compute_last_logits=False)
-            end = self.cur_pos
-            self.decode_tokens(image.after_ids, compute_last_logits=False)
-        except BaseException:
-            # Why: never leave a half-pushed image (or rows that did not see all of the image) in the KV cache.
-            self.rollback(start)
-            raise
-        self._image_spans.append((first, end))
-        self._frame_embeddings = []
-        return self.cur_pos - start
 
     def open_audio_span(self, prefix_ids: Sequence[int]) -> int:
         """Decode `prefix_ids` (ending with `BOA_ID`) and open an audio stream span."""

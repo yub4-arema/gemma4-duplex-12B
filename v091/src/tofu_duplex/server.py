@@ -26,8 +26,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
-import binascii
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -38,7 +36,6 @@ import json
 import logging
 from pathlib import Path
 import re
-import struct
 import threading
 import time
 from typing import Any, Callable, Sequence
@@ -46,7 +43,6 @@ import urllib.error
 import urllib.request
 import uuid
 import wave
-import zlib
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -54,7 +50,6 @@ from pydantic import BaseModel, Field
 import numpy as np
 
 from .probe import OptionCProbe, parse_bias
-from .vision import rgb_from_png_bytes
 from .protocol import (
     ACT_IDLE,
     ACT_LISTEN,
@@ -423,22 +418,6 @@ class SessionRecorder:
             logger.warning("recording a TTS reply failed", exc_info=True)
             return None
 
-    def image_png(self, conn: int, image_id: str, data: bytes) -> str | None:
-        """Save one shown image as sent; return its path relative to `log_dir`."""
-        safe = re.sub(r"[^A-Za-z0-9_-]", "_", image_id)[:40] or "image"
-        try:
-            with self._lock:
-                (self.dir / "images").mkdir(exist_ok=True)
-                n = 1
-                while (self.dir / "images" / f"conn{conn}_{n:03d}_{safe}.png").exists():
-                    n += 1
-                name = f"images/conn{conn}_{n:03d}_{safe}.png"
-                (self.dir / name).write_bytes(data)
-            return name
-        except OSError:
-            logger.warning("recording an image failed", exc_info=True)
-            return None
-
     def end_connection(self, conn: int) -> None:
         with self._lock:
             entry = self._wavs.pop(conn, None)
@@ -553,36 +532,6 @@ def make_http_asr(base_url: str, model: str | None = None, timeout: float = 60.0
     return _transcribe
 
 
-# Why these caps: the PNG arrives base64 in one WebSocket message and is decoded in pure NumPy.
-MAX_IMAGE_BYTES = 8 * 1024 * 1024
-MAX_IMAGE_SIDE = 4096
-
-
-def decode_image_message(data: dict[str, Any]) -> tuple[bytes, np.ndarray]:
-    """PNG bytes and RGB pixels of an `image.show` message; `ValueError` for anything unusable."""
-    b64 = data.get("png_base64")
-    if not isinstance(b64, str) or not b64:
-        raise ValueError("png_base64 is missing")
-    if len(b64) > MAX_IMAGE_BYTES * 4 // 3 + 8:
-        raise ValueError(f"image is larger than {MAX_IMAGE_BYTES} bytes")
-    try:
-        png = base64.b64decode(b64, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise ValueError("png_base64 is not base64") from exc
-    if len(png) > MAX_IMAGE_BYTES:
-        raise ValueError(f"image is larger than {MAX_IMAGE_BYTES} bytes")
-    if len(png) < 33 or png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
-        raise ValueError("not a PNG")
-    # Why before decoding: a small file can still inflate to a huge picture.
-    width, height = struct.unpack(">II", png[16:24])
-    if not (0 < width <= MAX_IMAGE_SIDE and 0 < height <= MAX_IMAGE_SIDE):
-        raise ValueError(f"image is {width}x{height}; the long side may be at most {MAX_IMAGE_SIDE}")
-    try:
-        return png, rgb_from_png_bytes(png)
-    except (zlib.error, struct.error, IndexError) as exc:
-        raise ValueError(f"PNG could not be decoded: {exc}") from exc
-
-
 class SessionTaken(WebSocketDisconnect):
     """A newer connection owns the session: the older one may not touch the KV any more."""
 
@@ -670,10 +619,10 @@ class DuplexRuntime:
         text_turns = self.session.text_history()
         try:
             self.session.history = text_turns[-keep:] if keep else []
-            self.session.start(keep_image=True)
+            self.session.start()
         except (RuntimeError, ValueError):
             self.session.history = []
-            self.session.start(keep_image=True)
+            self.session.start()
 
     def run_recovering(self, during: str, work: Callable[[], Any], owner: int) -> tuple[Any, bool]:
         """Run KV work of connection `owner` under the lock; on a failed decode return `(None, True)`.
@@ -1159,56 +1108,6 @@ def create_app(
                                 "pcm_format": pcm_format,
                             }
                         )
-                    elif mtype == "image.show":
-                        image_id = str(data.get("image_id") or "")
-                        if runtime.session is None or not runtime.session.supports_images:
-                            await _send_json({"type": "error", "message": "images are not supported", "image_id": image_id})
-                            continue
-                        try:
-                            png, rgb = await asyncio.to_thread(decode_image_message, data)
-                        except ValueError as exc:
-                            _log("image.rejected", image_id=image_id, reason=str(exc))
-                            await _send_json(
-                                {"type": "error", "message": f"bad image: {exc}", "image_id": image_id}
-                            )
-                            continue
-
-                        def _show() -> tuple[Any, int, float]:
-                            assert runtime.session is not None
-                            t0 = time.perf_counter()
-                            enc = runtime.session.engine.encode_image(rgb)
-                            n_kv = runtime.session.show_image(enc)
-                            return enc, n_kv, (time.perf_counter() - t0) * 1000.0
-
-                        shown, recovered = await asyncio.to_thread(runtime.run_recovering, "image.show", _show, my_turn)
-                        saved = recorder.image_png(conn, image_id, png) if recorder else None
-                        if recovered:
-                            await _recovered("image.show")
-                            _log("image.failed", image_id=image_id, png=saved)
-                            await _send_json({"type": "error", "message": "image failed", "image_id": image_id})
-                            continue
-                        enc, n_kv, ms = shown
-                        _log(
-                            "image.shown",
-                            image_id=image_id,
-                            kv_tokens=n_kv,
-                            ms=round(ms, 1),
-                            width=enc.width,
-                            height=enc.height,
-                            digest=enc.digest,
-                            png=saved,
-                        )
-                        await _send_json({"type": "image.shown", "image_id": image_id, "kv_tokens": n_kv, "ms": round(ms, 1)})
-                    elif mtype == "image.clear":
-                        def _clear() -> None:
-                            assert runtime.session is not None
-                            runtime.session.clear_image()
-
-                        _, recovered = await asyncio.to_thread(runtime.run_recovering, "image.clear", _clear, my_turn)
-                        if recovered:
-                            await _recovered("image.clear")
-                        _log("image.cleared")
-                        await _send_json({"type": "image.cleared"})
                     elif mtype == "playback.started":
                         # A text turn (`/v1/judge`) is about to be heard: listen over it, so it can be yielded.
                         user_text = str(data.get("userText") or data.get("user_text") or "")

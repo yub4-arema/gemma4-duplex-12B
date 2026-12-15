@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import difflib
-import itertools
 import re
 from typing import Any, Callable, Protocol, Sequence
 
@@ -22,11 +21,8 @@ from .protocol import (
     AUDIO_PAD_ID,
     BOA_ID,
     EOA_ID,
-    EOI_ID,
     EVT_LISTENING,
     EVT_PLAYING,
-    IMAGE_BOI_ID,
-    IMAGE_PAD_ID,
     MAX_AUDIO_SPAN_TOKENS,
     PLAYING_ALLOWED,
     STEP_FRAMES,
@@ -37,7 +33,6 @@ from .protocol import (
     PromptBuilder,
     apply_repetition_penalty,
     build_forbidden_gen_ids,
-    find_image_spans,
     has_sentence_repetition_loop,
     has_token_ngram_loop,
     pick_decision,
@@ -109,9 +104,6 @@ class SessionConfig:
     # Why on by default: a reply that dodges the question (`えっ、何ですか`) kept in history teaches the next
     # reply to dodge too; 14 turns in a row were measured without this.
     quarantine_escape_replies: bool = True
-    # Why a cap: one image takes about 400 KV positions, and every later trim or rebuild decodes it again.
-    # The one on display always stays; older ones leave first.
-    max_images: int = 2
     in_gen_probe_token_interval: int = 8
     speech_onset_confirm_ticks: int = 1
     speak_confirm_ticks: int = 1
@@ -157,19 +149,6 @@ class _CachedAudio:
     asr_text: str | None = None
 
 
-@dataclass(eq=False)
-class ShownImage:
-    """One image on display: its encoding plus the unique KV items that stand for its positions.
-
-    Why `uid` and not the pixel digest: the same picture shown twice is two pushes, and a history turn
-    may only claim KV rows that this very push wrote.
-    """
-
-    uid: int
-    enc: Any
-    kv_items: tuple[tuple[str, int, int, int], ...]
-
-
 @dataclass
 class _LiveState:
     """What a text turn has to put back after borrowing the KV cache."""
@@ -182,13 +161,6 @@ class _LiveState:
     speech_run: int
     speech_confirmed: bool
     yield_streak: int
-    # Listening side: an image shown mid-utterance rebuilds the span, and none of this may reset.
-    speech_seen: bool = False
-    post_speech_idle: int = 0
-    listen_onset_streak: int = 0
-    speak_streak: int = 0
-    speak_held: bool = False
-    yield_followup_pending: bool = False
 
 
 _CLAUSE_PUNCT_RE = re.compile(r"[、。！？!?]$")
@@ -373,9 +345,6 @@ class DuplexSession:
 
         self.system_text: str = system_text
         self._history_audio: dict[int, _CachedAudio] = {}
-        self._image_uids = itertools.count(1)
-        self._shown: ShownImage | None = None  # the image on display
-        self._live_image: ShownImage | None = None  # the one in the open listening turn's prefix
         self.history = list(history or [])
         self.playing: bool = False
         self.committed_turn_id: int | None = None
@@ -427,11 +396,6 @@ class DuplexSession:
         return record if record is not None and record.turn is turn else None
 
     def _replayable(self, turn: HistoryTurn) -> HistoryTurn:
-        if turn.user_image_n_tokens is not None and turn.user_image is None:
-            # Why not keep the count: without the pushed rows it renders as literal `IMAGE_PAD_ID` text.
-            turn = replace(turn, user_image_n_tokens=None)
-            if turn.user_text is None and turn.user_audio_n_tokens is None:
-                turn = replace(turn, user_text="")
         # Why not keep the frame count: without frames it renders as literal `AUDIO_PAD_ID` text.
         if turn.user_text is None and turn.user_audio_n_tokens is not None and self._cached_audio(turn) is None:
             return replace(turn, user_text="", user_audio_n_tokens=None)
@@ -440,9 +404,6 @@ class DuplexSession:
     def _commit_turn(self, turn: HistoryTurn) -> None:
         """Append a finished turn, taking over the audio of the span it was heard in."""
         self.committed_turn_id = None
-        if self._live_image is not None:
-            turn = replace(turn, user_image_n_tokens=self._live_image.enc.n_tokens, user_image=self._live_image)
-            self._live_image = None
         if turn.user_text is None and self._listening_frames:
             frames = [f.copy() for f in self._listening_frames]
             self._history_audio[id(turn)] = _CachedAudio(turn, self._current_span_id, frames)
@@ -467,15 +428,7 @@ class DuplexSession:
 
     def trace_tokens(self) -> list[int]:
         """Return KV token IDs substituting `AUDIO_PAD_ID` for audio frame entries (for tests)."""
-        out: list[int] = []
-        for x in self._kv_tokens:
-            if not isinstance(x, tuple):
-                out.append(int(x))
-            elif x[0] == "image":
-                out.append(IMAGE_BOI_ID if x[2] == 0 else EOI_ID if x[2] == x[3] - 1 else IMAGE_PAD_ID)
-            else:
-                out.append(AUDIO_PAD_ID)
-        return out
+        return [AUDIO_PAD_ID if isinstance(x, tuple) else int(x) for x in self._kv_tokens]
 
     def _max_audio_span(self) -> int:
         return int(getattr(self.engine.cfg, "max_audio_span_tokens", MAX_AUDIO_SPAN_TOKENS))
@@ -507,48 +460,10 @@ class DuplexSession:
             self.engine.in_audio_span = True
             self.engine.audio_span_tokens = 0
         else:
-            self._live_image = self._shown if evt_id == EVT_LISTENING and self._shown_unplaced() else None
-            if self._live_image is None:
-                open_ids = self.prompt.build_audio_turn_open_ids(evt_id)
-                self.engine.open_audio_span(open_ids)
-                self._kv_tokens.extend(open_ids)
-            else:
-                # Why the image before the audio: measured, audio after an image is heard as well as alone.
-                self._decode_tokens(self.prompt.build_image_turn_open_ids())
-                self._push_image(self._live_image)
-                self.engine.open_audio_span([BOA_ID])
-                self._kv_tokens.append(BOA_ID)
+            open_ids = self.prompt.build_audio_turn_open_ids(evt_id)
+            self.engine.open_audio_span(open_ids)
+            self._kv_tokens.extend(open_ids)
         self._audio_pos = self.engine.checkpoint()
-
-    @property
-    def supports_images(self) -> bool:
-        """Whether this session can put a still image into the KV (Option C layout and an engine with a vision tower)."""
-        return (
-            self.probe is not None
-            and hasattr(self.engine, "push_image")
-            and bool(getattr(self.engine, "supports_vision", False))
-        )
-
-    @property
-    def image_digest(self) -> str | None:
-        """Pixel digest of the image on display, if any."""
-        return None if self._shown is None else str(self._shown.enc.digest)
-
-    def _shown_unplaced(self) -> bool:
-        """The image on display is in no history turn, so the next listening turn has to carry it."""
-        shown = self._shown
-        return shown is not None and self.supports_images and not any(t.user_image is shown for t in self._history)
-
-    def _push_image(self, shown: ShownImage) -> None:
-        used = self.engine.push_image(shown.enc)
-        if used != len(shown.kv_items):
-            raise ValueError(f"image took {used} KV positions, expected {len(shown.kv_items)}")
-        self._kv_tokens.extend(shown.kv_items)
-
-    def _open_prefix_len(self, evt_id: int) -> int:
-        """KV positions from the turn start to the first audio frame of the open span."""
-        n = len(self.prompt.build_audio_turn_open_ids(evt_id))
-        return n if self._live_image is None else n + len(self._live_image.kv_items)
 
     def _push_frames(self, frames: Sequence[np.ndarray], observe: bool = False) -> int:
         """Append frames to the open span; `observe` also lets the Option C probe hear them."""
@@ -619,7 +534,7 @@ class DuplexSession:
 
     def _sync_history_prefix(self) -> int:
         """Sync KV cache to `system_text + history`, preserving live audio embeddings when present."""
-        if not any(self._cached_audio(t) or t.user_image is not None for t in self.history):
+        if not any(self._cached_audio(t) for t in self.history):
             prefix = self.prompt.build_prefix_ids(self.system_text, self.history, max_span=self._max_audio_span())
             return self._sync_prefix(prefix)
 
@@ -632,8 +547,6 @@ class DuplexSession:
             if turn.user_text is None and record is not None:
                 open_ids = self.prompt.build_audio_turn_open_ids(turn.evt_id)
                 segments.append(("tokens", open_ids[:-1]))  # `<|turn>user\n<EVT>\n`
-                if turn.user_image is not None:
-                    segments.append(("image", turn.user_image))
                 segments.append(("audio", (record.audio_id, record.frames)))
                 segments.append(("tokens", [EOA_ID, TURN_END, *self.prompt.nl_ids]))
             else:
@@ -641,13 +554,7 @@ class DuplexSession:
                 # Strip system header `[BOS, TURN_START, system\n, TURN_END, \n]`
                 sys_empty_len = len(self.prompt.build_prefix_ids("", [], max_span=max_span))
                 user_and_model = turn_prefix[sys_empty_len:]
-                if turn.user_image is None:
-                    segments.append(("tokens", user_and_model))
-                else:
-                    ((first, end),) = find_image_spans(user_and_model)
-                    segments.append(("tokens", user_and_model[:first]))
-                    segments.append(("image", turn.user_image))
-                    segments.append(("tokens", user_and_model[end:]))
+                segments.append(("tokens", user_and_model))
                 continue
 
             model_ids = self.prompt.build_prefix_ids(
@@ -676,14 +583,6 @@ class DuplexSession:
                     seg_offset += 1
                 if seg_offset < len(toks):
                     break
-                seg_idx += 1
-                seg_offset = 0
-            elif kind == "image":
-                items = payload.kv_items
-                end = kv_pos + len(items)
-                if end > len(self._kv_tokens) or tuple(self._kv_tokens[kv_pos:end]) != items:
-                    break
-                kv_pos = end
                 seg_idx += 1
                 seg_offset = 0
             else:
@@ -730,8 +629,6 @@ class DuplexSession:
                 if rem:
                     self._decode_tokens(rem, compute_last_logits=False)
                 seg_offset = 0
-            elif kind == "image":
-                self._push_image(payload)
             else:
                 audio_id, frames = payload
                 self._current_span_id = audio_id
@@ -749,17 +646,12 @@ class DuplexSession:
         max_span = self._max_audio_span()
         empty = len(self.prompt.build_prefix_ids("", [], max_span=max_span))
         record = self._cached_audio(turn)
-        # Why counted from the pushed rows: the placeholder ids stand in for them only in length estimates.
-        image_kv = 0
-        if turn.user_image is not None:
-            image_kv = len(turn.user_image.kv_items)
-            turn = replace(turn, user_image_n_tokens=None, user_image=None)
         if turn.user_text is None and record is not None:
             n = len(record.frames)
             as_text = replace(turn, user_text="", user_audio_n_tokens=None)
             splits = (n - 1) // max_span if n else 0
-            return image_kv + n + 2 * splits + len(self.prompt.build_prefix_ids("", [as_text], max_span=max_span)) - empty
-        return image_kv + len(self.prompt.build_prefix_ids("", [turn], max_span=max_span)) - empty
+            return n + 2 * splits + len(self.prompt.build_prefix_ids("", [as_text], max_span=max_span)) - empty
+        return len(self.prompt.build_prefix_ids("", [turn], max_span=max_span)) - empty
 
     def _trim_history_if_needed(self) -> None:
         while self.engine.cur_pos > self.cfg.ctx_soft_limit and len(self.history) > 2:
@@ -770,22 +662,12 @@ class DuplexSession:
                 dropped = self.history.pop(0)
                 self._history_audio.pop(id(dropped), None)
                 excess -= self._turn_tokens_estimate(dropped)
-                if dropped.user_image is not None and dropped.user_image is self._shown:
-                    excess += self._rehome_shown_image()
             self._sync_history_prefix()
 
-    def start(self, playing: bool = False, keep_image: bool = False) -> None:
-        """Reset KV cache, decode system + history, and open the first listening (or playing) span.
-
-        `keep_image` is for a rebuild after a failure: the image on display stays and the turn that opens
-        carries it. A new session or connection starts without one; the client shows it again.
-        """
+    def start(self, playing: bool = False) -> None:
+        """Reset KV cache, decode system + history, and open the first listening (or playing) span."""
         self.engine.reset()
         self._kv_tokens.clear()
-        self._live_image = None
-        if not keep_image:
-            self._shown = None
-            self._strip_history_images()
         # Re-adopt so that turns appended in place are checked for missing audio too.
         self.history = self.history
         self.committed_turn_id = None
@@ -804,48 +686,6 @@ class DuplexSession:
         self._sync_history_prefix()
         self._turn_start = self.engine.checkpoint()
         self._open_span(EVT_PLAYING if self.playing else EVT_LISTENING)
-
-    def _strip_history_images(self) -> bool:
-        changed = False
-        for i, turn in enumerate(self.history):
-            if turn.user_image is not None:
-                self._replace_turn(i, replace(turn, user_image=None, user_image_n_tokens=None))
-                changed = True
-        return changed
-
-    def show_image(self, enc: Any) -> int:
-        """Put an encoded image on display; returns the KV positions it takes.
-
-        While listening, the open user turn is rebuilt image first, then the audio heard so far, with the
-        latches and counts of the utterance kept. During a reply or playback only the display changes: the
-        next listening turn carries the image.
-        """
-        if not self.supports_images:
-            raise TypeError("this session cannot take images (needs Option C and a vision-capable engine)")
-        uid = next(self._image_uids)
-        n = len(enc.before_ids) + int(enc.n_tokens) + len(enc.after_ids)
-        shown = ShownImage(uid, enc, tuple(("image", uid, k, n) for k in range(n)))
-        live = self._suspend_live_state()
-        before, self._shown = self._shown, shown
-        if live is not None and not live.playing:
-            try:
-                self._restore_live_state(live, exact=True)
-            except Exception:
-                self._shown = before  # the caller is told it failed, so the rebuild must not show it
-                raise
-        return n
-
-    def clear_image(self) -> None:
-        """Take the image off display and out of the KV: the live turn and the history turns lose it."""
-        if self._shown is None and not any(t.user_image is not None for t in self.history):
-            return
-        live = self._suspend_live_state()
-        self._shown = None
-        stripped = self._strip_history_images()
-        if live is not None and (stripped or self._live_image is not None):
-            if live.playing:
-                self._playing_frames.clear()  # in the snapshot; the restore adds only what arrived after it
-            self._restore_live_state(live, exact=True)
 
     def _reset_playing_speech(self) -> None:
         self._playing_frames.clear()
@@ -880,54 +720,13 @@ class DuplexSession:
         cap = max(0, int(cap))
         audio_idx = [i for i, t in enumerate(self.history) if t.user_text is None and self._cached_audio(t) is not None]
         over = audio_idx[: max(0, len(audio_idx) - cap)]
-        shown_gone = False
         for i in reversed(over):
             dropped = self.history.pop(i)
             self._history_audio.pop(id(dropped), None)
-            shown_gone = shown_gone or (dropped.user_image is not None and dropped.user_image is self._shown)
-        if shown_gone:
-            self._rehome_shown_image()
         return bool(over)
-
-    def _rehome_shown_image(self) -> int:
-        """The turn that held the image on display left: put it on the oldest turn still there; KV positions added.
-
-        Why the oldest and not the next turn: it stays in front of the whole conversation it was shown for.
-        With no turn left it stays unplaced, and the next listening turn carries it.
-        """
-        shown = self._shown
-        if shown is None or not self.history or any(t.user_image is shown for t in self.history):
-            return 0
-        head = self.history[0]
-        replaced = len(head.user_image.kv_items) if head.user_image is not None else 0
-        self._replace_turn(0, replace(head, user_image=shown, user_image_n_tokens=shown.enc.n_tokens))
-        return len(shown.kv_items) - replaced
-
-    def _enforce_image_cap(self, reserve: int = 0) -> bool:
-        """Strip the oldest images from history beyond `max_images` (counting `reserve` for the live turn's); whether any went."""
-        cap = self.cfg.max_images
-        if cap is None:
-            return False
-        held = [i for i, t in enumerate(self.history) if t.user_image is not None]
-        over = len(held) + reserve - max(0, int(cap))
-        changed = False
-        for i in held:
-            if over <= 0:
-                break
-            turn = self.history[i]
-            if turn.user_image is self._shown:
-                continue  # the one on display is never the one that goes
-            self._replace_turn(i, replace(turn, user_image=None, user_image_n_tokens=None))
-            over -= 1
-            changed = True
-        return changed
-
-    def _image_reserve(self, evt_id: int) -> int:
-        return 1 if evt_id == EVT_LISTENING and self._shown_unplaced() else 0
 
     def _open_new_turn(self, evt_id: int) -> None:
         self._drop_audio_turns_over_cap()
-        self._enforce_image_cap(self._image_reserve(evt_id))
         self._trim_history_if_needed()
         self._sync_history_prefix()
         self._turn_start = self.engine.checkpoint()
@@ -942,7 +741,7 @@ class DuplexSession:
         else:
             # Why not decode the unchanged open prefix again: a text-shaped batch between audio
             # batches makes llama.cpp rebuild its graph twice on every idle tick.
-            self._rollback(self._turn_start + self._open_prefix_len(evt_id))
+            self._rollback(self._turn_start + len(self.prompt.build_audio_turn_open_ids(evt_id)))
             self._open_span(evt_id, prefix_in_kv=True)
         if keep:
             self._push_frames(keep, observe=True)
@@ -1379,8 +1178,6 @@ class DuplexSession:
         self._playback_turn = None if quarantine else self.history[-1]
         # Why before the fast path below: it appends to the KV as it is, which still holds a dropped turn.
         dropped_old_audio = self._drop_audio_turns_over_cap()
-        # Why the same flag: a stripped image changes history behind the turn the fast path appends to.
-        dropped_old_audio = self._enforce_image_cap() or dropped_old_audio
         self._quarantined_playback = quarantine
         self.playing = True
         self.speech_seen_in_span = False
@@ -1532,9 +1329,7 @@ class DuplexSession:
         if triggered_by_yield or (carry_frames and heard_speech):
             self.speech_seen_in_span = True
 
-        # Why before the fast path: the turn that opens may carry the image on display, and the cap counts it.
-        image_stripped = self._enforce_image_cap(self._image_reserve(EVT_LISTENING))
-        if unchanged_audio_history and not image_stripped and self.engine.cur_pos <= self.cfg.ctx_soft_limit:
+        if unchanged_audio_history and self.engine.cur_pos <= self.cfg.ctx_soft_limit:
             self._rollback(self._turn_start)
             self._open_span(EVT_LISTENING)
         else:
@@ -1558,16 +1353,9 @@ class DuplexSession:
             speech_run=self._playing_speech_run,
             speech_confirmed=self._playing_speech_confirmed,
             yield_streak=self._yield_streak,
-            speech_seen=self.speech_seen_in_span,
-            post_speech_idle=self.post_speech_idle_ticks,
-            listen_onset_streak=self._listen_onset_streak,
-            speak_streak=self._speak_streak,
-            speak_held=self._speak_held,
-            yield_followup_pending=self._yield_followup_pending,
         )
 
-    def _restore_live_state(self, live: _LiveState, exact: bool = False) -> None:
-        """Rebuild the span that `_suspend_live_state` saw; `exact` also puts the listening latches and counts back."""
+    def _restore_live_state(self, live: _LiveState) -> None:
         arrived = list(self._playing_frames)
         frames = live.frames + arrived
         self._sync_history_prefix()
@@ -1582,13 +1370,6 @@ class DuplexSession:
             self._yield_streak = live.yield_streak
             return
         self._listening_frames = frames
-        if exact:
-            self.speech_seen_in_span = live.speech_seen
-            self.post_speech_idle_ticks = live.post_speech_idle
-            self._listen_onset_streak = live.listen_onset_streak
-            self._speak_streak = live.speak_streak
-            self._speak_held = live.speak_held
-            self._yield_followup_pending = live.yield_followup_pending
         if live.pending_reply:
             # Option C samples from these logits; control mode decodes `ACT_SPEAK` first.
             self._close_span_with_tail(

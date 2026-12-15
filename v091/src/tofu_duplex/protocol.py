@@ -7,7 +7,7 @@ live runtime so integer control IDs and token layouts match bit-for-bit.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import re
 from typing import Any, Callable, Sequence
 
@@ -22,9 +22,6 @@ TURN_END = 106       # <turn|>
 BOA_ID = 256000      # <|audio>
 AUDIO_PAD_ID = 258881  # <|audio|>
 EOA_ID = 258883      # <audio|>
-IMAGE_BOI_ID = 255999  # <|image>
-IMAGE_PAD_ID = 258880  # <|image|>
-EOI_ID = 258882      # <image|>
 
 # Duplex control tokens mapped 1:1 onto `<unused3>..<unused9>` (`id = unused_idx + 6`)
 ACT_IDLE = 9         # <unused3>
@@ -154,38 +151,6 @@ def expand_audio_span_ids(
     return ids
 
 
-def expand_image_span_ids(n_tokens: int, pad_token: int = IMAGE_PAD_ID) -> list[int]:
-    """Placeholder ids of one still image: `<|image>` + `n_tokens` pads + `<image|>`.
-
-    The live KV holds embeddings at these positions (`Gemma4AudioEngine.push_image`); these ids stand in
-    for them in length estimates, history rebuilds and training sequences.
-    """
-    if n_tokens <= 0:
-        raise ValueError(f"n_tokens must be positive, got {n_tokens}")
-    return [IMAGE_BOI_ID, *([pad_token] * int(n_tokens)), EOI_ID]
-
-
-def find_image_spans(ids: Sequence[int]) -> list[tuple[int, int]]:
-    """Return `[start, end)` of every `<|image>` ... `<image|>` run in `ids` (both markers included)."""
-    spans: list[tuple[int, int]] = []
-    start: int | None = None
-    for i, tid in enumerate(ids):
-        if tid == IMAGE_BOI_ID:
-            if start is not None:
-                raise ValueError(f"nested <|image> at {i}")
-            start = i
-        elif tid == EOI_ID:
-            if start is None:
-                raise ValueError(f"<image|> without <|image> at {i}")
-            spans.append((start, i + 1))
-            start = None
-        elif start is not None and tid != IMAGE_PAD_ID:
-            raise ValueError(f"unexpected token {tid} inside image span at {i}")
-    if start is not None:
-        raise ValueError("unterminated <|image> span")
-    return spans
-
-
 @dataclass
 class HistoryTurn:
     """Single completed or yielded conversation turn in dialogue history.
@@ -197,14 +162,6 @@ class HistoryTurn:
     user_text: str | None = None
     user_audio_n_tokens: int | None = None
     user_audio_path: str | None = None
-    # One still image in the user turn (native mode only): placed first, before the text or audio.
-    # Measured: with the image first the model transcribes the following audio about as well as without
-    # an image; with the text first it drops words and reads text out of the image (see work/vision/report.md).
-    # The value is the number of image embedding rows.
-    user_image_n_tokens: int | None = None
-    # Session-owned handle of the pushed image (`session.ShownImage`). Why not compared: two turns
-    # are equal by what they say, and the handle only tells the session which KV rows are this image.
-    user_image: Any = field(default=None, compare=False, repr=False)
     ai_text: str = ""
     evt_id: int = EVT_LISTENING
     ai_action_id: int | None = None
@@ -244,11 +201,6 @@ class PromptBuilder:
         ids: list[int] = [BOS_ID, TURN_START, *self.system_nl_ids, *self.tokenize_plain(system_text), TURN_END, *self.nl_ids]
         for turn in history:
             ids.extend([TURN_START, *self.user_nl_ids])
-            has_image = turn.user_image_n_tokens is not None
-            if has_image and not self.native:
-                raise ValueError("Image turns require native=True")
-            if has_image:
-                ids.extend(expand_image_span_ids(int(turn.user_image_n_tokens)))
             if turn.user_text is not None:
                 ids.extend(self.tokenize_plain(turn.user_text))
             elif turn.user_audio_n_tokens is not None:
@@ -257,7 +209,7 @@ class PromptBuilder:
                         raise ValueError(f"Unsupported event ID in audio history: {turn.evt_id}")
                     ids.extend([turn.evt_id, *self.nl_ids])
                 ids.extend(expand_audio_span_ids(turn.user_audio_n_tokens, max_span=max_span))
-            elif not has_image:
+            else:
                 raise ValueError("HistoryTurn requires either `user_text` or `user_audio_n_tokens`")
             ids.extend([TURN_END, *self.nl_ids])
 
@@ -277,29 +229,6 @@ class PromptBuilder:
         if self.native:
             return [TURN_START, *self.user_nl_ids, BOA_ID]
         return [TURN_START, *self.user_nl_ids, int(evt_id), *self.nl_ids, BOA_ID]
-
-    def build_image_turn_open_ids(self) -> list[int]:
-        """Ids that open a user turn that starts with a still image: `<|turn>user\\n`.
-
-        Then call `Gemma4AudioEngine.push_image` (it writes `<|image>` + rows + `<image|>`), then either
-        `build_image_turn_close_ids(text)` for a text question, or `tokenize_plain(text)` (optional) and an
-        audio span (`BOA_ID` ... `build_probe_tail_ids()`). The image goes first: measured, a text
-        instruction placed before the image degrades the audio that follows.
-        """
-        return [TURN_START, *self.user_nl_ids]
-
-    def build_image_turn_close_ids(self, user_text: str = "") -> list[int]:
-        """Ids after the image of a text/image-only user turn, ending at the reply prefix (`<channel|>`)."""
-        return [
-            *self.tokenize_plain(user_text),
-            TURN_END,
-            *self.nl_ids,
-            TURN_START,
-            *self.model_nl_ids,
-            CHANNEL_START,
-            *self.thought_nl_ids,
-            CHANNEL_END,
-        ]
 
     def build_probe_tail_ids(self) -> list[int]:
         """Build token IDs appended transiently to close an audio span and reach decision logits."""
