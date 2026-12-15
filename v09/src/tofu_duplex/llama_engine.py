@@ -622,6 +622,9 @@ class Gemma4AudioEngine:
                 f"llama_memory_seq_rm(seq=0, p0={pos}, p1=-1) failed; verify swa_full=True."
             )
         self.cur_pos = int(pos)
+        # Why also here: a partial frame and the embeddings of rewound frames belong to audio that is gone.
+        self._pcm_tail = np.zeros(0, dtype=np.float32)
+        self._frame_embeddings = []
 
     def kv_pos_max(self) -> int:
         return int(self.lib.llama.llama_memory_seq_pos_max(self.mem, 0))
