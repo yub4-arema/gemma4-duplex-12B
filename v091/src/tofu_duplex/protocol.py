@@ -7,7 +7,7 @@ live runtime so integer control IDs and token layouts match bit-for-bit.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 from typing import Any, Callable, Sequence
 
@@ -202,6 +202,9 @@ class HistoryTurn:
     # an image; with the text first it drops words and reads text out of the image (see work/vision/report.md).
     # The value is the number of image embedding rows.
     user_image_n_tokens: int | None = None
+    # Session-owned handle of the pushed image (`session.ShownImage`). Why not compared: two turns
+    # are equal by what they say, and the handle only tells the session which KV rows are this image.
+    user_image: Any = field(default=None, compare=False, repr=False)
     ai_text: str = ""
     evt_id: int = EVT_LISTENING
     ai_action_id: int | None = None
