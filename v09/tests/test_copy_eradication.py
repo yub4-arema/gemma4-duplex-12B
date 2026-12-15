@@ -101,11 +101,11 @@ class SamplerSpy:
 
     def __init__(self) -> None:
         self.calls: list[dict] = []
-        self.engine: ScriptEngine | None = None
+        self.kv_of: ScriptEngine | None = None
 
     def __call__(self, original, logits, **kw):
-        assert self.engine is not None, "arm the spy with the engine first"
-        self.calls.append({**kw, "recent": [int(t) for t in kw["recent_token_ids"]], "kv_text": self.engine.kv_text_ids()})
+        assert self.kv_of is not None, "arm the spy with the engine first"
+        self.calls.append({**kw, "recent": [int(t) for t in kw["recent_token_ids"]], "kv_text": self.kv_of.kv_text_ids()})
         return original(logits, **kw)
 
 
@@ -119,7 +119,7 @@ def spy(monkeypatch: pytest.MonkeyPatch) -> SamplerSpy:
 
 def test_the_penalty_window_holds_the_previous_reply_but_no_audio(spy: SamplerSpy) -> None:
     engine, session = _session(repeat_last_n=64)
-    spy.engine = engine
+    spy.kv_of = engine
     first = _talk(engine, session, "こんにちは、元気です", 1)
     before = len(spy.calls)
     _talk(engine, session, "今日はいい天気", 2)
@@ -137,7 +137,7 @@ def test_the_penalty_window_holds_the_previous_reply_but_no_audio(spy: SamplerSp
 
 def test_the_window_is_cut_to_repeat_last_n_text_tokens(spy: SamplerSpy) -> None:
     engine, session = _session(repeat_last_n=8)
-    spy.engine = engine
+    spy.kv_of = engine
     _talk(engine, session, "こんにちは、元気です", 1)
     before = len(spy.calls)
     _talk(engine, session, "今日はいい天気", 2)
@@ -148,7 +148,7 @@ def test_the_window_is_cut_to_repeat_last_n_text_tokens(spy: SamplerSpy) -> None
 @pytest.mark.parametrize("cfg", ({"cross_turn_repeat_penalty": False}, {"repeat_last_n": 0}))
 def test_without_the_option_only_the_reply_being_written_is_in_the_window(spy: SamplerSpy, cfg: dict) -> None:
     engine, session = _session(**cfg)
-    spy.engine = engine
+    spy.kv_of = engine
     _talk(engine, session, "こんにちは、元気です", 1)
     before = len(spy.calls)
     _talk(engine, session, "今日", 2)
@@ -159,7 +159,7 @@ def test_without_the_option_only_the_reply_being_written_is_in_the_window(spy: S
 
 def test_control_tokens_in_the_window_take_no_penalty_but_the_previous_reply_does(spy: SamplerSpy) -> None:
     engine, session = _session()
-    spy.engine = engine
+    spy.kv_of = engine
     first = _talk(engine, session, "こんにちは、元気です", 1)
     before = len(spy.calls)
     _talk(engine, session, "今日", 2)
