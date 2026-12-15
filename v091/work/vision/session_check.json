@@ -1,0 +1,212 @@
+{
+ "seed": 20261216,
+ "rows": [
+  {
+   "case": "A1 table",
+   "expect": [
+    "210"
+   ],
+   "ok": false,
+   "reply": "第4四半期の売上合計は510百万円です。",
+   "encode_ms": 149,
+   "show_ms": 159,
+   "kv": 407,
+   "speak_tick": 18,
+   "forced_speak": false,
+   "reply_ms": 266,
+   "history_images": 1,
+   "kv_image_positions": 407,
+   "shown": "101468c2"
+  },
+  {
+   "case": "A2 replaced by barchart",
+   "expect": [
+    "5月",
+    "五月",
+    "610"
+   ],
+   "ok": true,
+   "reply": "来店者数が最も多い月は、610人となった5月です。",
+   "speak_tick": 32,
+   "forced_speak": true,
+   "reply_ms": 285,
+   "history_images": 2,
+   "kv_image_positions": 814,
+   "shown": "97e09a54"
+  },
+  {
+   "case": "A3 third image, cap 2",
+   "expect": [
+    "14"
+   ],
+   "ok": true,
+   "reply": "障害が発生したのは、グラフに「故障発生（14:30）」と記載されている通り、午後2時30分です。",
+   "speak_tick": 10,
+   "forced_speak": false,
+   "reply_ms": 431,
+   "history_images": 2,
+   "kv_image_positions": 814,
+   "shown": "ab28e8ce"
+  },
+  {
+   "case": "A4 cleared",
+   "expect": null,
+   "ok": null,
+   "reply": "",
+   "history_images": 0,
+   "kv_image_positions": 0,
+   "shown": null
+  },
+  {
+   "case": "B1 q_barchart (barchart on display)",
+   "expect": [
+    "5月",
+    "五月",
+    "610"
+   ],
+   "ok": true,
+   "reply": "来店者数が最も多い月は、5月です。",
+   "speak_tick": 32,
+   "forced_speak": true,
+   "reply_ms": 206,
+   "audio_turns": 1,
+   "holder_index": [
+    0
+   ],
+   "history_images": 1,
+   "kv_image_positions": 407,
+   "shown": "97e09a54"
+  },
+  {
+   "case": "B2 q_table (barchart on display)",
+   "expect": null,
+   "ok": null,
+   "reply": "申し訳ございませんが、ご提示いただいたグラフには「売上」に関するデータが含まれていないため、お答えすることができません。このグラフは「月別の来店者数」を示しています。",
+   "speak_tick": 17,
+   "forced_speak": false,
+   "reply_ms": 648,
+   "audio_turns": 2,
+   "holder_index": [
+    0
+   ],
+   "history_images": 1,
+   "kv_image_positions": 407,
+   "shown": "97e09a54"
+  },
+  {
+   "case": "B3 q_linechart (barchart on display)",
+   "expect": null,
+   "ok": null,
+   "reply": "このグラフからは障害が発生した時間を確認することはできません。",
+   "speak_tick": 10,
+   "forced_speak": false,
+   "reply_ms": 184,
+   "audio_turns": 2,
+   "holder_index": [
+    0
+   ],
+   "history_images": 1,
+   "kv_image_positions": 407,
+   "shown": "97e09a54"
+  },
+  {
+   "case": "B4 q_bullets (barchart on display)",
+   "expect": null,
+   "ok": null,
+   "reply": "申し訳ございませんが、ご提示いただいた画像には全社展開の目標時期に関する情報は含まれておりません。",
+   "speak_tick": 11,
+   "forced_speak": false,
+   "reply_ms": 353,
+   "audio_turns": 2,
+   "holder_index": [
+    0
+   ],
+   "history_images": 1,
+   "kv_image_positions": 407,
+   "shown": "97e09a54"
+  },
+  {
+   "case": "B5 q_barchart (barchart on display)",
+   "expect": [
+    "5月",
+    "五月",
+    "610"
+   ],
+   "ok": true,
+   "reply": "来店者数が最も多い月は5月で、610人です。",
+   "speak_tick": 12,
+   "forced_speak": false,
+   "reply_ms": 284,
+   "audio_turns": 2,
+   "holder_index": [
+    0
+   ],
+   "history_images": 1,
+   "kv_image_positions": 407,
+   "shown": "97e09a54"
+  },
+  {
+   "case": "C mid-utterance show",
+   "expect": [
+    "210"
+   ],
+   "ok": true,
+   "reply": "海外の第4四半期の売上は210百万円です。",
+   "before": {
+    "speech": true,
+    "idle": 0,
+    "frames": 11520
+   },
+   "rebuild_ms": 341,
+   "after": {
+    "speech": true,
+    "idle": 0,
+    "frames": 11520
+   },
+   "speak_tick": 18,
+   "forced_speak": false,
+   "reply_ms": 287,
+   "history_images": 1,
+   "kv_image_positions": 407,
+   "shown": "101468c2"
+  },
+  {
+   "case": "D1 table (reply now playing)",
+   "expect": [
+    "210"
+   ],
+   "ok": false,
+   "reply": "第4四半期の売上合計は510百万円です。",
+   "playing": true,
+   "history_images": 1,
+   "kv_image_positions": 407,
+   "shown": "101468c2"
+  },
+  {
+   "case": "D2 show during playback, barge-in",
+   "expect": [
+    "5月",
+    "五月",
+    "610"
+   ],
+   "ok": true,
+   "reply": "5月は610人です。",
+   "yielded": true,
+   "shown_at": {
+    "tick": 1,
+    "playing": true
+   },
+   "ticks_after_show": 1,
+   "image_in_live_turn": "97e09a54",
+   "decisions": [
+    9,
+    14,
+    15
+   ],
+   "reply_ms": 185,
+   "history_images": 2,
+   "kv_image_positions": 814,
+   "shown": "97e09a54"
+  }
+ ]
+}
