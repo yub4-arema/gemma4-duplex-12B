@@ -581,6 +581,13 @@ def decode_image_message(data: dict[str, Any]) -> tuple[bytes, np.ndarray]:
         raise ValueError(f"PNG could not be decoded: {exc}") from exc
 
 
+class SessionTaken(WebSocketDisconnect):
+    """A newer connection owns the session: the older one may not touch the KV any more."""
+
+    def __init__(self) -> None:
+        super().__init__(code=4001, reason="replaced by a newer connection")
+
+
 class DuplexRuntime:
     """Thread-safe coordinator around a single Gemma 4 KV cache and `DuplexSession`."""
 
@@ -666,9 +673,15 @@ class DuplexRuntime:
             self.session.history = []
             self.session.start(keep_image=True)
 
-    def run_recovering(self, during: str, work: Callable[[], Any]) -> tuple[Any, bool]:
-        """Run KV work under the lock; on a failed decode return `(None, True)` with a fresh session."""
+    def run_recovering(self, during: str, work: Callable[[], Any], owner: int) -> tuple[Any, bool]:
+        """Run KV work of connection `owner` under the lock; on a failed decode return `(None, True)`.
+
+        Why check the owner here: a connection can be replaced while its work waits for the lock, and a
+        reply it had asked for would be generated on the new caller's session.
+        """
         with self.kv_lock:
+            if owner != self.connections:
+                raise SessionTaken()
             try:
                 return work(), False
             except (RuntimeError, ValueError):
@@ -1026,7 +1039,7 @@ def create_app(
                 forward = asyncio.create_task(_forward_stream(pieces, cutter, stream_ids, sent))
             try:
                 result, recovered = await _run_while_receiving(
-                    lambda: runtime.run_recovering("reply", _generate_sync)
+                    lambda: runtime.run_recovering("reply", _generate_sync, my_turn)
                 )
                 gen_res, turn_id = result if not recovered else (None, None)
                 if gen_res is not None:
@@ -1092,10 +1105,7 @@ def create_app(
                     close_info = {"code": msg.get("code"), "reason": msg.get("reason")}
                     break
                 if my_turn != runtime.connections:
-                    # Why close: two sockets stepping one KV would hear each other's audio.
-                    close_info = {"code": 4001, "reason": "replaced by a newer connection"}
-                    await websocket.close(**close_info)
-                    break
+                    raise SessionTaken()  # two sockets stepping one KV would hear each other's audio
                 if judge_recoveries != runtime.judge_recoveries:
                     judge_recoveries = runtime.judge_recoveries
                     await _recovered("judge")
@@ -1132,7 +1142,7 @@ def create_app(
                             runtime.session.history = hist
                             runtime.session.start()
 
-                        await asyncio.to_thread(runtime.run_recovering, "session.start", _start_sess)
+                        await asyncio.to_thread(runtime.run_recovering, "session.start", _start_sess, my_turn)
                         pcm_buf = np.zeros(0, dtype=np.float32)
                         pcm_stream.reset()
                         yield_sent = False
@@ -1168,7 +1178,7 @@ def create_app(
                             n_kv = runtime.session.show_image(enc)
                             return enc, n_kv, (time.perf_counter() - t0) * 1000.0
 
-                        shown, recovered = await asyncio.to_thread(runtime.run_recovering, "image.show", _show)
+                        shown, recovered = await asyncio.to_thread(runtime.run_recovering, "image.show", _show, my_turn)
                         saved = recorder.image_png(conn, image_id, png) if recorder else None
                         if recovered:
                             await _recovered("image.show")
@@ -1192,7 +1202,7 @@ def create_app(
                             assert runtime.session is not None
                             runtime.session.clear_image()
 
-                        _, recovered = await asyncio.to_thread(runtime.run_recovering, "image.clear", _clear)
+                        _, recovered = await asyncio.to_thread(runtime.run_recovering, "image.clear", _clear, my_turn)
                         if recovered:
                             await _recovered("image.clear")
                         _log("image.cleared")
@@ -1214,7 +1224,7 @@ def create_app(
                             return True
 
                         accepted, recovered = await asyncio.to_thread(
-                            runtime.run_recovering, "playback.started", _announce
+                            runtime.run_recovering, "playback.started", _announce, my_turn
                         )
                         if recovered:
                             await _recovered("playback.started")
@@ -1244,7 +1254,7 @@ def create_app(
                                 runtime.session.amend_interrupted_reply(heard_part)
 
                             _, recovered = await asyncio.to_thread(
-                                runtime.run_recovering, "playback.stopped", _amend
+                                runtime.run_recovering, "playback.stopped", _amend, my_turn
                             )
                             if recovered:
                                 await _recovered("playback.stopped")
@@ -1266,7 +1276,7 @@ def create_app(
                             return carried, runtime.session.speech_seen_in_span
 
                         resumed, recovered = await asyncio.to_thread(
-                            runtime.run_recovering, "playback.stopped", _resume
+                            runtime.run_recovering, "playback.stopped", _resume, my_turn
                         )
                         yield_sent = False
                         playback_id = None
@@ -1346,7 +1356,7 @@ def create_app(
                             )
                         return res, bool(session.playing), session.listening_pcm(), name, guard.state()
 
-                    stepped, recovered = await asyncio.to_thread(runtime.run_recovering, "step", _step_once)
+                    stepped, recovered = await asyncio.to_thread(runtime.run_recovering, "step", _step_once, my_turn)
                     if recovered:
                         await _recovered("step")
                         break
@@ -1397,6 +1407,11 @@ def create_app(
                         await _reply(probe_res.audio_tokens_in_turn, utt_arr)
         except WebSocketDisconnect as exc:
             close_info = {"code": exc.code, "reason": exc.reason}
+            if isinstance(exc, SessionTaken):
+                try:
+                    await websocket.close(**close_info)
+                except RuntimeError:
+                    pass  # already closed from the other side
         finally:
             if recv_task is not None:
                 recv_task.cancel()

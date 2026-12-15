@@ -211,9 +211,11 @@ def test_unaligned_pcm_during_generation_is_neither_lost_nor_reordered(wire: _Wi
 def test_disconnect_during_generation_leaves_a_usable_session(wire: _Wire) -> None:
     engine = _ServerEngine()
     app, client = _app(engine)
+    started = threading.Event()
     released = threading.Event()
 
     def hold() -> None:
+        started.set()
         wire.wait(lambda: wire.disconnected)
         released.set()
 
@@ -224,6 +226,7 @@ def test_disconnect_during_generation_leaves_a_usable_session(wire: _Wire) -> No
             engine.hold = hold
             ws.send_bytes(_step(1))
             _until(ws, "decision")
+            assert started.wait(10)  # the decision is sent before the reply starts
         # A server exception would surface when the block above closes.
         with client.websocket_connect("/v1/duplex") as ws:
             ws.send_json({"type": "session.start", "system_text": "固定"})

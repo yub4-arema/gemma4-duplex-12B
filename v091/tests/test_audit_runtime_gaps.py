@@ -491,3 +491,33 @@ def test_random_walk_with_quarantine_keeps_kv_history_and_audio_consistent(seed:
             seen = len(h.turns)
         _walk_invariants(h, history_audio)
     assert h.session.quarantined_turns > 0, "the walk never reached the quarantine"
+
+
+# --------------------------------------------------------------------------- one session, one connection
+def test_work_of_a_replaced_connection_never_reaches_the_new_callers_session() -> None:
+    from tofu_duplex.server import DuplexRuntime, SessionTaken  # noqa: PLC0415
+
+    engine = _ServerEngine()
+    runtime = DuplexRuntime(engine)
+    old = runtime.take_over()
+    new = runtime.take_over()
+    before, ran = list(engine.slots), []
+    with pytest.raises(SessionTaken):
+        runtime.run_recovering("reply", lambda: ran.append("old"), old)
+    assert ran == [] and list(engine.slots) == before
+    assert runtime.guard_counts["recovery"] == 0
+    assert runtime.run_recovering("step", lambda: "ok", new) == ("ok", False)
+
+
+def test_the_older_of_two_sockets_is_closed_when_it_speaks() -> None:
+    from starlette.websockets import WebSocketDisconnect  # noqa: PLC0415
+
+    engine = _ServerEngine()
+    _, client = _app(engine)
+    with client, client.websocket_connect("/v1/duplex") as old, client.websocket_connect("/v1/duplex") as new:
+        old.send_bytes(_step(1))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            old.receive_json()
+        assert closed.value.code == 4001
+        assert engine.live_frames() == 0, "the old socket's audio reached the session"
+        _speak(new, engine, 2, "はい。")
