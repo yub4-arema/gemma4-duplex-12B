@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>トウフ</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 15%, transparent); --accent: #7ab51d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 15px/1.6 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  button { font: inherit; padding: 4px 16px; border: 1px solid var(--line); border-radius: 6px; background: none; color: inherit; cursor: pointer; }
+  #state { min-width: 5.5em; text-align: center; border-radius: 99px; border: 1px solid var(--line); font-size: 13px; }
+  #state[data-s="LISTEN"] { background: #2b7fd4; color: #fff; }
+  #state[data-s="SPEAK"] { background: var(--accent); color: #fff; }
+  #state[data-s="YIELD"] { background: #d9822b; color: #fff; }
+  #ttfa { font-variant-numeric: tabular-nums; min-width: 5em; font-size: 13px; }
+  meter { margin-left: auto; width: 100px; }
+  main { flex: 1; overflow-y: auto; padding: 16px; }
+  .msg { max-width: 34em; margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); white-space: pre-wrap; }
+  .user { margin-left: auto; }
+  .tofu { border-color: var(--accent); }
+  .error { border-color: #d33; color: #d33; }
+  details { border-top: 1px solid var(--line); padding: 8px 16px; }
+  textarea { width: 100%; height: 30vh; font: inherit; font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <button id="toggle">接続</button>
+  <span id="state" data-s="IDLE">IDLE</span>
+  <span id="ttfa" title="TTFA">— ms</span>
+  <meter id="level" min="-60" max="0" value="-60" aria-label="マイク音量"></meter>
+</header>
+<main id="log"></main>
+<details>
+  <summary>設定</summary>
+  <textarea id="system" aria-label="システムプロンプト"></textarea>
+  <div class="row">
+    <button id="apply">再適用</button>
+    <label class="row">話速 <input id="speed" type="range" min="0.8" max="1.6" step="0.05" value="1.0"> <output id="speedValue">1.00</output></label>
+    <label><input id="voice" type="checkbox" checked> 音声</label>
+    <label><input id="echoCancellation" type="checkbox"> EC</label>
+    <label><input id="noiseSuppression" type="checkbox"> NS</label>
+    <label><input id="autoGainControl" type="checkbox"> AGC</label>
+  </div>
+</details>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const TAG = /\[[a-z_]+(?::[^\]]*)?\]/gi;
+const VOICE_TAG = /\[[^\]]*\]|<[^>]*>/g;  // e.g. "[calm, dry]", "<slow>": not read aloud
+const VOICE_DBFS = -45;
+const MIN_SPOKEN_CHARS = 6;  // a shorter piece alone ("えっ、") comes out of the TTS as noise
+
+const AUDIO_PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl"];
+let ws = null, mic = null, ctx = null, ready = false;
+let audioConstraints = null;  // what the open microphone was asked for
+let reply = null;          // the reply being written or heard
+let lastVoiceAt = 0;       // performance.now() of the last voiced mic frame outside a reply
+let stateTimer = 0;
+const promptLoaded = fetch("/v1/talk/default-prompt").then((r) => r.text()).then((t) => { if (!$("system").value) $("system").value = t; });
+
+function setState(name, holdMs = 0) {
+  if (stateTimer && !holdMs) return;
+  clearTimeout(stateTimer);
+  stateTimer = holdMs ? setTimeout(() => { stateTimer = 0; setState(reply && reply.sources.size ? "SPEAK" : "IDLE"); }, holdMs) : 0;
+  $("state").textContent = $("state").dataset.s = name;
+}
+
+function addMessage(who, text) {
+  const el = document.createElement("div");
+  el.className = "msg " + who;
+  el.textContent = text;
+  $("log").append(el);
+  $("log").scrollTop = $("log").scrollHeight;
+  return el;
+}
+
+const send = (obj) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); };
+
+function startSession() {
+  cancelReply();
+  send({
+    type: "session.start", pcm_format: "int16", system_text: $("system").value, history: [],
+    audio_constraints: audioConstraints,
+  });
+}
+
+// ---- playback ---------------------------------------------------------------
+
+function newReply(msg) {
+  cancelReply();
+  reply = {
+    id: msg.playback_id || "u" + msg.utterance_id, text: "", clauses: [], sources: new Set(),
+    abort: new AbortController(), chain: Promise.resolve(), nextTime: 0, voiceEnd: lastVoiceAt, short: [],
+    el: null, heardAny: false, done: false, muted: !$("voice").checked,
+  };
+  return reply;
+}
+
+function showReply(r) {
+  const shown = r.text.replace(TAG, "");
+  if (!shown.trim()) return;
+  if (!r.el) r.el = addMessage("tofu", "");
+  r.el.textContent = shown;
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+async function synthesize(text, signal) {
+  const res = await fetch("/v1/tts", {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal,
+    body: JSON.stringify({ text, speed: Number($("speed").value) }),
+  });
+  if (res.status === 204) return null;
+  if (!res.ok) throw new Error("TTS " + res.status);
+  return ctx.decodeAudioData(await res.arrayBuffer());
+}
+
+/** Hold a piece that is too short to be spoken alone until the next one, or until the reply ends. */
+function addClause(r, piece) {
+  if (r.text.trimStart().startsWith("[skip]")) return;
+  r.short.push(piece);
+  if (r.short.join("").replace(VOICE_TAG, "").replace(/[^\p{L}\p{N}]/gu, "").length >= MIN_SPOKEN_CHARS) speakClause(r);
+}
+
+function speakClause(r) {
+  if (!r.short.length) return;
+  const clause = { parts: r.short, start: 0, duration: 0 };
+  const text = r.short.join("");
+  r.short = [];
+  r.clauses.push(clause);
+  const audio = synthesize(text, r.abort.signal);  // prefetch: do not wait for the clause before it
+  audio.catch(() => {});
+  r.chain = r.chain.then(async () => {
+    const buffer = await audio;
+    if (!buffer || r.abort.signal.aborted) return;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    clause.start = Math.max(r.nextTime, ctx.currentTime);
+    clause.duration = buffer.duration;
+    r.nextTime = clause.start + buffer.duration;
+    r.sources.add(source);
+    source.onended = () => {
+      r.sources.delete(source);
+      if (!r.sources.size && reply === r) setState("IDLE");
+    };
+    source.start(clause.start);
+    if (!r.heardAny) {
+      r.heardAny = true;
+      if (r.voiceEnd) {
+        const ttfa = Math.round(performance.now() - r.voiceEnd);
+        $("ttfa").textContent = ttfa + " ms";
+        send({ type: "client.metric", event: "ttfa", ttfa_ms: ttfa, playback_id: r.id });
+      }
+    }
+    setState("SPEAK");
+  }).catch((error) => {
+    if (!r.abort.signal.aborted) addMessage("error", String(error.message || error));
+  });
+}
+
+/** The part of the reply text that has been heard, by the share of each clause already played. */
+function spokenPrefix(r) {
+  let end = 0;
+  for (const clause of r.clauses) {
+    if (!clause.duration) break;
+    const share = Math.min(1, Math.max(0, (ctx.currentTime - clause.start) / clause.duration));
+    const from = r.text.indexOf(clause.parts[0], end);
+    if (from < 0 || share === 0) break;
+    let to = from;
+    for (const part of clause.parts) to = r.text.indexOf(part, to) + part.length;
+    end = from + Math.round((to - from) * share);
+    if (share < 1) break;
+  }
+  return r.text.slice(0, end);
+}
+
+function cancelReply() {
+  if (!reply) return;
+  reply.abort.abort();
+  for (const source of reply.sources) { source.onended = null; source.stop(); }
+  reply.sources.clear();
+  reply = null;
+}
+
+/** Muted reply: no audio exists, so it ends the moment its text is complete. */
+function finishMuted(r) {
+  if (reply === r) reply = null;
+  r.abort.abort();
+  send({ type: "playback.stopped", playback_id: r.id, spokenPrefix: r.text, triggeredByYield: false });
+  setState("IDLE");
+}
+
+async function finishReply(r) {
+  await r.chain;
+  const wait = () => r.nextTime - ctx.currentTime;
+  while (reply === r && wait() > 0) await new Promise((ok) => setTimeout(ok, Math.min(100, wait() * 1000 + 10)));
+  if (reply !== r) return;
+  reply = null;
+  send({ type: "playback.stopped", playback_id: r.id, spokenPrefix: r.text, triggeredByYield: false });
+  setState("IDLE");
+}
+
+// ---- server messages --------------------------------------------------------
+
+function onMessage(event) {
+  const msg = JSON.parse(event.data);
+  switch (msg.type) {
+    case "session.ready":
+      ready = true;
+      break;
+    case "decision":
+      if (!(reply && reply.sources.size)) setState(msg.name.replace("ACT_", ""));
+      break;
+    case "reply.start":
+      newReply(msg);
+      setState("SPEAK");
+      break;
+    case "reply.delta":
+      if (reply) { reply.text += msg.delta; showReply(reply); }
+      break;
+    case "clause": {
+      const r = reply || newReply(msg);
+      if (!msg.playback_id) { r.text += msg.text; showReply(r); }  // server without reply streaming
+      if (!r.muted) addClause(r, msg.text);
+      break;
+    }
+    case "reply.done": {
+      const r = reply || newReply(msg);
+      r.text = msg.text;
+      r.done = true;
+      showReply(r);
+      if (r.muted) { finishMuted(r); break; }
+      speakClause(r);
+      finishReply(r);
+      break;
+    }
+    case "yield": {
+      // Why nothing to report without an id: no part of that reply reached this page.
+      if (msg.playback_id) {
+        const heard = reply && reply.id === msg.playback_id ? spokenPrefix(reply) : "";
+        if (reply && reply.el) reply.el.textContent = heard.replace(TAG, "") + "—";
+        send({ type: "playback.stopped", playback_id: msg.playback_id, spokenPrefix: heard, triggeredByYield: true });
+      }
+      cancelReply();
+      setState("YIELD", 800);
+      break;
+    }
+    case "transcript.ready":
+      addUserText(msg.text);
+      break;
+    case "session.recovered":
+      cancelReply();
+      setState("IDLE");
+      break;
+  }
+}
+
+// Why insert before the reply: ASR finishes after the reply to the same utterance has started.
+function addUserText(text) {
+  const el = addMessage("user", text);
+  if (reply && reply.el) $("log").insertBefore(el, reply.el);
+}
+
+// ---- microphone -------------------------------------------------------------
+
+const WORKLET = `
+registerProcessor("pcm16k", class extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.ratio = sampleRate / 16000;
+    this.frame = new Int16Array(640);
+    this.n = 0; this.sum = 0; this.weight = 0;
+  }
+  process(inputs) {
+    const input = inputs[0][0];
+    if (!input) return true;
+    for (const x of input) {
+      // Averaging over each output period keeps what lies above 8 kHz from folding back.
+      let left = 1;
+      while (left > 0) {
+        const take = Math.min(left, this.ratio - this.weight);
+        this.sum += x * take; this.weight += take; left -= take;
+        if (this.weight < this.ratio - 1e-9) break;
+        const v = this.sum / this.weight;
+        this.sum = 0; this.weight = 0;
+        this.frame[this.n++] = Math.max(-32768, Math.min(32767, Math.round(v * 32768)));
+        if (this.n === 640) {
+          this.port.postMessage(this.frame.buffer, [this.frame.buffer]);
+          this.frame = new Int16Array(640); this.n = 0;
+        }
+      }
+    }
+    return true;
+  }
+});`;
+
+function onFrame(buffer) {
+  const pcm = new Int16Array(buffer);
+  let sum = 0;
+  for (const v of pcm) sum += v * v;
+  const db = 10 * Math.log10(sum / pcm.length / (32768 * 32768) + 1e-12);
+  $("level").value = db;
+  if (db > VOICE_DBFS && !reply) lastVoiceAt = performance.now();
+  if (ready && ws && ws.readyState === WebSocket.OPEN) ws.send(buffer);
+}
+
+async function connect() {
+  $("toggle").textContent = "切断";
+  try {
+    ctx = new AudioContext();
+    audioConstraints = Object.fromEntries(AUDIO_PROCESSING.map((name) => [name, $(name).checked]));
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { ...audioConstraints, channelCount: 1 } });
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
+    await ctx.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+    const node = new AudioWorkletNode(ctx, "pcm16k");
+    node.port.onmessage = (e) => onFrame(e.data);
+    ctx.createMediaStreamSource(mic).connect(node);
+    node.connect(ctx.destination);  // silent output; keeps the node pulled
+    await promptLoaded;
+    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${wsProto}//${location.host}/v1/duplex`);
+    ws.onopen = startSession;
+    ws.onmessage = onMessage;
+    ws.onclose = disconnect;
+  } catch (error) {
+    addMessage("error", String(error.message || error));
+    disconnect();
+  }
+}
+
+function disconnect() {
+  cancelReply();
+  ready = false;
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  if (mic) { mic.getTracks().forEach((t) => t.stop()); mic = null; }
+  if (ctx) { ctx.close(); ctx = null; }
+  $("toggle").textContent = "接続";
+  $("level").value = -60;
+  clearTimeout(stateTimer);
+  stateTimer = 0;
+  setState("IDLE");
+}
+
+$("toggle").onclick = () => ($("toggle").textContent === "接続" ? connect() : disconnect());
+$("apply").onclick = startSession;
+// Why reconnect: the processing is fixed when the microphone is opened.
+for (const name of AUDIO_PROCESSING) {
+  $(name).onchange = () => { if (mic) { disconnect(); connect(); } };
+}
+// Why keep the reply: its text is still arriving; it ends through finishMuted at reply.done.
+$("voice").onchange = () => {
+  const r = reply;
+  if (!r || $("voice").checked || r.muted) return;
+  const heard = spokenPrefix(r);
+  r.muted = true;
+  r.abort.abort();
+  for (const source of r.sources) { source.onended = null; source.stop(); }
+  r.sources.clear();
+  r.clauses = []; r.short = [];
+  if (r.done) {
+    reply = null;
+    send({ type: "playback.stopped", playback_id: r.id, spokenPrefix: heard, triggeredByYield: false });
+    setState("IDLE");
+  }
+};
+if (new URLSearchParams(location.search).get("mute") === "1") $("voice").checked = false;
+// Why ask the server: without a TTS server every spoken reply would fail on /v1/tts.
+fetch("/health").then((res) => res.json()).then((h) => { if (h.tts_enabled === false) $("voice").checked = false; }).catch(() => {});
+$("speed").oninput = () => { $("speedValue").textContent = Number($("speed").value).toFixed(2); };
+</script>
+</body>
+</html>

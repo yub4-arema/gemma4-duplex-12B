@@ -1,0 +1,13 @@
+{
+  "git_tree": "5e0ea29a1f3b3d2c6f28bd61c1dccf8668f9673b",
+  "ignored": {
+    "data": {
+      "files": 7,
+      "sha256": "a64b66aad0a5fa56823b355d719e42a362ffb1393ba3c35ee9b5a852efb09d65"
+    },
+    "work": {
+      "files": 25401,
+      "sha256": "2f123ba40c5f03bf111fb0e88992f0875c6102cd32faafaf6fe39d8cbd277005"
+    }
+  }
+}
