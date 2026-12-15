@@ -1225,12 +1225,41 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=True,
         help="Keep dodging replies (`えっ、何ですか`, noise, English) out of history and KV.",
     )
+    p.add_argument(
+        "--quarantine-repeat",
+        action=flag,
+        default=None,
+        help="Keep a reply that copies one of the last 3 replies out of history and KV (the server runs with it on).",
+    )
+    p.add_argument(
+        "--max-audio-history-turns",
+        type=int,
+        default=None,
+        help="Past turns kept as raw audio; older ones are dropped whole. 0 keeps all (until the context fills)."
+        " The server runs with 3.",
+    )
+    p.add_argument(
+        "--cross-turn-repeat-penalty",
+        action=flag,
+        default=None,
+        help="Count the text before the reply (the previous reply) in the repetition penalty window (on).",
+    )
+    p.add_argument("--presence-penalty", type=float, default=None, help="Presence penalty of the reply sampler.")
     return p.parse_args(argv)
 
 
-def build_session_config(args: argparse.Namespace, probe: OptionCProbe | None = None) -> SessionConfig:
-    """Defaults, then the probe bundle's calibration, then explicit CLI values."""
+# Why not the `SessionConfig` defaults: a session built without the server keeps every audio turn and
+# every reply, which the long-history walks of the tests rely on. `main` serves with these instead.
+SERVING_SESSION_DEFAULTS: dict[str, Any] = {"max_audio_history_turns": 3, "quarantine_repeat_replies": True}
+
+
+def build_session_config(
+    args: argparse.Namespace, probe: OptionCProbe | None = None, serving: bool = False
+) -> SessionConfig:
+    """Defaults (the serving ones when `serving`), then the probe bundle's calibration, then explicit CLI values."""
     cfg = SessionConfig(**probe.session_config_overrides()) if probe else SessionConfig()
+    if serving:
+        cfg = replace(cfg, **SERVING_SESSION_DEFAULTS)
     cli = {
         "speech_onset_confirm_ticks": args.onset_confirm,
         "speak_confirm_ticks": args.speak_confirm,
@@ -1238,8 +1267,14 @@ def build_session_config(args: argparse.Namespace, probe: OptionCProbe | None = 
         "listening_bias": args.listening_bias,
         "playing_bias": args.playing_bias,
         "quarantine_escape_replies": args.quarantine_escape,
-    }
-    return replace(cfg, **{k: v for k, v in cli.items() if v is not None})
+        "quarantine_repeat_replies": args.quarantine_repeat,
+        "cross_turn_repeat_penalty": args.cross_turn_repeat_penalty,
+        "presence_penalty": args.presence_penalty,
+        }
+    kept = {k: v for k, v in cli.items() if v is not None}
+    if args.max_audio_history_turns is not None:
+        kept["max_audio_history_turns"] = args.max_audio_history_turns if args.max_audio_history_turns > 0 else None
+    return replace(cfg, **kept)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1261,7 +1296,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     app = create_app(
         lambda: Gemma4AudioEngine(cfg),
         asr_fn=make_http_asr(args.asr_url, args.asr_model) if args.asr_url else None,
-        session_cfg=build_session_config(args, probe),
+        session_cfg=build_session_config(args, probe, serving=True),
         probe=probe,
         guard_cfg=GuardConfig(
             silence_dbfs_min=args.silence_dbfs_min,

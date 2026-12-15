@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import difflib
 import re
 from typing import Any, Callable, Protocol, Sequence
 
@@ -74,6 +75,21 @@ class SessionConfig:
     top_p: float = 0.9
     repeat_penalty: float = 1.15
     repeat_last_n: int = 64
+    presence_penalty: float = 0.0
+    # Why on by default: the stock `llama-server` also puts the prompt's text tokens (audio ones excluded)
+    # into the repetition window, so the previous reply is penalised; without it 12 identical replies in a
+    # row were measured, and the first token of a reply never saw any penalty.
+    cross_turn_repeat_penalty: bool = True
+    # Why a cap: with every past turn kept as raw audio the model copies its own earlier replies
+    # (loops on 318 measured runs fell to 0 with 3). Turns beyond it are dropped whole, not turned into
+    # ASR text, because text history next to audio history made it answer from the text.
+    # Why `None` here and 3 on the command line: the walks over long histories in the tests assume that
+    # every audio turn stays in the KV; `server.build_session_config` sets the value the server runs with.
+    max_audio_history_turns: int | None = None
+    # Why a reply that repeats a recent one stays out of history: the penalty lowers the copy rate but
+    # cannot rule it out, and a kept copy seeds the next one. Off here for the same reason as the cap
+    # (the fake engines of the tests answer the same text every turn); the command line turns it on.
+    quarantine_repeat_replies: bool = False
     decision_bias: dict[int, float] = field(default_factory=dict)
     # Per-state calibration; `None` falls back to `decision_bias`.
     listening_bias: dict[int, float] | None = None
@@ -168,6 +184,33 @@ def is_escape_reply(text: str) -> bool:
     return sum(w in t for w in _ESCAPE_WEAK) >= 2
 
 
+_REPEAT_IGNORED_CHARS_RE = re.compile(r"[\s、。，．,.!?！？…・「」『』（）()\[\]~〜ー-]+")
+_REPEAT_MIN_CHARS = 5
+_REPEAT_LOOKBACK_TURNS = 3
+
+
+def _normalize_reply(text: str) -> str:
+    return _REPEAT_IGNORED_CHARS_RE.sub("", text)
+
+
+def is_repeat_reply(ai_text: str, recent_ai_texts: Sequence[str], threshold: float = 0.9) -> bool:
+    """Whether a reply copies one of the last turns' replies (equal, or at least `threshold` similar).
+
+    Spaces and punctuation are ignored. Replies of 4 characters or fewer never count: `はい。` twice in
+    a row is a normal back-channel, not a loop.
+    """
+    cur = _normalize_reply(ai_text)
+    if len(cur) < _REPEAT_MIN_CHARS:
+        return False
+    for prev_text in list(recent_ai_texts)[-_REPEAT_LOOKBACK_TURNS:]:
+        prev = _normalize_reply(prev_text)
+        if len(prev) < _REPEAT_MIN_CHARS:
+            continue
+        if cur == prev or difflib.SequenceMatcher(None, cur, prev, autojunk=False).ratio() >= threshold:
+            return True
+    return False
+
+
 def _scores_are_finite(logits: np.ndarray, allowed: Sequence[int]) -> bool:
     return all(np.isfinite(float(logits[int(tid)])) for tid in allowed)
 
@@ -193,6 +236,7 @@ def _sample_reply_token(
     repeat_penalty: float,
     repeat_last_n: int,
     rng: np.random.Generator | None = None,
+    presence_penalty: float = 0.0,
 ) -> int:
     """`sample_next_token`, sorting only the likeliest candidates when they hold the whole nucleus.
 
@@ -200,23 +244,34 @@ def _sample_reply_token(
     more than half of the time the first spoken sentence waited for.
     """
     work = apply_repetition_penalty(
-        logits, recent_token_ids=recent_token_ids, repeat_penalty=repeat_penalty, repeat_last_n=repeat_last_n
+        logits,
+        recent_token_ids=recent_token_ids,
+        repeat_penalty=repeat_penalty,
+        repeat_last_n=repeat_last_n,
+        presence_penalty=presence_penalty,
     )
     ids = _candidate_ids(work)
-    if ids is not None and temperature > 0.0:
+    # Why only inside (0, 1): `sample_next_token` applies no cut-off at 0 or at 1 and above.
+    if ids is not None and temperature > 0.0 and 0.0 < top_p < 1.0:
         forbidden = np.asarray(forbidden_ids, dtype=np.int64)
         forbidden = forbidden[(forbidden >= 0) & (forbidden < work.shape[0])]
-        probs = np.exp((work - np.max(work)) / temperature, dtype=np.float32)
-        probs[forbidden] = 0.0
-        held = float(probs[ids].sum(dtype=np.float64))
-        # The cut-off is a share of the whole distribution, so restate it as a share of the candidates.
-        local_top_p = top_p * float(probs.sum(dtype=np.float64)) / held if held > 0.0 else 1.0
-        if local_top_p < 1.0:
-            local = np.flatnonzero(np.isin(ids, forbidden))
-            picked = sample_next_token(
-                work[ids], forbidden_ids=local, temperature=temperature, top_p=local_top_p, rng=rng
-            )
-            return int(ids[picked])
+        # Why not take the cut when ids tie across it: `argpartition` keeps an arbitrary subset of the
+        # tied logits, so the nucleus could differ from the full sort's.
+        outside = np.ones(work.shape[0], dtype=bool)
+        outside[ids] = False
+        tie_at_cut = bool(outside.any()) and float(work[outside].max()) >= float(work[ids].min())
+        if not tie_at_cut:
+            probs = np.exp((work - np.max(work)) / temperature, dtype=np.float32)
+            probs[forbidden] = 0.0
+            held = float(probs[ids].sum(dtype=np.float64))
+            # The cut-off is a share of the whole distribution, so restate it as a share of the candidates.
+            local_top_p = top_p * float(probs.sum(dtype=np.float64)) / held if held > 0.0 else 1.0
+            if local_top_p < 1.0:
+                local = np.flatnonzero(np.isin(ids, forbidden))
+                picked = sample_next_token(
+                    work[ids], forbidden_ids=local, temperature=temperature, top_p=local_top_p, rng=rng
+                )
+                return int(ids[picked])
     return sample_next_token(work, forbidden_ids=forbidden_ids, temperature=temperature, top_p=top_p, rng=rng)
 
 
@@ -638,7 +693,21 @@ class DuplexSession:
         if self._playing_speech_run >= max(1, int(self.cfg.speech_onset_confirm_ticks)):
             self._playing_speech_confirmed = True
 
+    def _drop_audio_turns_over_cap(self) -> bool:
+        """Drop the oldest turns heard as raw audio beyond `max_audio_history_turns`, whole; whether any went."""
+        cap = self.cfg.max_audio_history_turns
+        if cap is None:
+            return False
+        cap = max(0, int(cap))
+        audio_idx = [i for i, t in enumerate(self.history) if t.user_text is None and self._cached_audio(t) is not None]
+        over = audio_idx[: max(0, len(audio_idx) - cap)]
+        for i in reversed(over):
+            dropped = self.history.pop(i)
+            self._history_audio.pop(id(dropped), None)
+        return bool(over)
+
     def _open_new_turn(self, evt_id: int) -> None:
+        self._drop_audio_turns_over_cap()
         self._trim_history_if_needed()
         self._sync_history_prefix()
         self._turn_start = self.engine.checkpoint()
@@ -868,6 +937,22 @@ class DuplexSession:
         carry = np.concatenate(self._playing_frames[onset:]) if self._playing_frames[onset:] else None
         return True, carry
 
+    def _history_text_tail(self) -> list[int]:
+        """Text token ids at the end of the KV, audio frames left out, for the repetition window."""
+        n = int(self.cfg.repeat_last_n)
+        if not self.cfg.cross_turn_repeat_penalty or n == 0:
+            return []
+        tail: list[int] = []
+        limit = n if n > 0 else len(self._kv_tokens)
+        for item in reversed(self._kv_tokens):
+            if isinstance(item, tuple):
+                continue
+            tail.append(int(item))
+            if len(tail) >= limit:
+                break
+        tail.reverse()
+        return tail
+
     def _generate_tokens_loop(
         self,
         on_clause: Callable[[str], None] | None = None,
@@ -882,6 +967,8 @@ class DuplexSession:
         pending_gen_pcm = np.zeros(0, dtype=np.float32)
         unprobed_frames: list[np.ndarray] = []
         cur_logits: np.ndarray | None = None
+        # Why once per reply: the text before the reply cannot change while it is written.
+        history_tail = self._history_text_tail()
 
         def _flush_clause(force: bool = False) -> bool:
             nonlocal clause_buf, first_clause_sent
@@ -904,10 +991,11 @@ class DuplexSession:
                 forbidden_ids=self.forbidden_ids,
                 temperature=self.cfg.temperature,
                 top_p=self.cfg.top_p,
-                recent_token_ids=gen_tokens,
+                recent_token_ids=history_tail + gen_tokens if history_tail else gen_tokens,
                 repeat_penalty=self.cfg.repeat_penalty,
                 repeat_last_n=self.cfg.repeat_last_n,
                 rng=self._rng,
+                presence_penalty=self.cfg.presence_penalty,
             )
             if tok == TURN_END or self.engine.is_eog(tok):
                 _flush_clause(force=True)
@@ -1014,13 +1102,18 @@ class DuplexSession:
             evt_id=EVT_LISTENING,
             ai_action_id=ACT_SPEAK if user_turn_text is None and self.probe is None else None,
         )
-        quarantine = self.cfg.quarantine_escape_replies and is_escape_reply(ai_text)
+        quarantine = (self.cfg.quarantine_escape_replies and is_escape_reply(ai_text)) or (
+            self.cfg.quarantine_repeat_replies
+            and is_repeat_reply(ai_text, [t.ai_text for t in self.history[-_REPEAT_LOOKBACK_TURNS:]])
+        )
         if quarantine:
             # Why not commit: the turn would stay in KV and history, and the next reply would copy it.
             self.committed_turn_id = None
             self.quarantined_turns += 1
         else:
             self._commit_turn(turn)
+        # Why before the fast path below: it appends to the KV as it is, which still holds a dropped turn.
+        dropped_old_audio = self._drop_audio_turns_over_cap()
         self._quarantined_playback = quarantine
         self.playing = True
         self.speech_seen_in_span = False
@@ -1033,6 +1126,7 @@ class DuplexSession:
         self._listening_frames.clear()
         if (
             not quarantine
+            and not dropped_old_audio
             and self.probe is None
             and user_turn_text is None
             and not self.engine.in_audio_span
