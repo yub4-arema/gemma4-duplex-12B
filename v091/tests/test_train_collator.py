@@ -152,9 +152,10 @@ def test_duplex_dataset_fail_fast_on_overlength(tmp_path: Path) -> None:
 
 
 def test_duplex_dataset_and_collator_match_prompt_builder_on_real_val() -> None:
-    val_path = V09_ROOT / "data" / "duplex_v1" / "val.jsonl"
-    if not val_path.exists():
-        pytest.skip("duplex_v1/val.jsonl not present")
+    # Read-only asset: the frozen v09 tree holds the data; v091 has none of its own.
+    v09_data_root = REPO_ROOT / "v09"
+    val_path = v09_data_root / "data" / "duplex_v1" / "val.jsonl"
+    assert val_path.exists(), f"read-only asset missing: {val_path}"
 
     tok_fn = _make_dummy_tokenize()
     max_len = 16384
@@ -185,7 +186,7 @@ def test_duplex_dataset_and_collator_match_prompt_builder_on_real_val() -> None:
             pass
 
     try:
-        ds = DuplexDataset(val_path, V09_ROOT, tok_fn, max_length=max_len)
+        ds = DuplexDataset(val_path, v09_data_root, tok_fn, max_length=max_len)
         assert len(ds) > 0
 
         # Pick diverse representative indices: audio SPEAK/LISTEN/IDLE/YIELD, >20s span, async_asr hist, text-only.

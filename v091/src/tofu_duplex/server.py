@@ -60,7 +60,7 @@ from .protocol import (
     STEP_FRAMES,
     HistoryTurn,
 )
-from .session import AudioEngineLike, DuplexSession, SessionConfig
+from .session import AudioEngineLike, DuplexSession, SessionConfig, TextTurnFailed
 
 STEP_SAMPLES = STEP_FRAMES * AUDIO_FRAME_SAMPLES  # 3840 samples = 240 ms @ 16 kHz
 
@@ -469,6 +469,23 @@ def _parse_history(raw: Sequence[dict[str, Any]] | None) -> list[HistoryTurn]:
     return turns
 
 
+class PcmStream:
+    """Decode the binary messages of one connection as one byte stream, wherever the client cuts them."""
+
+    def __init__(self) -> None:
+        self._rest = b""
+
+    def reset(self) -> None:
+        self._rest = b""
+
+    def decode(self, data: bytes, pcm_format: str) -> np.ndarray:
+        width = 4 if pcm_format.lower().strip() in ("f32", "float32") else 2
+        joined = self._rest + data
+        usable = len(joined) - len(joined) % width
+        self._rest = joined[usable:]
+        return _decode_pcm_bytes(joined[:usable], pcm_format)
+
+
 def _decode_pcm_bytes(data: bytes, pcm_format: str) -> np.ndarray:
     if not data:
         return np.zeros(0, dtype=np.float32)
@@ -535,6 +552,8 @@ class DuplexRuntime:
         self.session_cfg = session_cfg
         self.kv_lock = threading.Lock()
         self.session: DuplexSession | None = None
+        self.connections = 0  # the newest socket owns the session; an older one is closed when it speaks
+        self.judge_recoveries = 0  # rebuilds that a text turn caused, for the socket to report
         self.asr_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tofu-asr")
 
     def ensure_ready(self) -> AudioEngineLike:
@@ -546,6 +565,19 @@ class DuplexRuntime:
                 self.session = DuplexSession(self._engine, cfg=self.session_cfg, probe=self.probe)
                 self.session.start()
             return self._engine
+
+    def take_over(self) -> int:
+        """Give the session to a new connection: no playback or half-heard audio of the last one is left."""
+        self.ensure_ready()
+        with self.kv_lock:
+            assert self.session is not None
+            self.connections += 1
+            mine = self.connections
+            try:
+                self.session.start()
+            except (RuntimeError, ValueError):
+                self.recover("connect")
+            return mine
 
     def close(self) -> None:
         self.asr_executor.shutdown(wait=False)
@@ -592,6 +624,19 @@ class DuplexRuntime:
                 self.recover(during)
                 return None, True
 
+    def _text_turn(self, prompt_text: str) -> Any:
+        assert self.session is not None
+        try:
+            return self.session.generate_text_turn(prompt_text)
+        except TextTurnFailed:
+            # Nothing the user said was lost: try once more before the session is rebuilt.
+            logger.warning("text turn failed; the live audio was put back", exc_info=True)
+            return self.session.generate_text_turn(prompt_text)
+
+    def _recover_judge(self, during: str) -> None:
+        self.recover(during)
+        self.judge_recoveries += 1
+
     def run_judge(self, req: JudgeRequest) -> JudgeResponse:
         self.ensure_ready()
         with self.kv_lock:
@@ -604,13 +649,13 @@ class DuplexRuntime:
             if req.thought:
                 prompt_text = f"[思考メモ] {req.thought.strip()}\n\n{req.user_text}"
             try:
-                res = self.session.generate_text_turn(prompt_text)
+                res = self._text_turn(prompt_text)
             except (RuntimeError, ValueError):
-                self.recover("judge")
+                self._recover_judge("judge")
                 try:
                     res = self.session.generate_text_turn(prompt_text)
                 except (RuntimeError, ValueError):
-                    self.recover("judge_retry")  # the request itself does not fit: stay usable
+                    self._recover_judge("judge_retry")  # the request itself does not fit: stay usable
                     raise
             text = res.text
             return JudgeResponse(
@@ -709,13 +754,19 @@ def create_app(
     async def post_judge(req: JudgeRequest) -> JudgeResponse:
         if not req.user_text.strip():
             raise HTTPException(status_code=400, detail="user_text must not be empty")
+        try:
+            _parse_history(req.history)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"bad history: {exc}") from exc
         return await asyncio.to_thread(runtime.run_judge, req)
 
     @app.websocket("/v1/duplex")
     async def ws_duplex(websocket: WebSocket) -> None:
         await websocket.accept()
-        runtime.ensure_ready()
+        my_turn = await asyncio.to_thread(runtime.take_over)
+        judge_recoveries = runtime.judge_recoveries
         pcm_format = "int16"
+        pcm_stream = PcmStream()
         pcm_buf = np.zeros(0, dtype=np.float32)
         in_gen_pcm_queue: list[np.ndarray] = []
         in_gen_pcm_lock = threading.Lock()
@@ -835,7 +886,7 @@ def create_app(
                 recv_task = None
                 # Once a control message is waiting, later audio queues behind it to keep the order.
                 if msg.get("bytes") and not deferred:
-                    samples = _decode_pcm_bytes(msg["bytes"], pcm_format)
+                    samples = pcm_stream.decode(msg["bytes"], pcm_format)
                     _record_mic(samples)
                     with in_gen_pcm_lock:
                         in_gen_pcm_queue.append(samples)
@@ -988,9 +1039,24 @@ def create_app(
                 if msg.get("type") == "websocket.disconnect":
                     close_info = {"code": msg.get("code"), "reason": msg.get("reason")}
                     break
+                if my_turn != runtime.connections:
+                    # Why close: two sockets stepping one KV would hear each other's audio.
+                    close_info = {"code": 4001, "reason": "replaced by a newer connection"}
+                    await websocket.close(**close_info)
+                    break
+                if judge_recoveries != runtime.judge_recoveries:
+                    judge_recoveries = runtime.judge_recoveries
+                    await _recovered("judge")
 
                 if msg.get("text") is not None:
-                    data = json.loads(msg["text"])
+                    try:
+                        data = json.loads(msg["text"])
+                        if not isinstance(data, dict):
+                            raise ValueError("a message must be a JSON object")
+                        hist = _parse_history(data.get("history"))
+                    except (AttributeError, TypeError, ValueError) as exc:
+                        await _send_json({"type": "error", "message": f"bad message: {exc}"})
+                        continue
                     mtype = str(data.get("type") or "")
                     if mtype == "client.metric":
                         _client_metric(data)
@@ -998,7 +1064,6 @@ def create_app(
                     if mtype in ("session.start", "session.config"):
                         pcm_format = str(data.get("pcm_format") or pcm_format)
                         sys_txt = str(data.get("system_text") or "")
-                        hist = _parse_history(data.get("history"))
                         constraints = data.get("audio_constraints")
                         _log(
                             mtype,
@@ -1017,6 +1082,7 @@ def create_app(
 
                         await asyncio.to_thread(runtime.run_recovering, "session.start", _start_sess)
                         pcm_buf = np.zeros(0, dtype=np.float32)
+                        pcm_stream.reset()
                         yield_sent = False
                         playback_id = None
                         cut_off_id = None
@@ -1127,7 +1193,7 @@ def create_app(
                 raw_bytes = msg.get("bytes")
                 if not raw_bytes:
                     continue
-                samples = _decode_pcm_bytes(raw_bytes, pcm_format)
+                samples = pcm_stream.decode(raw_bytes, pcm_format)
                 if samples.size == 0:
                     continue
                 _record_mic(samples)
@@ -1238,7 +1304,7 @@ def create_app(
                 # Audio set aside during a generation that the disconnect ended.
                 for m in deferred:
                     if m.get("bytes"):
-                        _record_mic(_decode_pcm_bytes(m["bytes"], pcm_format))
+                        _record_mic(pcm_stream.decode(m["bytes"], pcm_format))
                 _log("ws.close", **close_info)
                 recorder.end_connection(conn)
 

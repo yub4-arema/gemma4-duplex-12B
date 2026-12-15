@@ -21,7 +21,7 @@ import audit_dataset  # noqa: E402
 
 # `v09/data/` is gitignored, so a child worktree only finds it in the main checkout.
 TRAIN_CANDIDATES = (
-    V09_ROOT / "data" / "duplex_v1" / "train.jsonl",
+    V09_ROOT.parent / "v09" / "data" / "duplex_v1" / "train.jsonl",
     Path(r"C:\Users\tsuch\dev\tofu\tofu-llm\v09\data\duplex_v1\train.jsonl"),
 )
 
@@ -253,7 +253,7 @@ def test_text_audit_reads_splits_and_fails_on_templates(tmp_path: Path) -> None:
 def test_anti_template_blockers_on_local_train_split() -> None:
     path = next((p for p in TRAIN_CANDIDATES if p.exists()), None)
     if path is None:
-        pytest.skip("duplex_v1/train.jsonl is gitignored and not present on this machine")
+        raise AssertionError("read-only asset missing: v09/data/duplex_v1/train.jsonl")
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     report = audit_dataset.audit_anti_template(rows)
     if any(str(r.get("response_text")) == "なるほど、そうなんですね。" for r in rows):

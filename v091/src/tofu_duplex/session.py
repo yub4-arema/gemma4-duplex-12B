@@ -171,9 +171,11 @@ _ESCAPE_STRONG_RE = re.compile(
     "|ノイズ(?:だけ|ばかり|しか|のよう|みたい|が(?:多|入|混|ひど|大き)|ですか|でした|です)"
     "|英語(?:のよう|っぽ|に聞こえ|に切り替|が流れ|が混|を話し|で話してい)"
     "|何を言(?:っ|われ)|何と言(?:っ|われ)"
+    "|雑音(?:だけ|ばかり|しか)|(?:音声|音|声)が(?:途切れ|途絶え|乱れ)"
+    "|今の(?:音声|音|声)は(?:何|なに)"
 )
 _ESCAPE_ASKBACK_RE = re.compile(r"^(?:えっ|え|あれ|ん)[、，,…\s]*(?:何|なに)(?:ですか|でしょう|って|を言)")
-_ESCAPE_WEAK = ("英語", "ノイズ", "雑音", "音声", "聞こえ", "通話", "受信", "通信")
+_ESCAPE_SIGNAL_WORDS = ("英語", "ノイズ", "雑音", "音声", "聞こえ", "通話", "受信", "通信")
 
 
 def is_escape_reply(text: str) -> bool:
@@ -183,9 +185,9 @@ def is_escape_reply(text: str) -> bool:
         return False
     if _ESCAPE_STRONG_RE.search(t):
         return True
-    if len(t) <= 40 and _ESCAPE_ASKBACK_RE.match(t):
-        return True
-    return sum(w in t for w in _ESCAPE_WEAK) >= 2
+    # Why not two signal words on their own: `はい、音声はちゃんと聞こえてますよ` is an answer, and taking it
+    # for a dodge also erased the question it answered.
+    return bool(_ESCAPE_ASKBACK_RE.match(t)) and (len(t) <= 40 or any(w in t for w in _ESCAPE_SIGNAL_WORDS))
 
 
 _REPEAT_IGNORED_CHARS_RE = re.compile(r"[\s、。，．,.!?！？…・「」『』（）()\[\]~〜ー-]+")
@@ -305,6 +307,10 @@ def _to_floor_frames(
     return frames, rem
 
 
+class TextTurnFailed(RuntimeError):
+    """A text turn could not be decoded; the live audio stream it interrupted is back as it was."""
+
+
 class DuplexSession:
     """Manage Gemma 4 KV prefix reuse, FSM probes, P0-1..P0-5 guards, and text/voice replies.
 
@@ -344,6 +350,8 @@ class DuplexSession:
         self.committed_turn_id: int | None = None
         self.quarantined_turns: int = 0
         self._quarantined_playback: bool = False
+        # Why not `history[-1]`: a history adopted during the playback ends with someone else's turn.
+        self._playback_turn: HistoryTurn | None = None
 
         self.speech_seen_in_span: bool = False
         self.post_speech_idle_ticks: int = 0
@@ -408,6 +416,8 @@ class DuplexSession:
         self._history_audio.pop(id(old), None)
         if record is not None and updated.user_text is None:
             self._history_audio[id(updated)] = _CachedAudio(updated, record.audio_id, record.frames, record.asr_text)
+        if old is self._playback_turn:
+            self._playback_turn = updated
         self.history[idx] = updated
 
     def listening_pcm(self) -> np.ndarray:
@@ -665,6 +675,7 @@ class DuplexSession:
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
         self.playing = bool(playing)
+        self._playback_turn = self.history[-1] if self.playing and self.history else None
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
         self._listen_onset_streak = 0
@@ -1128,6 +1139,13 @@ class DuplexSession:
             on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm, on_token=on_token, probe_gate=probe_gate
         )
 
+    def _is_unfit_reply(self, ai_text: str, earlier: Sequence[HistoryTurn]) -> bool:
+        """Whether a reply is one that the quarantine keeps out of history."""
+        if self.cfg.quarantine_escape_replies and is_escape_reply(ai_text):
+            return True
+        recent = [t.ai_text for t in earlier[-_REPEAT_LOOKBACK_TURNS:]]
+        return self.cfg.quarantine_repeat_replies and is_repeat_reply(ai_text, recent)
+
     def enter_playing(
         self,
         user_turn_text: str | None,
@@ -1148,16 +1166,16 @@ class DuplexSession:
             evt_id=EVT_LISTENING,
             ai_action_id=ACT_SPEAK if user_turn_text is None and self.probe is None else None,
         )
-        quarantine = (self.cfg.quarantine_escape_replies and is_escape_reply(ai_text)) or (
-            self.cfg.quarantine_repeat_replies
-            and is_repeat_reply(ai_text, [t.ai_text for t in self.history[-_REPEAT_LOOKBACK_TURNS:]])
-        )
+        # Why only answers to speech: the loops came from audio the model failed to ground, and a typed
+        # comment may well be about noise or English.
+        quarantine = user_turn_text is None and self._is_unfit_reply(ai_text, self.history)
         if quarantine:
             # Why not commit: the turn would stay in KV and history, and the next reply would copy it.
             self.committed_turn_id = None
             self.quarantined_turns += 1
         else:
             self._commit_turn(turn)
+        self._playback_turn = None if quarantine else self.history[-1]
         # Why before the fast path below: it appends to the KV as it is, which still holds a dropped turn.
         dropped_old_audio = self._drop_audio_turns_over_cap()
         self._quarantined_playback = quarantine
@@ -1201,6 +1219,8 @@ class DuplexSession:
         amended history.
         """
         if self.playing or not spoken_prefix or not self.history or self.history[-1].ai_text:
+            return False
+        if self._is_unfit_reply(spoken_prefix, self.history[:-1]):
             return False
         live = self._suspend_live_state()
         self._replace_turn(len(self.history) - 1, replace(self.history[-1], ai_text=spoken_prefix))
@@ -1262,11 +1282,15 @@ class DuplexSession:
         if self.playing and self._quarantined_playback:
             # The quarantined reply is not in history, so what was heard of it must not overwrite the last turn.
             unchanged_audio_history = True
-        elif self.playing and self.history:
-            last = self.history[-1]
-            unchanged_audio_history = (last.user_text is None and spoken_prefix == last.ai_text)
-            self._replace_turn(len(self.history) - 1, replace(last, ai_text=spoken_prefix))
-        elif not self.playing:
+        elif self.playing:
+            idx = next((i for i, t in enumerate(self.history) if t is self._playback_turn), None)
+            if idx is not None:
+                heard = self.history[idx]
+                unchanged_audio_history = (
+                    idx == len(self.history) - 1 and heard.user_text is None and spoken_prefix == heard.ai_text
+                )
+                self._replace_turn(idx, replace(heard, ai_text=spoken_prefix))
+        else:
             turn = HistoryTurn(
                 user_text=interrupted_user_text,
                 user_audio_n_tokens=interrupted_user_audio_n_tokens,
@@ -1276,6 +1300,7 @@ class DuplexSession:
             )
             self._commit_turn(turn)
         self._quarantined_playback = False
+        self._playback_turn = None
         self.playing = False
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
@@ -1360,14 +1385,25 @@ class DuplexSession:
         """Handle a Tofulive text prompt (comment/Thinker) safely with `parse_special=False`.
 
         The live audio stream resumes afterwards; the text turn itself is not added to history.
+        A failed decode raises `TextTurnFailed` when the live stream could be put back, so that only the
+        text turn is lost and not what the user was saying.
         """
         live = self._suspend_live_state()
-        self._sync_history_prefix()
-        self._turn_start = self.engine.checkpoint()
-        open_ids = self.prompt.build_text_turn_open_ids(user_text)
-        self._decode_tokens(open_ids, compute_last_logits=True)
-        self._reset_playing_speech()
-        result = self._generate_tokens_loop(on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm)
+        try:
+            self._sync_history_prefix()
+            self._turn_start = self.engine.checkpoint()
+            open_ids = self.prompt.build_text_turn_open_ids(user_text)
+            self._decode_tokens(open_ids, compute_last_logits=True)
+            self._reset_playing_speech()
+            result = self._generate_tokens_loop(on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm)
+        except (RuntimeError, ValueError) as exc:
+            if live is None:
+                raise
+            # Why from an empty KV: the failed batch may have left cells that `_kv_tokens` does not know.
+            self.engine.reset()
+            self._kv_tokens.clear()
+            self._restore_live_state(live)
+            raise TextTurnFailed(str(exc)) from exc
         if live is not None:
             self._restore_live_state(live)
         return result
