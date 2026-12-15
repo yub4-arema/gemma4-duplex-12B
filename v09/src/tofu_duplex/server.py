@@ -582,15 +582,17 @@ def create_app(
     probe: OptionCProbe | None = None,
     guard_cfg: GuardConfig | None = None,
     stream_reply: bool = False,
-    tts_url: str = DEFAULT_TTS_URL,
+    tts_url: str | None = DEFAULT_TTS_URL,
     log_dir: str | Path | None = None,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
 
     `probe` selects Option C; without it decisions are control tokens. `stream_reply` sends a voice
     reply while it is written instead of after its end. `log_dir` records the run there; without it no
-    file is written.
+    file is written. An empty or `None` `tts_url` disables TTS: `/health` reports `tts_enabled: false`
+    and `/v1/tts` answers 503 at once.
     """
+    tts_enabled = bool(tts_url)
     runtime = DuplexRuntime(
         engine_factory_or_engine, asr_fn=asr_fn, session_cfg=session_cfg, probe=probe, guard_cfg=guard_cfg
     )
@@ -612,7 +614,7 @@ def create_app(
 
     @app.get("/health")
     async def get_health() -> dict[str, Any]:
-        return await asyncio.to_thread(runtime.health_info)
+        return {**await asyncio.to_thread(runtime.health_info), "tts_enabled": tts_enabled}
 
     @app.get("/")
     @app.get("/talk")
@@ -625,6 +627,9 @@ def create_app(
 
     @app.post("/v1/tts")
     async def post_tts(req: TtsRequest) -> Response:
+        # Why 503 at once: with no TTS server behind it the UI would otherwise fail on every turn.
+        if not tts_enabled:
+            raise HTTPException(status_code=503, detail="TTS is disabled")
         text = speakable_text(req.text)
         started = time.monotonic()
 
@@ -1191,6 +1196,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--asr-url", default=None, help="CPU ASR server for `transcript.ready`, e.g. http://127.0.0.1:8085")
     p.add_argument("--asr-model", default=None, help="Model name sent to the ASR server.")
     p.add_argument("--tts-url", default=DEFAULT_TTS_URL, help="speech.cpp TTS server behind `/v1/tts`.")
+    p.add_argument("--no-tts", action="store_true", help="Run without a TTS server (same as an empty --tts-url).")
     p.add_argument("--log-dir", type=Path, default=None, help="Record events, conversation and audio here.")
     defaults = GuardConfig()
     p.add_argument("--silence-dbfs-min", type=float, default=defaults.silence_dbfs_min)
@@ -1251,7 +1257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             in_gen_silence_skip=args.in_gen_silence_skip,
         ),
         stream_reply=args.stream_reply,
-        tts_url=args.tts_url,
+        tts_url=None if args.no_tts else args.tts_url,
         log_dir=args.log_dir,
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")

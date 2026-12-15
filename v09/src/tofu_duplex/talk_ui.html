@@ -369,6 +369,8 @@ $("voice").onchange = () => {
   }
 };
 if (new URLSearchParams(location.search).get("mute") === "1") $("voice").checked = false;
+// Why ask the server: without a TTS server every spoken reply would fail on /v1/tts.
+fetch("/health").then((res) => res.json()).then((h) => { if (h.tts_enabled === false) $("voice").checked = false; }).catch(() => {});
 $("speed").oninput = () => { $("speedValue").textContent = Number($("speed").value).toFixed(2); };
 </script>
 </body>

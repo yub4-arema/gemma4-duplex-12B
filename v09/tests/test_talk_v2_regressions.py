@@ -587,3 +587,15 @@ def test_tts_rejects_bad_input(tts: _Tts, body: dict) -> None:
     with _client(tts.url) as client:
         assert client.post("/v1/tts", json=body).status_code == 422
     assert tts.requests == []
+
+
+@pytest.mark.parametrize("tts_url", (None, ""))
+def test_tts_disabled_reports_health_and_answers_503(tts_url: str | None) -> None:
+    with TestClient(create_app(_ServerEngine(), tts_url=tts_url)) as client:
+        assert client.get("/health").json()["tts_enabled"] is False
+        assert client.post("/v1/tts", json={"text": "こんにちは"}).status_code == 503
+
+
+def test_tts_enabled_is_reported_by_default() -> None:
+    with TestClient(create_app(_ServerEngine())) as client:
+        assert client.get("/health").json()["tts_enabled"] is True

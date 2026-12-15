@@ -98,7 +98,7 @@ try {
   $env:PYTHONPATH = Join-Path $root "v09\src"
   $duplex = Start-Process $python -NoNewWindow -PassThru -ArgumentList (
     "-m tofu_duplex.server --model `"$Model`" --mmproj `"$Mmproj`" --probe-dir `"$ProbeDir`"" +
-    " --tts-url http://127.0.0.1:$TtsPort --port $Port" + $asrArgs + $logArgs)
+    $(if ($NoTts) { " --no-tts" } else { " --tts-url http://127.0.0.1:$TtsPort" }) + " --port $Port" + $asrArgs + $logArgs)
   Wait-Up "http://127.0.0.1:$Port/health" $duplex "tofu-duplex"
   if (-not (Invoke-RestMethod "http://127.0.0.1:$Port/health").ready) { throw "tofu-duplex が ready になりません" }
 
