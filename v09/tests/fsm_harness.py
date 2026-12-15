@@ -8,9 +8,11 @@ Onset rule, listening and playback alike: speech latches only after `onset` cons
 ticks (or a confirmed YIELD). A shorter run expires on the first IDLE. A run still in progress when
 playback stops continues into listening.
 
-Playback boundary: the listening span starts latched only if the client stopped because of a YIELD, or
-if confirmed speech is still in progress at the stop. Speech that went back to IDLE while the reply
-played on was a backchannel and is not carried as speech (its audio is still replayed).
+Playback boundary: PCM is carried into the listening span only if the client stopped because of a YIELD,
+or if a non-idle run is still in progress at the stop. The span starts latched only for a YIELD or for a
+run that already passed the onset rule. An IDLE tick during playback ends the run and also forgets that
+it was confirmed: a backchannel that ended while the reply played on is neither carried nor latched, and a
+single later blip cannot revive it.
 """
 
 from __future__ import annotations
@@ -265,7 +267,8 @@ class Ref:
         if self.mode in ("play", "yielded"):
             # After a YIELD the session keeps listening until the client confirms the stop.
             if act == ACT_IDLE:
-                return replace(self, yield_run=0, play_run=0), ACT_IDLE, False, False
+                # The run is over, and so is the confirmation that came with it.
+                return replace(self, yield_run=0, play_run=0, confirmed=False), ACT_IDLE, False, False
             run = min(self.play_run + 1, p.onset)
             s = replace(self, heard_playing=True, play_run=run, confirmed=self.confirmed or run >= p.onset)
             if act == ACT_LISTEN:
@@ -417,7 +420,7 @@ class Harness:
 
     def _stop(self, by_yield: bool, truncate: bool) -> None:
         carry: list[bytes] = []
-        if self.ref.heard_playing or by_yield:
+        if by_yield or self.ref.play_run > 0:
             start = max(0, (self.onset or 0) - self.p.preroll)
             carry = self.playing[start:]
         pushed = self.session.transition_playing_to_listening(
