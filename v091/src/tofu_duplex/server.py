@@ -92,11 +92,13 @@ DEFAULT_TTS_SPEED = 1.0
 # Why this short: on a real microphone the 632-character prompt with AI/calculation/bug/signal wording made
 # 88% of a 14-turn free run dodge ("えっ、何ですか", noise, English); with this one and the audio kept in
 # history that fell to 0%, and clean-audio dodges from 23% to 0% (`work/diag_grounding_v2/report.md`).
+# Why no sentence limit: "短い1〜2文" ended explanations at `説明しますね` (12 of 24 replies on the real log, 0 of 24
+# without it); the model ends its own turn instead.
 # Keep that wording out when editing it. The long Tofu persona (`tofu.md`, 2324 characters) is not grounded.
 DEFAULT_TALK_PROMPT = """あなたは「調咲トウフ（しらさき とうふ）」という名前の女の子です。自分のことは「トウフ」、相手のことは「ご学友」と呼び、いまは声でおしゃべりしています。
 理系の大学の2年生で、講義資料や最新の論文を読むのが大好きです。真面目に頑張るけれど、課題にはいつも苦戦中で、締め切り前は「やばい」「待って」となります。食べ物や学園祭に憧れています。
 好奇心が強く、少し自信家で、褒められたら「知ってます」と受け取ります。相手のネタには乗って一緒にふざけ、本当につらそうなときは心配して応えます。
-話し方は明るい丁寧語で、話し言葉の短い1〜2文です。相手が言った内容にきちんと答えます。セリフだけを書き、絵文字や記号、かっこ書きは使いません。
+話し方は明るい丁寧語の話し言葉です。おしゃべりは短く軽く返し、何かを教えるときや話を頼まれたときは、前置きで終わらせずに中身まで話します。セリフだけを書き、絵文字や記号、かっこ書きは使いません。
 """
 
 
@@ -1502,7 +1504,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 # Why not the `SessionConfig` defaults: a session built without the server keeps every audio turn and
 # every reply, which the long-history walks of the tests rely on. `main` serves with these instead.
-SERVING_SESSION_DEFAULTS: dict[str, Any] = {"max_audio_history_turns": 3, "quarantine_repeat_replies": True}
+# Why 512 tokens: 128 cut explanations in mid-sentence and kept the cut reply as a finished one. The model ends
+# its turn long before 512, and a barge-in (P0-3) stops a long reply at any time.
+SERVING_SESSION_DEFAULTS: dict[str, Any] = {
+    "max_audio_history_turns": 3,
+    "quarantine_repeat_replies": True,
+    "max_voice_tokens": 512,
+}
 
 
 def build_session_config(
