@@ -356,7 +356,7 @@ def test_random_wire_sequences_keep_kv_and_history_consistent(seed: int) -> None
                 ws.send_bytes(_step(counter))
                 seen: list[dict] = []
                 msg = _until(ws, "decision", seen)
-                if msg["decision"] == ACT_SPEAK and not session.playing or any(m["type"] == "reply.start" for m in seen):
+                if msg["decision"] == ACT_SPEAK:  # why not `session.playing`: the reply may already be over
                     done = _until(ws, "reply.done", seen)
                     playback = done.get("playback_id") or f"u{done['utterance_id']}"
                 engine.generation.clear()
