@@ -392,7 +392,9 @@ def test_is_repeat_reply_threshold_is_inclusive_at_point_nine() -> None:
 
 
 def test_serving_defaults_are_the_measured_ones() -> None:
-    assert SERVING_SESSION_DEFAULTS == {"max_audio_history_turns": 3, "quarantine_repeat_replies": True}
+    assert SERVING_SESSION_DEFAULTS == {
+        "max_audio_history_turns": 3, "quarantine_repeat_replies": True, "max_voice_tokens": 512
+    }
     cfg = build_session_config(parse_args(ARGV), serving=True)
     assert (cfg.max_audio_history_turns, cfg.quarantine_repeat_replies, cfg.cross_turn_repeat_penalty) == (3, True, True)
     assert cfg.presence_penalty == 0.0 and cfg.quarantine_escape_replies is True
