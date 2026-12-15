@@ -107,8 +107,13 @@ class _ServerEngine(StrictKVEngine):
         return "".join(self.token_to_piece(int(v)) for kind, v in self.slots if kind == TOKEN)
 
 
-def _app(engine: _ServerEngine, asr_fn=None):
-    app = create_app(engine, asr_fn=asr_fn, session_cfg=SessionConfig(temperature=0.0))
+def _app(engine: _ServerEngine, asr_fn=None, replace_history_with_asr: bool = False):
+    app = create_app(
+        engine,
+        asr_fn=asr_fn,
+        session_cfg=SessionConfig(temperature=0.0),
+        replace_history_with_asr=replace_history_with_asr,
+    )
     return app, TestClient(app)
 
 
@@ -256,7 +261,7 @@ def test_asr_hears_only_the_current_utterance() -> None:
         return "もじおこし"
 
     engine = _ServerEngine()
-    app, client = _app(engine, asr_fn=asr)
+    app, client = _app(engine, asr_fn=asr, replace_history_with_asr=True)
     with client, client.websocket_connect("/v1/duplex") as ws:
         seen = _speak(ws, engine, 1, "はい。")
         for i in range(3):  # silence while the reply plays

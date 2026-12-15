@@ -222,7 +222,7 @@ def test_ws_duplex_lifecycle_yield_and_async_asr() -> None:
         asr_calls.append(int(pcm.size))
         return "明日の天気はどうですか"
 
-    app = create_app(eng, asr_fn=_fake_asr)
+    app = create_app(eng, asr_fn=_fake_asr, replace_history_with_asr=True)
     step_samples = STEP_FRAMES * AUDIO_FRAME_SAMPLES  # 3840 samples = 240 ms
     pcm_i16 = (np.zeros(step_samples, dtype=np.int16)).tobytes()
 

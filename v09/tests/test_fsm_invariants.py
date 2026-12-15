@@ -324,14 +324,19 @@ def _step_bytes(counter: int) -> bytes:
     return (pcm_tick(counter, 6) * 32767.0).astype("<i2").tobytes()
 
 
-def _server(engine: StrictKVEngine, asr_fn=None):
+def _server(engine: StrictKVEngine, asr_fn=None, replace_history_with_asr: bool = False):
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from tofu_duplex.server import create_app
 
-    app = create_app(engine, asr_fn=asr_fn, session_cfg=SessionConfig(temperature=0.0))
+    app = create_app(
+        engine,
+        asr_fn=asr_fn,
+        session_cfg=SessionConfig(temperature=0.0),
+        replace_history_with_asr=replace_history_with_asr,
+    )
     return app, TestClient(app)
 
 
@@ -365,7 +370,7 @@ def test_server_async_asr_updates_the_turn_it_transcribed() -> None:
         return next(transcripts)
 
     engine = StrictKVEngine()
-    app, client = _server(engine, asr_fn=asr)
+    app, client = _server(engine, asr_fn=asr, replace_history_with_asr=True)
     with client, client.websocket_connect("/v1/duplex") as ws:
         for i in range(2):
             engine.decisions.append(ACT_SPEAK)

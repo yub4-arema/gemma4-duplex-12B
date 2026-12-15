@@ -1041,18 +1041,20 @@ def _until(ws, kind: str, seen: list[dict] | None = None) -> dict:
     raise AssertionError(f"never received {kind}")
 
 
-def _option_c_app(bundle: Path, asr_fn=None):
+def _option_c_app(bundle: Path, asr_fn=None, replace_history_with_asr: bool = False):
     TestClient, server = _client_modules()
     engine = OptionCEngine()
     probe = OptionCProbe(bundle)
     args = server.parse_args(["--model", "m", "--mmproj", "p", "--probe-dir", str(bundle)])
     cfg = replace(server.build_session_config(args, probe), temperature=0.0)
-    app = server.create_app(engine, asr_fn=asr_fn, session_cfg=cfg, probe=probe)
+    app = server.create_app(
+        engine, asr_fn=asr_fn, session_cfg=cfg, probe=probe, replace_history_with_asr=replace_history_with_asr
+    )
     return app, TestClient(app), engine
 
 
 def test_server_option_c_conversation_and_judge(readout: Path) -> None:
-    app, client, engine = _option_c_app(readout, asr_fn=lambda _pcm: "もじおこし")
+    app, client, engine = _option_c_app(readout, asr_fn=lambda _pcm: "もじおこし", replace_history_with_asr=True)
     with client, client.websocket_connect("/v1/duplex") as ws:
         assert client.get("/health").json()["mode"] == "option_c"
         ws.send_json({"type": "session.start", "system_text": "固定"})

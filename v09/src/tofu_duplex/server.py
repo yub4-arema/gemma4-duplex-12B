@@ -513,6 +513,7 @@ class DuplexRuntime:
             "vocab_size": int(getattr(eng, "vocab_size", 0)),
             "tokenizer_status": getattr(eng, "tokenizer_status", None),
             "guard_counts": dict(self.guard_counts),
+            "quarantined_turns": self.session.quarantined_turns if self.session is not None else 0,
         }
 
     def recover(self, during: str) -> None:
@@ -522,11 +523,7 @@ class DuplexRuntime:
         self.guard_counts["recovery"] += 1
         # Why drop audio-only turns: replaying their frames is what fills the context.
         keep = self.guard_cfg.recovery_history_turns
-        text_turns = [
-            HistoryTurn(user_text=t.user_text, ai_text=t.ai_text, evt_id=t.evt_id)
-            for t in self.session.history
-            if t.user_text
-        ]
+        text_turns = self.session.text_history()
         try:
             self.session.history = text_turns[-keep:] if keep else []
             self.session.start()
@@ -581,13 +578,15 @@ def create_app(
     stream_reply: bool = False,
     tts_url: str | None = DEFAULT_TTS_URL,
     log_dir: str | Path | None = None,
+    replace_history_with_asr: bool = False,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
 
     `probe` selects Option C; without it decisions are control tokens. `stream_reply` sends a voice
     reply while it is written instead of after its end. `log_dir` records the run there; without it no
     file is written. An empty or `None` `tts_url` disables TTS: `/health` reports `tts_enabled: false`
-    and `/v1/tts` answers 503 at once.
+    and `/v1/tts` answers 503 at once. `transcript.ready` is always sent for the screen; the transcript
+    replaces the audio in the model's history only with `replace_history_with_asr`.
     """
     tts_enabled = bool(tts_url)
     runtime = DuplexRuntime(
@@ -713,7 +712,14 @@ def create_app(
                 def _replace() -> bool:
                     with runtime.kv_lock:
                         assert runtime.session is not None
-                        return turn_id is not None and runtime.session.replace_user_audio_with_asr(turn_id, clean)
+                        if turn_id is None:
+                            return False
+                        # Why keep the audio by default: text in place of past audio, next to a prompt with
+                        # signal wording, made the model call every new utterance noise.
+                        if not replace_history_with_asr:
+                            runtime.session.note_asr_text(turn_id, clean)
+                            return False
+                        return runtime.session.replace_user_audio_with_asr(turn_id, clean)
 
                 replaced = await asyncio.to_thread(_replace)
                 await _send_json(
@@ -1207,6 +1213,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--stream-reply", action=flag, default=True, help="Send a voice reply while it is written.")
     p.add_argument("--playing-silence-guard", action=flag, default=True, help="Never yield on a silent tick.")
     p.add_argument("--in-gen-silence-skip", action=flag, default=True, help="No P0-3 probe on silent PCM.")
+    p.add_argument(
+        "--replace-history-with-asr",
+        action=flag,
+        default=False,
+        help="Swap past user audio for its ASR text in the model's history (the screen shows it either way).",
+    )
+    p.add_argument(
+        "--quarantine-escape",
+        action=flag,
+        default=True,
+        help="Keep dodging replies (`えっ、何ですか`, noise, English) out of history and KV.",
+    )
     return p.parse_args(argv)
 
 
@@ -1219,6 +1237,7 @@ def build_session_config(args: argparse.Namespace, probe: OptionCProbe | None = 
         "yield_confirm_ticks": args.yield_confirm,
         "listening_bias": args.listening_bias,
         "playing_bias": args.playing_bias,
+        "quarantine_escape_replies": args.quarantine_escape,
     }
     return replace(cfg, **{k: v for k, v in cli.items() if v is not None})
 
@@ -1256,6 +1275,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         stream_reply=args.stream_reply,
         tts_url=None if args.no_tts else args.tts_url,
         log_dir=args.log_dir,
+        replace_history_with_asr=args.replace_history_with_asr,
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

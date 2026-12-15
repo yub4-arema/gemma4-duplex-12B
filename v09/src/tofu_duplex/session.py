@@ -82,6 +82,12 @@ class SessionConfig:
     logit_ema_alpha_listening: float = 1.0
     logit_ema_alpha_playing: float = 1.0
     ctx_soft_limit: int = 6400
+    # Why trim down to a lower mark: every trim re-decodes the whole remaining history, audio included.
+    # Dropping one turn per turn at the limit repeated that cost on every following turn.
+    ctx_trim_target: int = 4800
+    # Why on by default: a reply that dodges the question (`えっ、何ですか`) kept in history teaches the next
+    # reply to dodge too; 14 turns in a row were measured without this.
+    quarantine_escape_replies: bool = True
     in_gen_probe_token_interval: int = 8
     speech_onset_confirm_ticks: int = 1
     speak_confirm_ticks: int = 1
@@ -119,6 +125,8 @@ class _CachedAudio:
     turn: HistoryTurn
     audio_id: int
     frames: list[np.ndarray]
+    # Why keep it: audio-only history has no text, and a rebuilt session drops audio to stay small.
+    asr_text: str | None = None
 
 
 @dataclass
@@ -136,6 +144,28 @@ class _LiveState:
 
 
 _CLAUSE_PUNCT_RE = re.compile(r"[、。！？!?]$")
+
+# Why phrases and not bare words: a user may really talk about English or noise-cancelling headphones.
+_ESCAPE_STRONG_RE = re.compile(
+    "言語スイッチ|通信状態|奇妙な音|音声ファイル|聞き取(?:れ|り(?:にく|づら|ま))"
+    "|ノイズ(?:だけ|ばかり|しか|のよう|みたい|が(?:多|入|混|ひど|大き)|ですか|でした|です)"
+    "|英語(?:のよう|っぽ|に聞こえ|に切り替|が流れ|が混|を話し|で話してい)"
+    "|何を言(?:っ|われ)|何と言(?:っ|われ)"
+)
+_ESCAPE_ASKBACK_RE = re.compile(r"^(?:えっ|え|あれ|ん)[、，,…\s]*(?:何|なに)(?:ですか|でしょう|って|を言)")
+_ESCAPE_WEAK = ("英語", "ノイズ", "雑音", "音声", "聞こえ", "通話", "受信", "通信")
+
+
+def is_escape_reply(text: str) -> bool:
+    """Whether a reply is a stock dodge (`えっ、何ですか`, noise, English, signal talk) instead of an answer."""
+    t = "".join(text.split())
+    if not t:
+        return False
+    if _ESCAPE_STRONG_RE.search(t):
+        return True
+    if len(t) <= 40 and _ESCAPE_ASKBACK_RE.match(t):
+        return True
+    return sum(w in t for w in _ESCAPE_WEAK) >= 2
 
 
 def _scores_are_finite(logits: np.ndarray, allowed: Sequence[int]) -> bool:
@@ -253,6 +283,8 @@ class DuplexSession:
         self.history = list(history or [])
         self.playing: bool = False
         self.committed_turn_id: int | None = None
+        self.quarantined_turns: int = 0
+        self._quarantined_playback: bool = False
 
         self.speech_seen_in_span: bool = False
         self.post_speech_idle_ticks: int = 0
@@ -315,7 +347,7 @@ class DuplexSession:
         record = self._cached_audio(old)
         self._history_audio.pop(id(old), None)
         if record is not None and updated.user_text is None:
-            self._history_audio[id(updated)] = _CachedAudio(updated, record.audio_id, record.frames)
+            self._history_audio[id(updated)] = _CachedAudio(updated, record.audio_id, record.frames, record.asr_text)
         self.history[idx] = updated
 
     def listening_pcm(self) -> np.ndarray:
@@ -539,10 +571,27 @@ class DuplexSession:
             seg_idx += 1
         return kv_pos
 
+    def _turn_tokens_estimate(self, turn: HistoryTurn) -> int:
+        """KV tokens one history turn takes: its audio frames, or its text, plus the reply and markers."""
+        max_span = self._max_audio_span()
+        empty = len(self.prompt.build_prefix_ids("", [], max_span=max_span))
+        record = self._cached_audio(turn)
+        if turn.user_text is None and record is not None:
+            n = len(record.frames)
+            as_text = replace(turn, user_text="", user_audio_n_tokens=None)
+            splits = (n - 1) // max_span if n else 0
+            return n + 2 * splits + len(self.prompt.build_prefix_ids("", [as_text], max_span=max_span)) - empty
+        return len(self.prompt.build_prefix_ids("", [turn], max_span=max_span)) - empty
+
     def _trim_history_if_needed(self) -> None:
         while self.engine.cur_pos > self.cfg.ctx_soft_limit and len(self.history) > 2:
-            dropped = self.history.pop(0)
-            self._history_audio.pop(id(dropped), None)
+            target = min(self.cfg.ctx_trim_target, self.cfg.ctx_soft_limit)
+            excess = self.engine.cur_pos - target
+            # Why one sync after dropping several turns: each sync decodes the remaining history again.
+            while excess > 0 and len(self.history) > 2:
+                dropped = self.history.pop(0)
+                self._history_audio.pop(id(dropped), None)
+                excess -= self._turn_tokens_estimate(dropped)
             self._sync_history_prefix()
 
     def start(self, playing: bool = False) -> None:
@@ -552,6 +601,7 @@ class DuplexSession:
         # Re-adopt so that turns appended in place are checked for missing audio too.
         self.history = self.history
         self.committed_turn_id = None
+        self._quarantined_playback = False
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
         self.playing = bool(playing)
@@ -964,7 +1014,14 @@ class DuplexSession:
             evt_id=EVT_LISTENING,
             ai_action_id=ACT_SPEAK if user_turn_text is None and self.probe is None else None,
         )
-        self._commit_turn(turn)
+        quarantine = self.cfg.quarantine_escape_replies and is_escape_reply(ai_text)
+        if quarantine:
+            # Why not commit: the turn would stay in KV and history, and the next reply would copy it.
+            self.committed_turn_id = None
+            self.quarantined_turns += 1
+        else:
+            self._commit_turn(turn)
+        self._quarantined_playback = quarantine
         self.playing = True
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
@@ -975,7 +1032,8 @@ class DuplexSession:
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
         if (
-            self.probe is None
+            not quarantine
+            and self.probe is None
             and user_turn_text is None
             and not self.engine.in_audio_span
             and bool(self._kv_tokens)
@@ -1018,6 +1076,25 @@ class DuplexSession:
                 return True
         return False
 
+    def note_asr_text(self, turn_id: int, asr_text: str) -> bool:
+        """Remember the transcript of an audio turn without changing what the model hears of it."""
+        for turn in self.history:
+            record = self._cached_audio(turn)
+            if record is not None and record.audio_id == turn_id:
+                record.asr_text = asr_text
+                return True
+        return False
+
+    def text_history(self) -> list[HistoryTurn]:
+        """History as text only, using remembered transcripts for audio turns; turns without text are left out."""
+        out: list[HistoryTurn] = []
+        for t in self.history:
+            record = self._cached_audio(t)
+            text = t.user_text or (record.asr_text if record is not None else None)
+            if text:
+                out.append(HistoryTurn(user_text=text, ai_text=t.ai_text, evt_id=t.evt_id))
+        return out
+
     def replace_user_audio_with_asr(self, turn_id: int, asr_text: str) -> bool:
         """Substitute ASR text into the turn reported as `committed_turn_id`, if it is still there."""
         for idx, turn in enumerate(self.history):
@@ -1041,7 +1118,10 @@ class DuplexSession:
         if not self.playing and interrupted_user_text is None and interrupted_user_audio_n_tokens is None:
             return 0
         unchanged_audio_history = False
-        if self.playing and self.history:
+        if self.playing and self._quarantined_playback:
+            # The quarantined reply is not in history, so what was heard of it must not overwrite the last turn.
+            unchanged_audio_history = True
+        elif self.playing and self.history:
             last = self.history[-1]
             unchanged_audio_history = (last.user_text is None and spoken_prefix == last.ai_text)
             self._replace_turn(len(self.history) - 1, replace(last, ai_text=spoken_prefix))
@@ -1054,6 +1134,7 @@ class DuplexSession:
                 ai_action_id=ACT_SPEAK if interrupted_user_text is None and self.probe is None else None,
             )
             self._commit_turn(turn)
+        self._quarantined_playback = False
         self.playing = False
         self.speech_seen_in_span = False
         self.post_speech_idle_ticks = 0
