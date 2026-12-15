@@ -5,6 +5,7 @@
 param(
   [switch]$NoBrowser,
   [switch]$NoAsr,
+  [switch]$NoTts,
   [switch]$NoLog,
   [string]$LogDir = "",
   [string]$Model = "$env:USERPROFILE\models\gemma-4-12b-it-qat-q4_0.gguf",
@@ -67,7 +68,9 @@ $duplex = $null
 $prevPythonPath = $env:PYTHONPATH
 $prevCoopMat2 = $env:GGML_VK_DISABLE_COOPMAT2
 try {
-  if (Test-Up "http://127.0.0.1:$TtsPort/health") {
+  if ($NoTts) {
+    Write-Host "TTS を起動しません (音声出力 OFF: テキスト返答のみ)"
+  } elseif (Test-Up "http://127.0.0.1:$TtsPort/health") {
     Write-Host "起動済みの TTS (:$TtsPort) を使います"
   } else {
     $startSpeech = Join-Path $Tofu "scripts\start-speech.ps1"
@@ -101,7 +104,8 @@ try {
 
   Write-Host "http://localhost:$Port/talk"
   if (-not $NoLog) { Write-Host "ログ保存先: $LogDir" }
-  if (-not $NoBrowser) { Start-Process "http://localhost:$Port/talk" }
+  $talkUrl = "http://localhost:$Port/talk" + $(if ($NoTts) { "?mute=1" } else { "" })
+  if (-not $NoBrowser) { Start-Process $talkUrl }
   while (-not $duplex.HasExited) { Start-Sleep -Seconds 1 }
 } finally {
   Stop-Tree $duplex

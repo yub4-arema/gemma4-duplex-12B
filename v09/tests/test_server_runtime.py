@@ -314,3 +314,23 @@ def test_judge_with_foreign_audio_history_keeps_the_live_stream() -> None:
         ws.send_bytes(_step(2))
         _until(ws, "decision")
         assert engine.live_frames() == 2 * FRAMES_PER_STEP
+
+
+def test_text_only_client_returns_to_listening_each_turn_without_playing_audio() -> None:
+    """A muted /talk page answers reply.done with an immediate playback.stopped(full text)."""
+    engine = _ServerEngine()
+    app, client = _app(engine)
+    with client, client.websocket_connect("/v1/duplex") as ws:
+        for turn, text in enumerate(["こんにちは。", "元気です。", "ありがとう。"]):
+            seen = _speak(ws, engine, 10 * turn, text)
+            done = [m for m in seen if m["type"] == "reply.done"][0]
+            ws.send_json({
+                "type": "playback.stopped", "playback_id": done.get("playback_id"),
+                "spokenPrefix": done["text"], "triggeredByYield": False,
+            })
+            _until(ws, "listening.resumed")
+            session = app.state.runtime.session
+            assert session.playing is False
+            assert session.history[-1].ai_text == done["text"]
+            _assert_kv_consistent(app, engine)
+        assert len(session.history) == 3

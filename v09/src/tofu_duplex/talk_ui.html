@@ -40,6 +40,7 @@
   <div class="row">
     <button id="apply">再適用</button>
     <label class="row">話速 <input id="speed" type="range" min="0.8" max="1.6" step="0.05" value="1.0"> <output id="speedValue">1.00</output></label>
+    <label><input id="voice" type="checkbox" checked> 音声</label>
     <label><input id="echoCancellation" type="checkbox"> EC</label>
     <label><input id="noiseSuppression" type="checkbox"> NS</label>
     <label><input id="autoGainControl" type="checkbox"> AGC</label>
@@ -94,7 +95,7 @@ function newReply(msg) {
   reply = {
     id: msg.playback_id || "u" + msg.utterance_id, text: "", clauses: [], sources: new Set(),
     abort: new AbortController(), chain: Promise.resolve(), nextTime: 0, voiceEnd: lastVoiceAt, short: [],
-    el: null, heardAny: false, done: false,
+    el: null, heardAny: false, done: false, muted: !$("voice").checked,
   };
   return reply;
 }
@@ -185,6 +186,14 @@ function cancelReply() {
   reply = null;
 }
 
+/** Muted reply: no audio exists, so it ends the moment its text is complete. */
+function finishMuted(r) {
+  if (reply === r) reply = null;
+  r.abort.abort();
+  send({ type: "playback.stopped", playback_id: r.id, spokenPrefix: r.text, triggeredByYield: false });
+  setState("IDLE");
+}
+
 async function finishReply(r) {
   await r.chain;
   const wait = () => r.nextTime - ctx.currentTime;
@@ -216,7 +225,7 @@ function onMessage(event) {
     case "clause": {
       const r = reply || newReply(msg);
       if (!msg.playback_id) { r.text += msg.text; showReply(r); }  // server without reply streaming
-      addClause(r, msg.text);
+      if (!r.muted) addClause(r, msg.text);
       break;
     }
     case "reply.done": {
@@ -224,6 +233,7 @@ function onMessage(event) {
       r.text = msg.text;
       r.done = true;
       showReply(r);
+      if (r.muted) { finishMuted(r); break; }
       speakClause(r);
       finishReply(r);
       break;
@@ -342,6 +352,23 @@ $("apply").onclick = startSession;
 for (const name of AUDIO_PROCESSING) {
   $(name).onchange = () => { if (mic) { disconnect(); connect(); } };
 }
+// Why keep the reply: its text is still arriving; it ends through finishMuted at reply.done.
+$("voice").onchange = () => {
+  const r = reply;
+  if (!r || $("voice").checked || r.muted) return;
+  const heard = spokenPrefix(r);
+  r.muted = true;
+  r.abort.abort();
+  for (const source of r.sources) { source.onended = null; source.stop(); }
+  r.sources.clear();
+  r.clauses = []; r.short = [];
+  if (r.done) {
+    reply = null;
+    send({ type: "playback.stopped", playback_id: r.id, spokenPrefix: heard, triggeredByYield: false });
+    setState("IDLE");
+  }
+};
+if (new URLSearchParams(location.search).get("mute") === "1") $("voice").checked = false;
 $("speed").oninput = () => { $("speedValue").textContent = Number($("speed").value).toFixed(2); };
 </script>
 </body>
