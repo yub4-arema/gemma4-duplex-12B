@@ -2808,7 +2808,7 @@ wheels = [
 [[package]]
 name = "tofu-llm"
 version = "0.2.0"
-source = { editable = "." }
+source = { virtual = "." }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
