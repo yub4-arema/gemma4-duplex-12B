@@ -49,3 +49,18 @@
 | **Gate 2 & 2.5**<br>*連続 240ms 評価* | `val` のみで閾値・バイアス・ヒステリシス校正 → 凍結設定で `eval` 連続再生（5 分無音含む）＋ **複数ターン音声履歴検査** | ① **複数ターン音声履歴で KV 保持・`AUDIO_PAD` 平文デコード `0 件`** ② 確定アクション採点で: 発話途中誤割り込み `<= 10%`、発話終了→`SPEAK` 中央値 `<= 480ms`、無音誤発火 `<= 0.2/分`、`YIELD` 再現率 `>= 85%`（停止中央値 `<= 600ms`）、相槌通過率 `>= 85%` |
 | **Gate 3**<br>*構成比較・VRAM* | 採用候補（Option C / 量子化）の Gate 2.5 **クラス別 F1 比較** ＋ OBS・Tofulive・TTS ピーク同居時 `nvidia-smi` 計測 | 全体一致率ではなくクラス別 F1・誤発火率で評価し、16GB VRAM に余裕をもって収まる構成を採用 |
 | **Gate 4**<br>*E2E ＆ 10 分耐久* | `Tofu` (`:3137` + `:8083` + `AudioCapture.cs` 16kHz + `speech.exe`) へ擬似発話・割り込み・相槌・コメント・Thinker を 10 分間連続投入 | 割り込み停止 `< 250ms`、クラッシュ・VRAM ドリフト・KV 破綻 `0 件` |
+
+---
+
+## 4. v0.9.1 の学習と採否
+
+上の 1〜3 は v0.9.0 までの記録。Gate の基準は変えない。Gate 2.5 は必ず `--eval-jsonl v09/data/duplex_v2/eval_v2.jsonl` を付けて測る（既定値は古い `duplex_v1` のまま）。
+
+| ヘッド | 学習スクリプト | 採否 |
+| --- | --- | --- |
+| 聞き取り（`talks_x4`） | `train/listen_probe_train.py` → `train/listen_talks_train.py` | 採用。[経過](logs/2026-12-16-long-talk-cut-in.md) |
+| 再生中の割り込み（`warm_late2`） | `train/play_probe_train.py` | 採用 |
+| 再生中の割り込みの再学習（`barge_x3`） | `train/play_talks_train.py` | 不採用。相槌は通しやすくなるが、止まらない割り込みが 5% → 13% に増えた |
+| 頷き（`gru`） | `train/backchannel/train_nod.py` | 合格。[経過](logs/2026-12-16-backchannel-criteria.md)、[仕様](04-nod.md) |
+
+合格条件は学習の前に決めて記録し、結果を見てから緩めない。選ぶのは `val`、最後の確認は `test` を 1 回だけ。バンドルは `train/export_bundle.py` で作る。
