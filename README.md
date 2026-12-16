@@ -44,8 +44,10 @@ tofu-llm/
 │   ├── scripts/                   #   start_talk.ps1・audit_dataset.py・eval_gates.py 等
 │   ├── train/                     #   FSDP2 学習・プローブ学習・量子化スクリプト
 │   └── tests/                     #   全層 AST 防火壁・結合状態空間 FSM 検査・回帰テスト (659 passed)
-├── docs/                          # 【アーカイブ】v0.5〜v0.7 期の旧ドキュメント
-├── src/tofu_llm/                  # 【アーカイブ】旧実装（v09 からの import 禁止）
+├── v091/                          # 【開発中 v0.9.1】会話の改良（計画と未達の一覧は v091/docs/plan.md）
+├── v092/                          # 【保留 v0.9.2】画像入力の覚え書き（コードは feat/v092-image）
+├── archive/v07/                   # 【アーカイブ】v0.5〜v0.7 の旧実装・文書・テスト（import 禁止）
+├── archive/v091/                  # 【アーカイブ】v0.9.1 から外したテスト一式・検査機・不採用の LoRA 学習
 ├── v08/                           # 【アーカイブ】v0.8 実装・ドキュメント（common_voice_ja 生データのみ再利用）
 └── v08_1/                         # 【アーカイブ】v0.8.1 実装・記録（音声・台本・アライナ資産のみ再利用）
 ```
