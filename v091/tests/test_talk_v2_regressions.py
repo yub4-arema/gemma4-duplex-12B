@@ -1,4 +1,4 @@
-"""Regressions for the /talk, reply-streaming, silence-guard and playback-boundary changes.
+"""Regressions for the /talk, reply-streaming and playback-boundary changes.
 
 CPU only: strict fake KV engine, a local stand-in TTS server, and no private session state.
 Every test here must pass: a defect found by an audit is fixed in `src/` and pinned by a plain test, never
@@ -49,7 +49,6 @@ from tofu_duplex.protocol import (  # noqa: E402
 from tofu_duplex.server import (  # noqa: E402
     DEFAULT_TALK_PROMPT,
     STEP_SAMPLES,
-    GuardConfig,
     SentenceCutter,
     create_app,
 )
@@ -58,11 +57,10 @@ from tofu_duplex.session import SessionConfig, _sample_reply_token  # noqa: E402
 SILENCE = _bytes(np.zeros(STEP_SAMPLES, dtype=np.float32))
 
 
-def _app(engine: _ServerEngine, onset: int = 1, stream: bool = False, **guard: object):
+def _app(engine: _ServerEngine, onset: int = 1, stream: bool = False):
     app = create_app(
         engine,
         session_cfg=SessionConfig(temperature=0.0, speech_onset_confirm_ticks=onset),
-        guard_cfg=GuardConfig(**guard),
         stream_reply=stream,
     )
     return app, TestClient(app)
@@ -103,7 +101,7 @@ def _stop(ws, spoken: str = "はい。") -> dict:
 @pytest.mark.parametrize("onset", (1, 2))
 def test_ended_backchannel_is_not_answered_after_the_playback(onset: int) -> None:
     engine = _ServerEngine()
-    app, client = _app(engine, onset=onset, silence_ticks=3)
+    app, client = _app(engine, onset=onset)
     with client, client.websocket_connect("/v1/duplex") as ws:
         _speak(ws, engine, 1, "はい。")
         for i in range(onset):
@@ -112,28 +110,30 @@ def test_ended_backchannel_is_not_answered_after_the_playback(onset: int) -> Non
         _stop(ws)
         session = app.state.runtime.session
         assert session.speech_seen_in_span is False
-        # The probe still answers LISTEN to silence: the guard must not turn that into a reply.
-        seen = _silent_ticks(ws, engine, ACT_LISTEN, 14)
+        seen = _silent_ticks(ws, engine, ACT_IDLE, 14)
         assert ACT_SPEAK not in [m["decision"] for m in seen]
-        assert [m["name"] for m in seen[1:]] == ["ACT_IDLE"] * 13
+        assert [m["name"] for m in seen] == ["ACT_IDLE"] * 14
         assert session.speech_seen_in_span is False
         assert len(session.history) == 1
         _assert_kv_consistent(app, engine)
 
 
 @pytest.mark.parametrize("onset", (1, 2))
-def test_speech_still_running_at_the_end_of_playback_is_answered(onset: int) -> None:
-    """Negative control for the test above: the guard keeps `heard` when speech is carried over."""
+def test_speech_still_running_at_the_end_of_playback_waits_for_the_models_speak(onset: int) -> None:
+    """Negative control for the test above: carried speech stays latched, and only the model's SPEAK answers it."""
     engine = _ServerEngine()
-    app, client = _app(engine, onset=onset, silence_ticks=3)
+    app, client = _app(engine, onset=onset)
     with client, client.websocket_connect("/v1/duplex") as ws:
         _speak(ws, engine, 1, "はい。")
         for i in range(2):
             _tick(ws, engine, ACT_LISTEN, _step(10 + i))
         _stop(ws)
         assert app.state.runtime.session.speech_seen_in_span is True
-        seen = _silent_ticks(ws, engine, ACT_LISTEN, 6)
-        assert seen[-1]["decision"] == ACT_SPEAK and seen[-1]["guard"] == "silence"
+        seen = _silent_ticks(ws, engine, ACT_IDLE, 40)  # no count of quiet ticks ever answers
+        assert ACT_SPEAK not in [m["decision"] for m in seen] and app.state.runtime.session.speech_seen_in_span
+        engine.say("はい。")
+        assert _tick(ws, engine, ACT_SPEAK, SILENCE)["decision"] == ACT_SPEAK
+        _until(ws, "reply.done")
 
 
 def test_speech_straddling_the_end_of_playback_is_not_lost() -> None:
@@ -146,8 +146,9 @@ def test_speech_straddling_the_end_of_playback_is_not_lost() -> None:
         _stop(ws)
         _tick(ws, engine, ACT_LISTEN, _step(11))
         assert app.state.runtime.session.speech_seen_in_span is True
-        seen = _silent_ticks(ws, engine, ACT_IDLE, 14)  # P0-4 answers after 10 idle ticks
-        assert ACT_SPEAK in [m["decision"] for m in seen]
+        seen = _silent_ticks(ws, engine, ACT_IDLE, 30)
+        assert ACT_SPEAK not in [m["decision"] for m in seen], "a run of quiet ticks answered by itself"
+        assert app.state.runtime.session.speech_seen_in_span is True
 
 
 def test_blip_after_an_ended_backchannel_does_not_latch() -> None:
@@ -162,29 +163,8 @@ def test_blip_after_an_ended_backchannel_does_not_latch() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. LISTEN on silence before any speech is sent as IDLE (ae2e297)
+# 2. What the model answers is what the session does: loudness and quiet never change it
 # ---------------------------------------------------------------------------
-
-
-def test_second_silent_tick_before_speech_is_sent_as_idle_and_unlatched() -> None:
-    engine = _ServerEngine()
-    app, client = _app(engine)
-    with client, client.websocket_connect("/v1/duplex") as ws:
-        session = app.state.runtime.session
-        first = _tick(ws, engine, ACT_LISTEN, SILENCE)
-        assert first["name"] == "ACT_LISTEN" and "guard" not in first
-        for _ in range(4):
-            muted = _tick(ws, engine, ACT_LISTEN, SILENCE)
-            assert (muted["name"], muted["raw_decision"], muted["guard"]) == (
-                "ACT_IDLE",
-                ACT_LISTEN,
-                "pre_speech_silence",
-            )
-            assert session.speech_seen_in_span is False
-        assert client.get("/health").json()["guard_counts"]["pre_speech_silence"] == 4
-        ws.send_json({"type": "playback.started", "playback_id": "j1", "text": "はい"})
-        assert _until(ws, "playback.accepted")["playback_id"] == "j1"
-        _assert_kv_consistent(app, engine)
 
 
 def test_one_quiet_tick_does_not_mute_an_utterance() -> None:
@@ -192,7 +172,6 @@ def test_one_quiet_tick_does_not_mute_an_utterance() -> None:
     app, client = _app(engine)
     with client, client.websocket_connect("/v1/duplex") as ws:
         names = [_tick(ws, engine, ACT_LISTEN, audio)["name"] for audio in (_step(1), SILENCE, _step(2))]
-        # Two voiced ticks mark the span as heard: later silence stays LISTEN.
         names += [_tick(ws, engine, ACT_LISTEN, a)["name"] for a in (_step(3), SILENCE, SILENCE, SILENCE)]
         assert names == ["ACT_LISTEN"] * 7
         assert app.state.runtime.session.speech_seen_in_span is True
@@ -355,34 +334,27 @@ def test_late_stop_of_a_cut_off_reply_does_not_touch_the_next_one(wire: _Wire) -
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("guarded", (True, False))
-def test_silent_tick_never_yields_the_playback_when_guarded(guarded: bool) -> None:
+def test_the_models_yield_on_a_silent_tick_is_a_yield() -> None:
     engine = _ServerEngine()
-    app, client = _app(engine, playing_silence_guard=guarded)
+    app, client = _app(engine)
     with client, client.websocket_connect("/v1/duplex") as ws:
         _speak(ws, engine, 1, "はい。")
         msg = _tick(ws, engine, ACT_YIELD, SILENCE)
-        if guarded:
-            assert (msg["name"], msg["raw_decision"], msg["guard"]) == ("ACT_IDLE", ACT_YIELD, "playing_silence")
-        else:
-            assert msg["name"] == "ACT_YIELD"
-            _until(ws, "yield")
-        assert _tick(ws, engine, ACT_YIELD, _step(2))["name"] == "ACT_YIELD"
+        assert msg["name"] == "ACT_YIELD" and msg["raw_decision"] == ACT_YIELD and "guard" not in msg
+        _until(ws, "yield")
 
 
-@pytest.mark.parametrize("skip", (True, False))
-def test_silence_during_generation_spends_no_probe_when_skipping(wire: _Wire, skip: bool) -> None:
+def test_every_tick_during_generation_is_probed_whatever_it_sounds_like(wire: _Wire) -> None:
     engine = _ServerEngine()
-    app, client = _app(engine, in_gen_silence_skip=skip)
+    app, client = _app(engine)
     with client, client.websocket_connect("/v1/duplex") as ws:
         engine.say(CUT_REPLY)
-        engine.decisions.extend([ACT_SPEAK] + ([] if skip else [ACT_IDLE]))
+        engine.decisions.extend([ACT_SPEAK, ACT_IDLE])
         engine.hold = lambda: wire.wait(lambda: wire.audio_handled >= 2)
         ws.send_bytes(_step(1))
         ws.send_bytes(SILENCE)
         done = _until(ws, "reply.done")
-        assert done["text"] == CUT_REPLY and not engine.decisions  # an extra probe would raise
-        # The silent audio is kept: it is part of the playback span that follows.
+        assert done["text"] == CUT_REPLY and not engine.decisions  # the silent step spent its probe
         assert len(engine.audio_blocks()[-1]) == FRAMES_PER_STEP
         _assert_kv_consistent(app, engine)
 

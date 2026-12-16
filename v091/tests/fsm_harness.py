@@ -228,7 +228,6 @@ class Params:
     onset: int = 1
     speak: int = 1
     yield_: int = 1
-    fallback: int = 3
     lookback: int = 3
     preroll: int = 2
     max_span: int = 5
@@ -239,7 +238,6 @@ class Params:
             speech_onset_confirm_ticks=self.onset,
             speak_confirm_ticks=self.speak,
             yield_confirm_ticks=self.yield_,
-            post_speech_idle_fallback_ticks=self.fallback,
             idle_lookback_frames=self.lookback,
             playing_carryover_preroll_frames=self.preroll,
             temperature=0.0,
@@ -252,7 +250,6 @@ class Ref:
 
     mode: str = "listen"  # listen | spoken | play | yielded
     latched: bool = False
-    post_idle: int = 0
     onset_run: int = 0
     speak_run: int = 0
     yield_run: int = 0
@@ -263,37 +260,34 @@ class Ref:
     confirmed: bool = False  # speech heard during playback passed the onset rule
 
     def tick(self, act: int, p: Params) -> tuple["Ref", int, bool, bool]:
-        """Return `(next_state, returned_decision, dropped_idle, fallback_speak)`."""
+        """Return `(next_state, returned_decision, dropped_idle)`. No timer: an IDLE after speech is a LISTEN."""
         if self.mode in ("play", "yielded"):
             # After a YIELD the session keeps listening until the client confirms the stop.
             if act == ACT_IDLE:
                 # The run is over, and so is the confirmation that came with it.
-                return replace(self, yield_run=0, play_run=0, confirmed=False), ACT_IDLE, False, False
+                return replace(self, yield_run=0, play_run=0, confirmed=False), ACT_IDLE, False
             run = min(self.play_run + 1, p.onset)
             s = replace(self, heard_playing=True, play_run=run, confirmed=self.confirmed or run >= p.onset)
             if act == ACT_LISTEN:
-                return replace(s, yield_run=0), ACT_LISTEN, False, False
+                return replace(s, yield_run=0), ACT_LISTEN, False
             streak = self.yield_run + 1
             if streak < p.yield_:
-                return replace(s, yield_run=streak), ACT_LISTEN, False, False
-            return replace(s, mode="yielded", yield_run=0, confirmed=True), ACT_YIELD, False, False
+                return replace(s, yield_run=streak), ACT_LISTEN, False
+            return replace(s, mode="yielded", yield_run=0, confirmed=True), ACT_YIELD, False
 
         s = replace(self, followup=False)
         if act == ACT_LISTEN:
             run = min(self.onset_run + 1, p.onset)
-            return replace(s, onset_run=run, speak_run=0, post_idle=0, latched=s.latched or run >= p.onset), ACT_LISTEN, False, False
+            return replace(s, onset_run=run, speak_run=0, latched=s.latched or run >= p.onset), ACT_LISTEN, False
         if act == ACT_IDLE:
             s = replace(s, onset_run=0, speak_run=0)
             if not s.latched:
-                return s, ACT_IDLE, True, False
-            idle = s.post_idle + 1
-            if idle >= p.fallback:
-                return replace(s, mode="spoken", post_idle=0), ACT_SPEAK, False, True
-            return replace(s, post_idle=idle), ACT_LISTEN, False, False
+                return s, ACT_IDLE, True
+            return s, ACT_LISTEN, False  # how long it stays quiet never makes the session answer
         run = s.speak_run + 1
         if run < p.speak:
-            return replace(s, onset_run=0, speak_run=run, post_idle=0), ACT_LISTEN, False, False
-        return replace(s, mode="spoken", onset_run=0, speak_run=0, post_idle=0), ACT_SPEAK, False, False
+            return replace(s, onset_run=0, speak_run=run), ACT_LISTEN, False
+        return replace(s, mode="spoken", onset_run=0, speak_run=0), ACT_SPEAK, False
 
 
 @dataclass
@@ -369,7 +363,7 @@ class Harness:
             self.check()
 
     def _tick(self, act: int) -> None:
-        nxt, want_dec, want_drop, want_fallback = self.ref.tick(act, self.p)
+        nxt, want_dec, want_drop = self.ref.tick(act, self.p)
         engine = self.engine
         before = list(engine.slots)
         if not engine.in_audio_span:  # resuming after a YIELD: the probe tail is rewound first
@@ -382,7 +376,7 @@ class Harness:
         new = engine.push_log[pushed_from : pushed_from + self.p.frames_per_tick]
         assert len(new) == self.p.frames_per_tick
 
-        assert (res.decision, res.dropped_idle, res.fallback_speak) == (want_dec, want_drop, want_fallback), (
+        assert (res.decision, res.dropped_idle) == (want_dec, want_drop), (
             f"FSM diverged for act={act} state={self.ref}"
         )
         assert res.raw_decision == act
@@ -392,6 +386,9 @@ class Harness:
             self.playing += new
             if act in (ACT_LISTEN, ACT_YIELD) and self.onset is None:
                 self.onset = pre
+            elif act == ACT_IDLE and self.ref.mode == "play":
+                # A backchannel that ended is not carried; after a YIELD the onset is the interruption's own.
+                self.onset = None
         self.span += new
         if want_drop:
             self.span = self.span[-self.p.lookback :]

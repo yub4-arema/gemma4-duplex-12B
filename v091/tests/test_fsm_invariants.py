@@ -68,7 +68,7 @@ def test_model_check_all_reachable_states(onset: int, speak: int, yield_: int) -
 @pytest.mark.parametrize("onset,speak,yield_", CONFIRM_GRID)
 def test_every_listening_sequence_obeys_trace_properties(onset: int, speak: int, yield_: int) -> None:
     """All 3^6 tick sequences, judged only from the decision history (no reference model)."""
-    params = Params(onset=onset, speak=speak, yield_=yield_, fallback=3)
+    params = Params(onset=onset, speak=speak, yield_=yield_)
     for seq in product((ACT_LISTEN, ACT_IDLE, ACT_SPEAK), repeat=6):
         engine = StrictKVEngine()
         session = DuplexSession(engine, cfg=params.session_config())
@@ -82,9 +82,8 @@ def test_every_listening_sequence_obeys_trace_properties(onset: int, speak: int,
             res = session.step_audio(pcm_tick(len(history)))
             assert res is not None
             assert res.dropped_idle is (act == ACT_IDLE and not latched), seq
-            assert res.fallback_speak is (latched and history[-3:] == [ACT_IDLE] * 3), seq
             fired = res.decision == ACT_SPEAK
-            assert fired is (res.fallback_speak or history[-speak:] == [ACT_SPEAK] * speak), seq
+            assert fired is (history[-speak:] == [ACT_SPEAK] * speak), seq  # no timer ever answers
             if fired:
                 break
         assert engine.violations == []
@@ -110,21 +109,22 @@ def test_every_playing_sequence_yields_only_after_consecutive_ticks(yield_: int)
 
 
 @pytest.mark.parametrize("onset", (1, 2, 3))
-@pytest.mark.parametrize("fallback", (1, 3, 10))
-def test_p0_4_latched_speech_is_never_dropped_and_always_falls_back(onset: int, fallback: int) -> None:
-    h = Harness(Params(onset=onset, fallback=fallback, max_span=500))
+@pytest.mark.parametrize("idles", (1, 3, 10, 60))
+def test_p0_4_latched_speech_is_never_dropped_and_no_idle_run_answers(onset: int, idles: int) -> None:
+    """However long the model says IDLE after speech, the session keeps listening and answers only on SPEAK."""
+    h = Harness(Params(onset=onset, max_span=500))
     for _ in range(onset):
         h.apply("L")
     heard = list(h.span)
-    # Interrupted idle runs restart the count; nothing heard so far may disappear.
     for _ in range(3):
-        for _ in range(fallback - 1):
+        for _ in range(idles):
             h.apply("I")
+            assert h.session.engine.in_audio_span and not h.session.playing
         h.apply("L")
-    for _ in range(fallback):
-        h.apply("I")
-    assert h.ref.mode == "spoken"
+    assert h.ref.mode == "listen" and h.session.speech_seen_in_span is True
     assert h.span[: len(heard)] == heard
+    h.apply("S")
+    assert h.ref.mode == "spoken"
 
 
 @pytest.mark.parametrize("onset", (2, 3))
@@ -274,7 +274,7 @@ def test_single_in_generation_yield_blip_does_not_interrupt(confirm: int) -> Non
 @pytest.mark.parametrize("blip", ("L", "Y"))
 def test_single_playback_blip_never_forces_a_reply(blip: str, idles: int) -> None:
     """With a 2-tick onset, one tick is noise whether 0 or many silent ticks follow before the stop."""
-    h = Harness(Params(onset=2, yield_=2, fallback=3, max_span=500))
+    h = Harness(Params(onset=2, yield_=2, max_span=500))
     _turn(h, 2)
     h.apply(blip)
     for _ in range(idles):
@@ -283,19 +283,19 @@ def test_single_playback_blip_never_forces_a_reply(blip: str, idles: int) -> Non
     for i in range(4):
         h.engine.decisions.append(ACT_IDLE)
         res = h.session.step_audio(pcm_tick(50 + i, 2))
-        assert res.fallback_speak is False, f"blip + {idles} idle ticks forced a reply"
+        assert res.decision != ACT_SPEAK, f"blip + {idles} idle ticks forced a reply"
 
 
 def test_speech_straddling_the_end_of_playback_is_confirmed_by_the_next_tick() -> None:
-    h = Harness(Params(onset=2, fallback=3, max_span=500))
+    h = Harness(Params(onset=2, max_span=500))
     _turn(h, 2)
     h.apply("L")
     h.apply("stop")
     h.apply("L")
     assert h.ref.latched is True
-    for _ in range(3):
+    for _ in range(12):
         h.apply("I")
-    assert h.ref.mode == "spoken", "speech split across the boundary was dropped"
+    assert h.ref.mode == "listen" and h.session.speech_seen_in_span, "speech split across the boundary was dropped"
 
 
 def test_in_generation_probe_restores_audio_span_tokens() -> None:
@@ -500,7 +500,7 @@ def test_firewall_scope_covers_the_server_and_every_non_session_module() -> None
     assert "session.py" not in names
     # Latches and counters must be in the written-state set, so renaming one cannot quietly drop it.
     assert {
-        "playing", "speech_seen_in_span", "speech_seen_in_playing_span", "post_speech_idle_ticks",
+        "playing", "speech_seen_in_span", "speech_seen_in_playing_span",
         "playing_speech_onset_idx", "committed_turn_id", "quarantined_turns",
     } <= _FSM_STATE  # fmt: skip
     assert not _FSM_STATE & _PUBLIC_SETTERS
@@ -553,7 +553,7 @@ def test_no_private_session_bypass_in_eval_and_tests() -> None:
         # The forms a server step handler could use to rewrite what the session latched.
         "session.speech_seen_in_span = False",
         "session.speech_seen_in_playing_span = False",
-        "session.post_speech_idle_ticks += 1",
+        "session.quarantined_turns += 1",
         "session.playing_speech_onset_idx: int = 0",
         "session.quarantined_turns = 0",
         "session.committed_turn_id = None",
@@ -593,7 +593,7 @@ def test_firewall_detects_each_bypass_form(snippet: str) -> None:
     "snippet",
     [
         "ready = session.playing or session.speech_seen_in_span",
-        "n = session.post_speech_idle_ticks + (session.playing_speech_onset_idx or 0)",
+        "n = (session.committed_turn_id or 0) + (session.playing_speech_onset_idx or 0)",
         "if session.playing or session.speech_seen_in_span:\n    return False",
         "x = session.quarantined_turns if session is not None else 0",
         "return runtime.session.committed_turn_id",

@@ -355,10 +355,10 @@ def test_non_finite_scores_after_speech_keep_listening_and_do_not_linger(readout
     )
     session.step_audio(level_pcm(ACT_LISTEN))
     engine.nonfinite = True
-    for i in range(session.cfg.post_speech_idle_fallback_ticks + 2):
+    for i in range(40):
         r = session.step_audio(level_pcm(ACT_IDLE, i))
         assert r is not None
-        assert (r.decision, r.dropped_idle, r.fallback_speak, r.logits_summary) == (ACT_LISTEN, False, False, {})
+        assert (r.decision, r.dropped_idle, r.logits_summary) == (ACT_LISTEN, False, {})
     engine.nonfinite = False
     r = session.step_audio(level_pcm(ACT_SPEAK))
     assert r is not None and r.decision == ACT_SPEAK
@@ -456,26 +456,24 @@ def test_randomized_walk_with_recurrent_probe_and_ema(tmp_path: Path, seed: int)
 
 
 @pytest.mark.parametrize("onset", (1, 2, 3))
-@pytest.mark.parametrize("fallback", (1, 3, 10))
-def test_p0_4_latched_speech_is_never_dropped(readout: Path, onset: int, fallback: int) -> None:
-    h = OptionCHarness(Params(onset=onset, fallback=fallback, max_span=500), bundle=readout)
+@pytest.mark.parametrize("idles", (1, 3, 10, 40))
+def test_p0_4_latched_speech_is_never_dropped_and_no_idle_run_answers(readout: Path, onset: int, idles: int) -> None:
+    h = OptionCHarness(Params(onset=onset, max_span=500), bundle=readout)
     for _ in range(onset):
         h.apply("L")
     heard = list(h.span)
     for _ in range(3):
-        for _ in range(fallback - 1):
+        for _ in range(idles):
             h.apply("I")
         h.apply("L")
-    for _ in range(fallback):
-        h.apply("I")
-    assert h.ref.mode == "spoken"
+    assert h.ref.mode == "listen"
     assert h.span[: len(heard)] == heard
 
 
 @pytest.mark.parametrize("idles", (0, 1, 3))
 @pytest.mark.parametrize("blip", ("L", "Y"))
 def test_s7_single_playback_blip_never_forces_a_reply(readout: Path, blip: str, idles: int) -> None:
-    h = OptionCHarness(Params(onset=2, yield_=2, fallback=3, max_span=500), bundle=readout)
+    h = OptionCHarness(Params(onset=2, yield_=2, max_span=500), bundle=readout)
     h.apply("S")
     h.apply("reply")
     h.apply(blip)
@@ -488,16 +486,16 @@ def test_s7_single_playback_blip_never_forces_a_reply(readout: Path, blip: str, 
 
 
 def test_s7_speech_straddling_the_end_of_playback_is_confirmed(readout: Path) -> None:
-    h = OptionCHarness(Params(onset=2, fallback=3, max_span=500), bundle=readout)
+    h = OptionCHarness(Params(onset=2, max_span=500), bundle=readout)
     h.apply("S")
     h.apply("reply")
     h.apply("L")
     h.apply("stop")
     h.apply("L")
     assert h.ref.latched is True
-    for _ in range(3):
+    for _ in range(12):
         h.apply("I")
-    assert h.ref.mode == "spoken"
+    assert h.ref.mode == "listen"  # it was heard as speech, and only SPEAK ends it
 
 
 def test_multi_turn_audio_history_survives_every_resync(readout: Path) -> None:
@@ -1176,3 +1174,14 @@ def test_strict_option_c_oracles_can_fail(ensemble: Path) -> None:
     h.oracle.open(LISTENING)  # as if the runtime had carried this state over from an earlier span
     with pytest.raises(AssertionError, match="probe state diverged"):
         h.apply("L")
+
+
+def test_a_yield_that_cut_in_while_the_reply_was_written_counts_as_heard_speech_even_before_the_onset_ticks(readout: Path) -> None:
+    session, engine = _sealed(readout, yield_confirm_ticks=1, speech_onset_confirm_ticks=3)
+    engine.say("".join(chr(0x3042 + i) for i in range(48)))
+    result = session.generate_reply(pop_incoming_pcm=_once(level_pcm(ACT_YIELD, 1)))
+    assert result.interrupted is True
+    # Without the stop being marked as a yield, only confirmed speech keeps the carried audio as speech.
+    carried = session.transition_playing_to_listening(spoken_prefix="", triggered_by_yield=False, interrupted_user_audio_n_tokens=6)
+    assert carried > 0 and session.speech_seen_in_span
+    _assert_native_kv(session, engine)

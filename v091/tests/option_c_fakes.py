@@ -123,20 +123,49 @@ def random_member(
     return spec, w
 
 
+def nod_member(
+    rng: np.random.Generator, arch: str, norm: str = "ln", hidden: int = 6, out_scale: float = 1.0, blocks: int = 1
+) -> Member:
+    """A random member whose last layer has the single output of a nod head."""
+    spec, w = random_member(rng, arch, norm=norm, hidden=hidden, blocks=blocks, out_scale=out_scale)
+    last = "head.2" if arch == "mlp" else "head"
+    w[f"{last}.weight"] = w[f"{last}.weight"][:1]
+    w[f"{last}.bias"] = w[f"{last}.bias"][:1]
+    return spec, w
+
+
+def constant_nod_member(value: float, hidden: int = 4) -> Member:
+    """An MLP nod member that answers `value` whatever it hears (its last-layer weights are zero)."""
+    weights = {
+        "body.0.weight": np.ones((hidden, DIM), dtype=np.float32),
+        "body.0.bias": np.zeros(hidden, dtype=np.float32),
+        "body.1.weight": np.ones(hidden, dtype=np.float32),
+        "body.1.bias": np.zeros(hidden, dtype=np.float32),
+        "head.0.weight": np.zeros((hidden, hidden), dtype=np.float32),
+        "head.0.bias": np.zeros(hidden, dtype=np.float32),
+        "head.2.weight": np.zeros((1, hidden), dtype=np.float32),
+        "head.2.bias": np.array([value], dtype=np.float32),
+    }
+    return {"arch": "mlp", "norm": "none", "hidden": hidden}, weights
+
+
 def write_bundle(
     path: Path,
     listening: Sequence[Member],
     playing: Sequence[Member],
     feature_mode: str = "last1",
+    nod: Sequence[Member] | None = None,
     **config: object,
 ) -> Path:
+    """`nod` adds the v0.9.1 nod head (`heads.nod`, one output per member); `nod_threshold` goes in `config`."""
     path.mkdir(parents=True, exist_ok=True)
     arrays: dict[str, np.ndarray] = {}
     heads = {}
-    for name, members in ((LISTENING, listening), (PLAYING, playing)):
+    named = [(LISTENING, listening), (PLAYING, playing)] + ([("nod", nod)] if nod is not None else [])
+    for name, members in named:
         for i, (_, weights) in enumerate(members):
             arrays.update({f"{name}.{i}.{key}": value for key, value in weights.items()})
-        heads[name] = {"classes": list(HEAD_CLASSES[name]), "members": [spec for spec, _ in members]}
+        heads[name] = {"classes": list(HEAD_CLASSES.get(name, ("NOD",))), "members": [spec for spec, _ in members]}
     cfg = {"version": 1, "feature_mode": feature_mode, "embedding_dim": DIM, "heads": heads, **config}
     np.savez(path / "probe_weights.npz", **arrays)
     (path / "probe_config.json").write_text(json.dumps(cfg), encoding="utf-8")
@@ -251,6 +280,80 @@ class OptionCEngine(StrictKVEngine):
         self.close()
 
 
+# ---------------------------------------------------------------- nod probe
+# The value of a frame is a function of its zero-crossing rate (`embed_frame` dim 4), so a test picks it with the pitch.
+NOD_THRESHOLD = 0.5
+NOD_PITCH = {"u": 200.0, "o": 600.0, "e": 1000.0, "n": 1400.0}  # under / over / exactly the threshold / nan
+NOD_VALUE = {"u": 0.25, "o": 0.75, "e": NOD_THRESHOLD, "n": float("nan")}
+
+
+def nod_pcm(act: int, vclass: str, n_frames: int = 6) -> np.ndarray:
+    """Tone whose level asks for `act` and whose pitch makes the nod head answer `NOD_VALUE[vclass]`."""
+    t = np.arange(n_frames * AUDIO_FRAME_SAMPLES, dtype=np.float32) / 16000.0
+    return (LEVEL[act] * np.sin(2.0 * np.pi * NOD_PITCH[vclass] * t)).astype(np.float32)
+
+
+def nod_value_of(emb_frames: np.ndarray) -> float:
+    rate = float(emb_frames[-1][4])
+    return NOD_VALUE["u" if rate < 0.2 else "o" if rate < 0.4 else "e" if rate < 0.6 else "n"]
+
+
+class NodProbe(OptionCProbe):
+    """An `OptionCProbe` that answers `step_nod` from the pitch of the newest frame and logs every call it gets.
+
+    `calls` holds `(kind, frames)` for each `step` (`"step:listening"`, `"step:playing"`), each `step_nod`
+    (`"nod"`) and each `reset_state` (`"reset:<name or all>"`, no frames), in the order they came.
+    """
+
+    def __init__(self, bundle: Path, threshold: float = NOD_THRESHOLD, value_of: Callable | None = None) -> None:
+        super().__init__(bundle)
+        self.nod_threshold = threshold
+        self._value_of = value_of or nod_value_of
+        self.calls: list[tuple[str, np.ndarray | None]] = []
+
+    def step(self, state_name: str, emb_frames: np.ndarray) -> dict[int, float]:
+        self.calls.append((f"step:{state_name}", np.array(emb_frames, copy=True)))
+        return super().step(state_name, emb_frames)
+
+    def step_nod(self, emb_frames: np.ndarray) -> float:
+        self.calls.append(("nod", np.array(emb_frames, copy=True)))
+        return self._value_of(np.asarray(emb_frames))
+
+    def reset_state(self, state_name: str | None = None) -> None:
+        self.calls.append((f"reset:{state_name or 'all'}", None))
+        super().reset_state(state_name)
+
+    def frames_of(self, kind: str) -> list[np.ndarray]:
+        return [f for k, f in self.calls if k == kind and f is not None]
+
+
+class RecordingEngine(OptionCEngine):
+    """`OptionCEngine` that keeps the ordered list of the calls the session made on it."""
+
+    LOGGED = (
+        "reset", "checkpoint", "rollback", "decode_tokens", "open_audio_span", "push_audio_pcm",
+        "close_audio_span", "get_last_logits", "get_last_n_embeddings",
+    )  # fmt: skip
+
+    def __init__(self, max_audio_span_tokens: int = 500) -> None:
+        super().__init__(max_audio_span_tokens=max_audio_span_tokens)
+        self.call_log: list[tuple] = []
+        for name in self.LOGGED:
+            setattr(self, name, self._logged(name, getattr(self, name)))
+
+    def _logged(self, name: str, fn: Callable) -> Callable:
+        def view(v: object) -> object:
+            if isinstance(v, np.ndarray):
+                return ("nd", v.shape, v.tobytes())
+            return tuple(v) if isinstance(v, (list, tuple)) else v
+
+        def wrapper(*args: object, **kwargs: object):
+            self.call_log.append((name, tuple(view(a) for a in args), tuple((k, view(v)) for k, v in kwargs.items())))
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+
 # ---------------------------------------------------------------- oracle
 class SpanOracle:
     """The scores a span must show: a freshly reset probe fed that span's frames and nothing else."""
@@ -287,11 +390,14 @@ class OptionCHarness(Harness):
     """`Harness` for Option C: decisions come from the probe, and the span stays open until SPEAK."""
 
     bundle: Path | None = None
+    probe_factory: Callable[[Path], OptionCProbe] = OptionCProbe
+    engine_cls: type = OptionCEngine
 
     def __post_init__(self) -> None:
         assert self.bundle is not None
-        probe = OptionCProbe(self.bundle)
-        self.engine = OptionCEngine(max_audio_span_tokens=self.p.max_span)
+        probe = self.probe_factory(self.bundle)
+        self.engine = self.engine_cls(max_audio_span_tokens=self.p.max_span)
+        self.results = []
         cfg = replace(
             self.p.session_config(),
             step_frames=self.p.frames_per_tick,
@@ -342,6 +448,7 @@ class OptionCHarness(Harness):
         self.counter += 1
         res = self.session.step_audio(level_pcm(act, self.counter, p.frames_per_tick))
         assert res is not None
+        self.results.append(res)
         new = engine.push_log[pushed_from : pushed_from + p.frames_per_tick]
         assert len(new) == p.frames_per_tick
 
@@ -352,8 +459,8 @@ class OptionCHarness(Harness):
         for tid in allowed:
             assert abs(res.logits_summary[tid] - scores[tid]) < 1e-3, f"probe state diverged at {self.ref}"
 
-        nxt, want_dec, want_drop, want_fallback = self.ref.tick(raw, p)
-        assert (res.decision, res.dropped_idle, res.fallback_speak) == (want_dec, want_drop, want_fallback), (
+        nxt, want_dec, want_drop = self.ref.tick(raw, p)
+        assert (res.decision, res.dropped_idle) == (want_dec, want_drop), (
             f"FSM diverged for act={raw} state={self.ref}"
         )
         if playing:
@@ -361,6 +468,8 @@ class OptionCHarness(Harness):
             self.playing += new
             if raw in (ACT_LISTEN, ACT_YIELD) and self.onset is None:
                 self.onset = pre
+            elif raw == ACT_IDLE and self.ref.mode == "play":
+                self.onset = None  # an ended backchannel is not carried; after a YIELD the mode is "yielded"
         self.span += new
         if want_drop:
             self.span = self.span[-p.lookback :]

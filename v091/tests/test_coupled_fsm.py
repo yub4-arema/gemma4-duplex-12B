@@ -1,17 +1,15 @@
-"""Model check of the coupled state space: `ListeningGuard` + the server's step handler + `DuplexSession`.
+"""Model check of the coupled state space: the server's step handler + `DuplexSession`.
 
-`test_fsm_invariants.py` checks `DuplexSession` alone against a reference model. The server wraps it in a
-second state machine (`ListeningGuard`: silence counts, `heard`, adaptive threshold, pre-speech mute, SPEAK
-hold) and decides what to tell the session on every tick. A bug that lives only in the combination (the
-guard rewinding what the session latched, the guard and the session disagreeing across a playback
-boundary) is invisible to the single-machine check, so this one drives the real WebSocket handler.
+`test_fsm_invariants.py` checks `DuplexSession` alone against a reference model. The server wraps it
+(PCM cutting, playback messages, the listening-span cap, event log), so a bug that lives only in the
+combination is invisible to the single-machine check; this one drives the real WebSocket handler.
 
-Oracle: nothing here reads a private member or re-implements the guard. Every tick is judged from what the
-wire shows (the decision message, the `events.jsonl` record, the public session attributes) and from what
-the KV holds (the strict fake remembers the PCM behind every audio slot).
-
-Tick kinds fed to the wire: `V` a -29 dBFS tone (always voiced: the silence threshold never exceeds
--38 dBFS), `Q` digital silence (always silent). Probe answers: `L`ISTEN, `I`DLE, `S`PEAK, `Y`IELD.
+The model alone decides to speak, wait, stop or listen (`v091/AGENTS.md` rule 4): loudness and the length
+of a quiet stretch decide nothing. So the tick kinds below only change the audio on the wire (`V` a loud
+tone, `Q` digital silence) and every expectation is derived from the probe answers (`L`ISTEN, `I`DLE,
+`S`PEAK, `Y`IELD) and the playback messages. Oracle: nothing here reads a private member or re-implements
+the server; every tick is judged from the wire, the `events.jsonl` record, the public session attributes and
+the KV (the strict fake remembers the PCM behind every audio slot).
 """
 
 from __future__ import annotations
@@ -44,18 +42,12 @@ from tofu_duplex.protocol import (  # noqa: E402
     ACT_YIELD,
     AUDIO_FRAME_SAMPLES,
 )
-from tofu_duplex.server import STEP_SAMPLES, GuardConfig, create_app  # noqa: E402
+from tofu_duplex.server import STEP_SAMPLES, create_app  # noqa: E402
 from tofu_duplex.session import SessionConfig  # noqa: E402
 
 LOOKBACK = SessionConfig().idle_lookback_frames
 ACTS = {"L": ACT_LISTEN, "I": ACT_IDLE, "S": ACT_SPEAK, "Y": ACT_YIELD}
-VOICED_DBFS = -50.0  # a frame above this holds sound; the comfort floor of a silent one is far below
 SILENCE = _bytes(np.zeros(STEP_SAMPLES, dtype=np.float32))
-CLI_GUARD = {"playing_silence_guard": True, "in_gen_silence_skip": True, "hold_speak_on_voice": True, "silence_ticks": 3}
-
-
-def _rms_dbfs(pcm: np.ndarray) -> float:
-    return 20.0 * float(np.log10(np.sqrt(np.mean(np.square(pcm, dtype=np.float64))) + 1e-12))
 
 
 @dataclass(frozen=True)
@@ -65,20 +57,17 @@ class Snap:
     playing: bool
     latched: bool
     frames: int  # audio frames of the live span
-    voiced: bool  # the live span holds a voiced frame
     history: int
 
 
 class Rig:
     """One WebSocket connection to the real server over the strict fake engine."""
 
-    def __init__(self, tmp_path: Path | None, onset: int = 1, guard: dict | None = None, **session: object) -> None:
+    def __init__(self, tmp_path: Path | None, onset: int = 1, **session: object) -> None:
         self.engine = _ServerEngine()
-        self.guard_cfg = GuardConfig(**(guard or {}))
         self.app = create_app(
             self.engine,
             session_cfg=SessionConfig(temperature=0.0, speech_onset_confirm_ticks=onset, **session),
-            guard_cfg=self.guard_cfg,
             log_dir=tmp_path,
         )
         self.onset = onset
@@ -87,7 +76,6 @@ class Rig:
         self.all_events: list[dict] = []
         self.counter = 0
         self.path: list[str] = []
-        self.q_run = 0  # silent ticks in a row on the wire
         self.followup = False  # the next listening tick follows a YIELD stop (probe may only say L or S)
         self.play_run = 0  # non-idle decisions in a row during this playback
         self.yielded = False  # a YIELD came out during this playback
@@ -107,9 +95,12 @@ class Rig:
 
     # -- observation -----------------------------------------------------------------------------
     def snap(self) -> Snap:
-        live = self.engine.audio_blocks()[-1]
-        voiced = any(_rms_dbfs(self.engine.pcm_by_slot[sig]) > VOICED_DBFS for sig in live)
-        return Snap(self.session.playing, self.session.speech_seen_in_span, len(live), voiced, len(self.session.history))
+        return Snap(
+            self.session.playing,
+            self.session.speech_seen_in_span,
+            len(self.engine.audio_blocks()[-1]),
+            len(self.session.history),
+        )
 
     def events(self) -> list[dict]:
         """Records the server wrote since the last call."""
@@ -138,9 +129,8 @@ class Rig:
         if replied:
             _until(self.ws, "reply.done")
         self.engine.generation.clear()
-        self.q_run = self.q_run + 1 if kind == "Q" else 0
         after = self.snap()
-        self._judge_tick(kind, probe, msg, before, after, replied)
+        self._judge_tick(probe, msg, before, after, replied)
         self.followup = False
         if before.playing:
             if msg["decision"] == ACT_IDLE:
@@ -175,9 +165,6 @@ class Rig:
             if record["type"] == "listening.resumed":
                 if record["carryover_tokens"] != carried or record["speech_carried"] is not latched_expected:
                     self.fail(f"B8: listening.resumed event {record} disagrees with the wire")
-                state = record["guard_state"]
-                if not latched_expected and state["heard"]:
-                    self.fail("B3: the guard still holds a `heard` the session did not latch")
         self.followup = by_yield
         self.play_run, self.yielded, self.run_has_yield = 0, False, False
         return resumed
@@ -193,54 +180,35 @@ class Rig:
         if len(engine.audio_blocks()) != raw_audio_turns + 1:
             self.fail(f"KV: {len(engine.audio_blocks())} audio blocks for {raw_audio_turns} audio turns")
 
-    def _judge_tick(self, kind: str, probe: str, msg: dict, before: Snap, after: Snap, replied: bool) -> None:
+    def _judge_tick(self, probe: str, msg: dict, before: Snap, after: Snap, replied: bool) -> None:
         self._judge_kv()
-        guard = msg.get("guard")
-        muted, held = guard == "pre_speech_silence", guard == "speak_hold"
+        if "guard" in msg or "fallback_speak" in msg:
+            self.fail(f"the wire still carries a guard or timer field: {msg}")
         if before.playing:
-            if muted or held or msg["dropped_idle"]:
+            if msg["dropped_idle"] or msg["decision"] == ACT_SPEAK:
                 self.fail(f"playing tick reported a listening-only outcome: {msg}")
-            self._judge_events(kind, msg, muted, held)
-            return
-        if muted:
-            if self.q_run < 2:
-                self.fail(f"B1: muted after only {self.q_run} silent tick(s)")
-            if not (msg["dropped_idle"] and msg["name"] == "ACT_IDLE" and msg["raw_decision"] == ACT_LISTEN):
-                self.fail(f"B1: a muted tick must be a dropped IDLE answering a LISTEN: {msg}")
-            if after.latched:
-                self.fail("B1: muted but the session still holds its latch")
-        if held:
-            if not (kind == "V" and msg["raw_decision"] == ACT_SPEAK and msg["decision"] == ACT_LISTEN):
-                self.fail(f"B5: SPEAK held on something other than a voiced SPEAK: {msg}")
-            if not self.guard_cfg.hold_speak_on_voice:
-                self.fail("B5: SPEAK held although the guard is configured not to")
-        if msg["dropped_idle"]:
-            if after.frames > LOOKBACK:
-                self.fail(f"B1: a dropped span keeps {after.frames} frames (lookback {LOOKBACK}): silence piled up")
-            if before.latched and before.voiced:
-                self.fail("P0-4/B6: a latched span with voiced audio was dropped as idle")
-        if before.latched and before.voiced and not replied:
-            if not after.latched:
-                self.fail("P0-4/B6: speech the session had latched was unlatched without a reply")
-            if after.frames != before.frames + FRAMES_PER_STEP:
-                self.fail(f"P0-4/B6: latched audio was rewound ({before.frames} -> {after.frames} frames)")
-        if not msg["dropped_idle"] and not replied and after.frames != before.frames + FRAMES_PER_STEP:
-            self.fail(f"KV: a kept tick must add one step of audio ({before.frames} -> {after.frames})")
-        if replied and not after.playing:
-            self.fail("a SPEAK in listening must end with the reply playing")
-        self._judge_events(kind, msg, muted, held)
-
-    def _judge_events(self, kind: str, msg: dict, muted: bool, held: bool) -> None:
+        else:
+            # Only the model's own answers end or drop a span: SPEAK answers, IDLE drops what was never speech.
+            if (msg["decision"] == ACT_SPEAK) is not (probe == "S"):
+                self.fail(f"a reply did not follow the probe's SPEAK exactly: probe={probe} {msg}")
+            if msg["dropped_idle"] is not (probe == "I" and not before.latched):
+                self.fail(f"drop mismatch: probe={probe} latched_before={before.latched} {msg}")
+            if msg["dropped_idle"] and after.frames > LOOKBACK:
+                self.fail(f"B1: a dropped span keeps {after.frames} frames (lookback {LOOKBACK})")
+            if before.latched and not replied:
+                if not after.latched:
+                    self.fail("P0-4: speech the session had latched was unlatched without a reply")
+                if after.frames != before.frames + FRAMES_PER_STEP:
+                    self.fail(f"P0-4: latched audio was rewound ({before.frames} -> {after.frames} frames)")
+            if not msg["dropped_idle"] and not replied and after.frames != before.frames + FRAMES_PER_STEP:
+                self.fail(f"KV: a kept tick must add one step of audio ({before.frames} -> {after.frames})")
+            if replied and not after.playing:
+                self.fail("a SPEAK in listening must end with the reply playing")
         for record in self.events():
             if record["type"] != "decision":
                 continue
-            if (record["dropped_idle"], record["muted"], record["speak_held"]) != (msg["dropped_idle"], muted, held):
+            if record["dropped_idle"] != msg["dropped_idle"] or record["raw_decision"] != msg["raw_decision"]:
                 self.fail(f"B8: decision event {record} disagrees with the wire {msg}")
-            state = record["guard_state"]
-            if state["quiet_run"] != self.q_run:
-                self.fail(f"B8: guard_state.quiet_run={state['quiet_run']} but {self.q_run} silent ticks in a row")
-            if kind == "Q" and state["voiced_ticks"] != 0:
-                self.fail("B8: a silent tick left a voiced run in the guard")
             if record["dropped_idle"] and record["audio_tokens"] > LOOKBACK:
                 self.fail(f"B1: the event reports {record['audio_tokens']} audio tokens after a drop")
 
@@ -261,12 +229,11 @@ def _run(rig: Rig, ticks: tuple[str, ...]) -> None:
 
 
 @pytest.mark.parametrize("onset", (1, 2))
-@pytest.mark.parametrize("guard", ({}, CLI_GUARD), ids=("lenient", "cli"))
-def test_every_short_listening_sequence_keeps_the_guard_and_session_consistent(onset: int, guard: dict) -> None:
-    """BFS by depth over listening ticks: B1 mute rewind, P0-4 non-drop, SPEAK hold and strict KV, every tick."""
+def test_every_short_listening_sequence_keeps_the_server_and_session_consistent(onset: int) -> None:
+    """BFS by depth over listening ticks: P0-4 non-drop, no timer, strict KV, every tick."""
     for depth in range(1, 5):
         for ticks in product(LISTEN_TICKS, repeat=depth):
-            with Rig(None, onset, guard) as rig:
+            with Rig(None, onset) as rig:
                 _run(rig, ticks)
 
 
@@ -316,12 +283,11 @@ def _walk(rig: Rig, rng: np.random.Generator, steps: int) -> set[str]:
     return taken
 
 
-@pytest.mark.parametrize("guard", ({}, CLI_GUARD), ids=("lenient", "cli"))
 @pytest.mark.parametrize("onset", (1, 2, 3))
-@pytest.mark.parametrize("seed", range(3))
-def test_random_walk_through_replies_playbacks_and_barge_ins(tmp_path: Path, seed: int, onset: int, guard: dict) -> None:
-    rng = np.random.default_rng([seed, onset, len(guard)])
-    with Rig(tmp_path, onset, guard) as rig:
+@pytest.mark.parametrize("seed", range(4))
+def test_random_walk_through_replies_playbacks_and_barge_ins(tmp_path: Path, seed: int, onset: int) -> None:
+    rng = np.random.default_rng([seed, onset])
+    with Rig(tmp_path, onset) as rig:
         taken = _walk(rig, rng, 140)
     assert {"stop"} <= taken and any(t.endswith("S") for t in taken)
     assert any(t.endswith("Y") for t in taken)
@@ -329,50 +295,86 @@ def test_random_walk_through_replies_playbacks_and_barge_ins(tmp_path: Path, see
 
 
 # ---------------------------------------------------------------------------
+# The model decides, not the volume and not the clock
+# ---------------------------------------------------------------------------
+
+
+def _decision_trace(kinds: str, probes: str, onset: int) -> list[tuple]:
+    out: list[tuple] = []
+    with Rig(None, onset) as rig:
+        for k, p in zip(kinds, probes, strict=True):
+            if rig.session.playing and p == "S":
+                p = "L"
+            msg, before, after = rig.tick(k, p)
+            out.append((msg["name"], msg["raw_decision"], msg["dropped_idle"], before.playing, after.playing, after.latched, after.frames, after.history))
+            if rig.session.playing and len(out) % 5 == 0:
+                rig.stop()
+    return out
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_same_probe_answers_give_the_same_behaviour_at_any_volume(seed: int) -> None:
+    """The wire, the latches, the KV and the history depend on the answers only, not on how loud the audio is."""
+    rng = np.random.default_rng(900 + seed)
+    probes = "".join("LIS"[int(i)] for i in rng.integers(3, size=30))
+    onset = 1 + seed % 2
+    loud = _decision_trace("V" * 30, probes, onset)
+    quiet = _decision_trace("Q" * 30, probes, onset)
+    mixed = _decision_trace("".join("VQ"[int(i)] for i in rng.integers(2, size=30)), probes, onset)
+    assert loud == quiet == mixed
+
+
+@pytest.mark.parametrize("quiet_ticks", (3, 10, 40, 80))
+@pytest.mark.parametrize("kind", ("V", "Q"))
+def test_no_run_of_idle_or_listen_answers_ever_starts_a_reply(quiet_ticks: int, kind: str) -> None:
+    with Rig(None, 1) as rig:
+        rig.tick("V", "L")
+        assert rig.session.speech_seen_in_span
+        for probe in ("I", "L"):  # 160 ticks stay under the 45 s listening cap, which has its own tests
+            for _ in range(quiet_ticks):
+                msg, _b, after = rig.tick(kind, probe)
+                assert msg["decision"] == ACT_LISTEN and not after.playing and after.latched
+        _msg, _b, after = rig.tick(kind, "S")
+        assert after.playing and after.history == 1  # only now
+
+
+# ---------------------------------------------------------------------------
 # Named regressions (code_audit.md B1, B3, B6, B8)
 # ---------------------------------------------------------------------------
 
 
-def test_b1_pre_speech_silence_rewinds_the_span_instead_of_piling_silence_up(tmp_path: Path) -> None:
-    """The log showed 18 -> 24 -> 30 -> 36 audio tokens: every muted tick kept its silence as raw audio."""
+def test_b1_idle_before_speech_rewinds_the_span_instead_of_piling_silence_up(tmp_path: Path) -> None:
+    """The log showed 18 -> 24 -> 30 -> 36 audio tokens: every idle tick kept its silence as raw audio."""
     with Rig(tmp_path) as rig:
         sizes = []
         for _ in range(10):
-            msg, _before, after = rig.tick("Q", "L")
+            msg, _before, after = rig.tick("Q", "I")
+            assert msg["dropped_idle"] is True
             sizes.append(after.frames)
-        assert max(sizes) <= LOOKBACK
-        assert sizes[1:] == [LOOKBACK] * 9
-        assert rig.session.speech_seen_in_span is False
-        health = rig.client.get("/health").json()
-        assert health["guard_counts"]["pre_speech_silence"] == 9
+        assert max(sizes) <= LOOKBACK and rig.session.speech_seen_in_span is False
         decisions = [e for e in rig.all_events if e["type"] == "decision"]
-        assert [e["muted"] for e in decisions] == [False] + [True] * 9
+        assert [e["dropped_idle"] for e in decisions] == [True] * 10
 
 
-def test_b1_a_muted_tick_is_a_dropped_idle_on_the_wire_and_in_the_log(tmp_path: Path) -> None:
-    with Rig(tmp_path) as rig:
-        rig.tick("Q", "L")
-        msg, _before, _after = rig.tick("Q", "L")
-        assert (msg["name"], msg["raw_decision"], msg["guard"], msg["dropped_idle"]) == (
-            "ACT_IDLE", ACT_LISTEN, "pre_speech_silence", True,
-        )  # fmt: skip
-        events = [e for e in rig.all_events if e["type"] == "decision"]
-        assert events[-1]["muted"] is True and events[-1]["dropped_idle"] is True
-        assert events[-1]["audio_tokens"] <= LOOKBACK
-        assert set(events[-1]["guard_state"]) == {"heard", "quiet_run", "silent_ticks", "voiced_ticks"}
+def test_a_listen_answer_to_digital_silence_is_obeyed_because_the_model_said_it() -> None:
+    """No front gate second-guesses the probe: LISTEN on silence is a LISTEN (and a latch with onset 1)."""
+    with Rig(None, 1) as rig:
+        first, _b, after_first = rig.tick("Q", "L")
+        second, _b, after_second = rig.tick("Q", "L")
+        assert first["name"] == second["name"] == "ACT_LISTEN" and not first["dropped_idle"] and not second["dropped_idle"]
+        assert after_first.latched and after_second.latched
 
 
 @pytest.mark.parametrize("onset", (1, 2))
 def test_b6_p0_4_a_latched_utterance_survives_the_silence_that_follows_it(onset: int) -> None:
-    """One voiced tick that the probe latched must not be rewound by two silent LISTEN ticks (P0-4)."""
+    """One voiced tick that the probe latched must not be rewound by silent ticks, whatever the probe says."""
     with Rig(None, onset) as rig:
         for _ in range(onset):
             rig.tick("V", "L")
         assert rig.session.speech_seen_in_span is True
         voiced_frames = rig.snap().frames
         for i in range(4):
-            msg, _before, after = rig.tick("Q", "L")
-            assert msg.get("guard") != "pre_speech_silence", f"silent tick {i + 1} muted a latched utterance"
+            msg, _before, after = rig.tick("Q", "LI"[i % 2])
             assert msg["dropped_idle"] is False
             assert after.latched and after.frames == voiced_frames + (i + 1) * FRAMES_PER_STEP
 
@@ -383,9 +385,8 @@ def test_b6_p0_4_speech_latched_by_a_yield_survives_the_silence_that_follows_it(
         rig.tick("V", "Y")
         rig.stop(by_yield=True)
         assert rig.session.speech_seen_in_span is True
-        for i in range(4):
-            msg, _before, after = rig.tick("Q", "L")
-            assert msg.get("guard") != "pre_speech_silence", f"silent tick {i + 1} muted the barge-in"
+        for _ in range(4):
+            _msg, _before, after = rig.tick("Q", "L")
             assert after.latched
 
 
@@ -395,19 +396,9 @@ def test_b6_p0_4_speech_carried_over_the_end_of_playback_survives_the_silence_th
         rig.tick("V", "L")  # one voiced tick: confirmed with onset 1, still running at the stop
         rig.stop()
         assert rig.session.speech_seen_in_span is True
-        for i in range(4):
-            msg, _before, after = rig.tick("Q", "L")
-            assert msg.get("guard") != "pre_speech_silence", f"silent tick {i + 1} muted the carried utterance"
+        for _ in range(4):
+            _msg, _before, after = rig.tick("Q", "I")
             assert after.latched
-
-
-def test_b6_silence_alone_still_unlatches_a_latch_the_probe_gave_to_silence() -> None:
-    """Negative control: the probe answers LISTEN to digital silence; nothing was said, so the mute must still work."""
-    with Rig(None, 1) as rig:
-        first, _b, after_first = rig.tick("Q", "L")
-        assert after_first.latched and "guard" not in first
-        second, _b, after_second = rig.tick("Q", "L")
-        assert second["guard"] == "pre_speech_silence" and not after_second.latched
 
 
 B3_SEQUENCES = ("", "VL", "QL", "VLQI", "VLVL", "VLVLQI", "VLVLVL", "VLQIVL", "VLVLQIVL", "VY", "VLVY")
@@ -423,12 +414,11 @@ def test_b3_carryover_matches_the_run_still_in_progress(onset: int, ticks: str, 
         rig.tick("V", "S")
         for i in range(0, len(ticks), 2):
             rig.tick(ticks[i], ticks[i + 1])
-        rig.stop(by_yield=by_yield)  # judged inside: carry, latch, listening PCM, guard and log all agree
+        rig.stop(by_yield=by_yield)  # judged inside: carry, latch, listening PCM and log all agree
 
 
 @pytest.mark.parametrize("onset", (1, 2))
-def test_b3_a_continuing_utterance_is_not_muted_right_after_the_boundary(onset: int) -> None:
-    """Speech that goes on across the stop: its next voiced LISTEN is a normal tick, never `pre_speech_silence`."""
+def test_b3_a_continuing_utterance_is_a_normal_listen_right_after_the_boundary(onset: int) -> None:
     with Rig(None, onset) as rig:
         rig.tick("V", "S")
         for _ in range(onset):
@@ -436,7 +426,7 @@ def test_b3_a_continuing_utterance_is_not_muted_right_after_the_boundary(onset: 
         rig.stop()
         for _ in range(3):
             msg, _before, after = rig.tick("V", "L")
-            assert msg.get("guard") is None and msg["name"] == "ACT_LISTEN"
+            assert msg["name"] == "ACT_LISTEN"
         assert after.latched
 
 
@@ -454,16 +444,16 @@ def test_b3_an_ended_backchannel_leaves_nothing_behind() -> None:
 
 
 def test_b8_decisions_and_the_playback_boundary_are_recorded(tmp_path: Path) -> None:
-    with Rig(tmp_path, 1, CLI_GUARD) as rig:
+    with Rig(tmp_path, 1) as rig:
         rig.tick("V", "L")
-        rig.tick("V", "S")  # held once
-        rig.tick("Q", "S")
+        rig.tick("V", "S")
+        rig.tick("Q", "I")
         rig.stop()
         records = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()]
         decisions = [r for r in records if r["type"] == "decision"]
-        assert all({"dropped_idle", "muted", "speak_held", "guard_state"} <= set(r) for r in decisions)
-        assert [r["speak_held"] for r in decisions] == [False, True, False]
+        assert all({"dropped_idle", "raw_decision", "rms_dbfs", "audio_tokens"} <= set(r) for r in decisions)
+        assert not any({"muted", "speak_held", "guard", "guard_state"} & set(r) for r in decisions)
         types = [r["type"] for r in records]
         assert types.index("playback.stopped") < types.index("listening.resumed")
         resumed = records[types.index("listening.resumed")]
-        assert set(resumed) >= {"carryover_tokens", "speech_carried", "guard_state"}
+        assert set(resumed) >= {"carryover_tokens", "speech_carried"}

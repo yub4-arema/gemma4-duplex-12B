@@ -150,7 +150,7 @@ def _walk_invariants(h: Harness, history_audio: list[list[bytes]]) -> None:
 @pytest.mark.parametrize("seed", range(12))
 def test_random_walk_with_a_tight_window_and_context_keeps_kv_and_history_consistent(seed: int) -> None:
     rng = np.random.default_rng(seed)
-    h = Harness(Params(onset=int(rng.integers(1, 3)), fallback=3, max_span=int(rng.integers(3, 6)), frames_per_tick=2))
+    h = Harness(Params(onset=int(rng.integers(1, 3)), max_span=int(rng.integers(3, 6)), frames_per_tick=2))
     h.session.cfg.max_audio_history_turns = [None, 1, 2, 3][seed % 4]
     h.session.cfg.ctx_soft_limit, h.session.cfg.ctx_trim_target = 90, 45
     h.session.start()
@@ -472,7 +472,7 @@ class _VariedReplyHarness(Harness):
 @pytest.mark.parametrize("seed", range(12))
 def test_random_walk_with_quarantine_keeps_kv_history_and_audio_consistent(seed: int) -> None:
     rng = np.random.default_rng(500 + seed)
-    h = _VariedReplyHarness(Params(onset=1, fallback=3, max_span=int(rng.integers(3, 6)), frames_per_tick=2))
+    h = _VariedReplyHarness(Params(onset=1, max_span=int(rng.integers(3, 6)), frames_per_tick=2))
     h.session.cfg.max_audio_history_turns = [None, 1, 2][seed % 3]
     h.session.cfg.quarantine_repeat_replies = True
     h.session.cfg.ctx_soft_limit, h.session.cfg.ctx_trim_target = 110, 55
@@ -505,7 +505,7 @@ def test_work_of_a_replaced_connection_never_reaches_the_new_callers_session() -
     with pytest.raises(SessionTaken):
         runtime.run_recovering("reply", lambda: ran.append("old"), old)
     assert ran == [] and list(engine.slots) == before
-    assert runtime.guard_counts["recovery"] == 0
+    assert runtime.limit_counts["recovery"] == 0
     assert runtime.run_recovering("step", lambda: "ok", new) == ("ok", False)
 
 

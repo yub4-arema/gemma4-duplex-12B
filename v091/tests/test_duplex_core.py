@@ -370,9 +370,9 @@ def test_p03_in_generation_probe_continues_then_yields() -> None:
     assert first_after_yield.decision == ACT_SPEAK
 
 
-def test_p04_idle_never_drops_after_speech_and_falls_back_after_10_ticks() -> None:
+def test_p04_idle_never_drops_after_speech_and_no_count_of_idle_ticks_answers() -> None:
     eng = FakeAudioEngine()
-    sess = DuplexSession(eng, system_text="sys", cfg=SessionConfig(idle_lookback_frames=12, post_speech_idle_fallback_ticks=10))
+    sess = DuplexSession(eng, system_text="sys", cfg=SessionConfig(idle_lookback_frames=12))
     sess.start()
 
     # Before any speech, ACT_IDLE drops span keeping max 12 frames (480 ms)
@@ -385,20 +385,21 @@ def test_p04_idle_never_drops_after_speech_and_falls_back_after_10_ticks() -> No
     r1 = sess.step_audio(_pcm_frames(6))
     assert r1 is not None and r1.decision == ACT_LISTEN and r1.audio_tokens_in_turn == 18
 
-    # Consecutive ACT_IDLE ticks 1..9 must NOT drop speech (behave as ACT_LISTEN)
-    for _ in range(9):
+    # However many ACT_IDLE ticks follow, speech is never dropped and the session never answers by itself
+    for i in range(1, 61):
         eng.push_logits_for_step({ACT_IDLE: 5.0})
         r_idle = sess.step_audio(_pcm_frames(6))
         assert r_idle is not None
         assert r_idle.dropped_idle is False
         assert r_idle.decision == ACT_LISTEN
-        assert r_idle.fallback_speak is False
+        assert r_idle.audio_tokens_in_turn == 18 + 6 * i
+    assert sess.speech_seen_in_span is True and eng.in_audio_span
 
-    # 10th consecutive ACT_IDLE falls back cleanly to ACT_SPEAK preserving all frames
-    eng.push_logits_for_step({ACT_IDLE: 5.0})
-    r_fb = sess.step_audio(_pcm_frames(6))
-    assert r_fb is not None and r_fb.decision == ACT_SPEAK and r_fb.fallback_speak is True
-    assert r_fb.audio_tokens_in_turn == 18 + 60
+    # The model's own SPEAK still answers, with every frame kept
+    eng.push_logits_for_step({ACT_SPEAK: 9.0})
+    r_sp = sess.step_audio(_pcm_frames(6))
+    assert r_sp is not None and r_sp.decision == ACT_SPEAK
+    assert r_sp.audio_tokens_in_turn == 18 + 6 * 61
 
 
 def test_lcp_kv_prefix_reuse_preserves_static_system_and_unchanged_history() -> None:
