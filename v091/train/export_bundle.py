@@ -1,9 +1,10 @@
 """Build the v0.9.1 probe bundle from the two heads that `val` chose.
 
 LISTENING is the result `listen_talks_train.py --bar` picked: v0.9.0's unused candidate A, taught on long talks that a
-finished sentence is not a finished turn. PLAYING is `warm_late2` of `play_probe_train.py`.
+finished sentence is not a finished turn. PLAYING is `warm_late2` of `play_probe_train.py`. NOD, if given, is the
+`nod.pt` of `backchannel/train_nod.py`.
 
-    python v091/train/export_bundle.py <play_probe_dir> <listen_talks_dir> <out_dir>
+    python v091/train/export_bundle.py <play_probe_dir> <listen_talks_dir> <out_dir> [<nod.pt>]
 """
 
 from __future__ import annotations
@@ -26,7 +27,16 @@ def main() -> None:
     listen = torch.load(listen_dir / f"{picked['result']}.pt", map_location="cpu", weights_only=True)
     play = torch.load(play_dir / "warm_late2.pt", map_location="cpu", weights_only=True)
     out.mkdir(parents=True, exist_ok=True)
-    torch.save({"listen": listen, "play": play}, out / "members.pt")
+    members, tau = {"listen": listen, "play": play}, None
+    if len(sys.argv) > 4:
+        nod = torch.load(sys.argv[4], map_location="cpu", weights_only=True)
+        tau = float(nod["tau"])
+        names = {"out.weight": "head.1.weight", "out.bias": "head.1.bias"}  # the runtime's name for the last layer
+        members["nod"] = [
+            {"cfg": m["cfg"], "state": {names.get(k, k): v for k, v in st.items()}}
+            for m, st in zip(listen, nod["states"], strict=True)
+        ]
+    torch.save(members, out / "members.pt")
     export_torch_probe_to_npz(
         out / "members.pt",
         out,
@@ -36,6 +46,7 @@ def main() -> None:
         logit_ema_alpha_playing=1.0,
         hysteresis={"onset_confirm_ticks": 1, "speak_confirm_ticks": 1, "yield_confirm_ticks": 1},
         feature_mode="pool6_mean_last",
+        nod_threshold=tau,
     )
 
 
