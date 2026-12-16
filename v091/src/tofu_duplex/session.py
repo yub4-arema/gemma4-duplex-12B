@@ -69,7 +69,6 @@ class SessionConfig:
     max_voice_tokens: int = 128
     step_frames: int = STEP_FRAMES
     idle_lookback_frames: int = 12  # 480 ms
-    post_speech_idle_fallback_ticks: int = 10  # 2.4 s
     playing_carryover_preroll_frames: int = 12  # 480 ms
     temperature: float = 0.7
     top_p: float = 0.9
@@ -105,6 +104,7 @@ class SessionConfig:
     # reply to dodge too; 14 turns in a row were measured without this.
     quarantine_escape_replies: bool = True
     in_gen_probe_token_interval: int = 8
+    in_gen_probe_frames: int = 50  # 2 s; how much playback audio each mid-reply probe hears again
     speech_onset_confirm_ticks: int = 1
     speak_confirm_ticks: int = 1
     yield_confirm_ticks: int = 1
@@ -118,12 +118,8 @@ class ProbeResult:
     raw_decision: int
     logits_summary: dict[int, float]
     dropped_idle: bool = False
-    fallback_speak: bool = False
     audio_tokens_in_turn: int = 0
-    # The probe said LISTEN but nothing was heard before it: the span was rewound as an idle one.
-    muted: bool = False
-    # The probe said SPEAK on a voiced tick: held back as LISTEN for one tick.
-    speak_held: bool = False
+    nod: bool = False
 
 
 @dataclass
@@ -161,6 +157,7 @@ class _LiveState:
     speech_run: int
     speech_confirmed: bool
     yield_streak: int
+    yielded: bool
 
 
 _CLAUSE_PUNCT_RE = re.compile(r"[、。！？!?]$")
@@ -354,7 +351,6 @@ class DuplexSession:
         self._playback_turn: HistoryTurn | None = None
 
         self.speech_seen_in_span: bool = False
-        self.post_speech_idle_ticks: int = 0
         self.speech_seen_in_playing_span: bool = False
         self.playing_speech_onset_idx: int | None = None
         self._yield_followup_pending: bool = False
@@ -364,7 +360,7 @@ class DuplexSession:
         self._playing_speech_run: int = 0
         self._playing_speech_confirmed: bool = False
         self._yield_awaiting_stop: bool = False
-        self._speak_held: bool = False
+        self._yielded: bool = False
 
         self._turn_start: int = 0
         self._audio_pos: int = 0
@@ -374,6 +370,9 @@ class DuplexSession:
         self._active_span_tokens: int = 0
         self._span_state: str = LISTENING
         self._span_scores: dict[int, float] | None = None  # EMA over the ticks of the live span
+        self._observed_scores: list[dict[int, float]] = []  # the same, for every tick of the last push
+        self._nod_prev_over: bool = False  # the nod value of the span's last tick reached the threshold
+        self._nod_hit: bool = False  # the last tick of the last push crossed the threshold upwards
 
         self._kv_tokens: list[Any] = []
         self._pending_pcm = np.zeros(0, dtype=np.float32)
@@ -426,6 +425,11 @@ class DuplexSession:
             return np.zeros(0, dtype=np.float32)
         return np.concatenate(self._listening_frames)
 
+    def live_span_seconds(self) -> float:
+        """Audio held by the open span: the user's utterance, or what was heard since playback began."""
+        frames = self._playing_frames if self.playing else self._listening_frames
+        return len(frames) * AUDIO_FRAME_SAMPLES / 16000.0
+
     def trace_tokens(self) -> list[int]:
         """Return KV token IDs substituting `AUDIO_PAD_ID` for audio frame entries (for tests)."""
         return [AUDIO_PAD_ID if isinstance(x, tuple) else int(x) for x in self._kv_tokens]
@@ -454,6 +458,8 @@ class DuplexSession:
         self._active_span_tokens = 0
         self._span_state = PLAYING if evt_id == EVT_PLAYING else LISTENING
         self._span_scores = None
+        self._nod_prev_over = False
+        self._nod_hit = False
         if self.probe is not None:
             self.probe.reset_state()
         if prefix_in_kv:
@@ -495,10 +501,20 @@ class DuplexSession:
         embeddings = self.engine.get_last_n_embeddings(n_frames)
         step = max(1, int(self.cfg.step_frames))
         start, end = 0, n_frames % step or step
+        self._observed_scores = []
+        threshold = self.probe.nod_threshold if self._span_state == LISTENING else None
+        over: list[bool] = []
         while start < n_frames:
             scores = self.probe.step(self._span_state, embeddings[start:end])
             self._span_scores = self._smooth(scores, self._span_state == PLAYING)
+            self._observed_scores.append(self._span_scores)
+            if threshold is not None:
+                over.append(self.probe.step_nod(embeddings[start:end]) >= threshold)  # nan is under
             start, end = end, end + step
+        self._nod_hit = False
+        if over:
+            self._nod_hit = over[-1] and not (over[-2] if len(over) > 1 else self._nod_prev_over)
+            self._nod_prev_over = over[-1]
 
     def _smooth(self, scores: dict[int, float], playing: bool) -> dict[int, float]:
         alpha = self.cfg.logit_ema_alpha_playing if playing else self.cfg.logit_ema_alpha_listening
@@ -677,7 +693,6 @@ class DuplexSession:
         self.playing = bool(playing)
         self._playback_turn = self.history[-1] if self.playing and self.history else None
         self.speech_seen_in_span = False
-        self.post_speech_idle_ticks = 0
         self._listen_onset_streak = 0
         self._speak_streak = 0
         self._reset_playing_speech()
@@ -695,6 +710,7 @@ class DuplexSession:
         self._playing_speech_confirmed = False
         self._yield_streak = 0
         self._yield_awaiting_stop = False
+        self._yielded = False
 
     def _note_playing_idle(self) -> None:
         self._yield_streak = 0
@@ -702,6 +718,10 @@ class DuplexSession:
         # Why not keep it for the rest of the playback: a backchannel that ended would count as speech
         # in progress when a single voiced tick follows it.
         self._playing_speech_confirmed = False
+        # Why forget the onset too: an interruption would carry everything since the first backchannel
+        # (up to 21.6 s in the talk logs) into the user's turn. After a yield it is that interruption's own.
+        if not self._yielded:
+            self.playing_speech_onset_idx = None
 
     def _note_playing_speech(self, pre_len: int) -> None:
         """Record a non-idle playback tick; it counts as speech only after the onset confirmation."""
@@ -727,8 +747,9 @@ class DuplexSession:
 
     def _open_new_turn(self, evt_id: int) -> None:
         self._drop_audio_turns_over_cap()
-        self._trim_history_if_needed()
+        # Why sync first: the trim measures the KV, which still holds the span being left behind.
         self._sync_history_prefix()
+        self._trim_history_if_needed()
         self._turn_start = self.engine.checkpoint()
         self._open_span(evt_id)
 
@@ -771,10 +792,11 @@ class DuplexSession:
             raw_dec = pick_decision(logits, allowed, self._bias_for(self.playing))
         else:
             # Why not let `pick_decision` see NaN: it returns `allowed[0]`, which is `ACT_SPEAK`.
-            # Why not IDLE after speech: idle ticks add up to the fallback reply.
             raw_dec = ACT_LISTEN if not self.playing and self.speech_seen_in_span else ACT_IDLE
             # NaN stays in the EMA and in the recurrent state until both are cleared.
             self._span_scores = None
+            self._nod_hit = False
+            self._nod_prev_over = False
             if self.probe is not None:
                 self.probe.reset_state(self._span_state)
         default_dec = raw_dec if auto else ACT_LISTEN
@@ -806,16 +828,8 @@ class DuplexSession:
         pcm_chunk: np.ndarray,
         force_decision: int | None = None,
         auto: bool = True,
-        veto_listen_if_unheard: bool = False,
-        veto_speak: bool = False,
     ) -> ProbeResult | None:
-        """Append 16 kHz PCM into the active audio span and evaluate turn-taking FSM rules.
-
-        `veto_listen_if_unheard`: the caller knows this span has had nothing but silence, so a probe
-        LISTEN before any speech was latched is handled as IDLE, rewinding the span. Why here and not
-        in the caller: only the session may rewind its KV and its listening state.
-        `veto_speak`: the tick holds sound; a probe SPEAK is held back as LISTEN for one tick.
-        """
+        """Append 16 kHz PCM into the active audio span and evaluate turn-taking FSM rules."""
         resume_yield = self.playing and self._yield_awaiting_stop
         if not self.engine.in_audio_span and not resume_yield:
             raise RuntimeError("Audio span is closed; open a turn before stepping audio")
@@ -840,6 +854,8 @@ class DuplexSession:
         self._push_frames(frames, observe=True)
         dec, raw_dec, summary = self._probe_current_span(allowed, force_decision=force_decision, auto=auto)
         audio_tokens = self._span_audio_total
+        # Why read it here: a dropped idle span hears its lead-in again, and that must not nod.
+        nod = self._nod_hit
         self._yield_followup_pending = False
 
         if self.playing:
@@ -859,39 +875,17 @@ class DuplexSession:
                 self._yield_streak = 0
                 self._playing_speech_confirmed = True
                 self._yield_awaiting_stop = True
+                self._yielded = True
             return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
         # EVT_LISTENING state machine
-        if dec == ACT_SPEAK and veto_speak and force_decision is None and not self._speak_held:
-            # Why once: a probe that keeps saying SPEAK over sound must still get its reply (+240 ms at most).
-            self._speak_held = True
-            self._speak_streak = 0
-            dec = ACT_LISTEN
-            held = True
-        else:
-            held = False
-            if dec != ACT_SPEAK:
-                self._speak_held = False
-        muted = (
-            dec == ACT_LISTEN
-            and not held
-            and veto_listen_if_unheard
-            and force_decision is None
-        )
-        if muted:
-            # Why drop a latch too: the caller says nothing but silence was heard, so the latch can only
-            # come from the probe answering LISTEN to silence (a real utterance is never vetoed).
-            dec = ACT_IDLE
-            self.speech_seen_in_span = False
-
         if dec == ACT_LISTEN:
             self._speak_streak = 0
             self._listen_onset_streak += 1
             if self._listen_onset_streak >= max(1, int(self.cfg.speech_onset_confirm_ticks)):
                 self.speech_seen_in_span = True
-            self.post_speech_idle_ticks = 0
             self._resume_span_after_probe()
-            return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens, speak_held=held)
+            return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens, nod=nod)
 
         if dec == ACT_IDLE:
             self._speak_streak = 0
@@ -904,35 +898,20 @@ class DuplexSession:
                     summary,
                     dropped_idle=True,
                     audio_tokens_in_turn=self._span_audio_total,
-                    muted=muted,
                 )
 
-            # P0-4: never drop user speech already heard in this span.
-            self.post_speech_idle_ticks += 1
-            if self.post_speech_idle_ticks >= self.cfg.post_speech_idle_fallback_ticks:
-                self.post_speech_idle_ticks = 0
-                self._seal_span_for_reply()
-                return ProbeResult(
-                    ACT_SPEAK,
-                    raw_dec,
-                    summary,
-                    dropped_idle=False,
-                    fallback_speak=True,
-                    audio_tokens_in_turn=audio_tokens,
-                )
+            # P0-4: never drop user speech already heard in this span. Why no reply after enough idle ticks:
+            # when to answer is the model's decision, not a timer's.
             self._resume_span_after_probe()
-            return ProbeResult(ACT_LISTEN, raw_dec, summary, dropped_idle=False, audio_tokens_in_turn=audio_tokens)
+            return ProbeResult(ACT_LISTEN, raw_dec, summary, dropped_idle=False, audio_tokens_in_turn=audio_tokens, nod=nod)
 
         # ACT_SPEAK: require consecutive ticks if speak_confirm_ticks > 1; otherwise leave probe tail in KV.
         self._listen_onset_streak = 0
         self._speak_streak += 1
         if self._speak_streak < max(1, int(self.cfg.speak_confirm_ticks)):
-            self.post_speech_idle_ticks = 0
             self._resume_span_after_probe()
-            return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
+            return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens, nod=nod)
         self._speak_streak = 0
-        self._speak_held = False
-        self.post_speech_idle_ticks = 0
         self._seal_span_for_reply()
         return ProbeResult(ACT_SPEAK, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
@@ -943,6 +922,9 @@ class DuplexSession:
     ) -> tuple[bool, np.ndarray | None]:
         """Speculatively evaluate `EVT_PLAYING` mid-generation (P0-3) and rollback if continuing."""
         gen_pos = self.engine.checkpoint()
+        # Why not all of it: the replay takes longer than the 240 ms it has to keep up with once 4 s were
+        # heard, and a long reply then falls further and further behind. 2 s decide like the whole on val.
+        recent = self._playing_frames[-max(1, int(self.cfg.in_gen_probe_frames)) :]
         open_ids = self.prompt.build_in_gen_playing_probe_open_ids()
         saved_span_id = self._current_span_id
         saved_audio_total = self._span_audio_total
@@ -956,15 +938,15 @@ class DuplexSession:
         self.engine.open_audio_span(open_ids)
         self._kv_tokens.extend(open_ids)
         if self.probe is None:
-            self._push_frames(self._playing_frames)
+            self._push_frames(recent)
             self._close_span_with_tail(self.prompt.build_probe_tail_ids(), compute_last_logits=True)
             scores = self.engine.get_last_logits()
         else:
-            # The speculative span replays all playback audio, so the head starts from zero.
+            # The speculative span replays the recent playback audio, so the head starts from zero.
             saved_state, saved_scores = self._span_state, self._span_scores
             self._span_state, self._span_scores = PLAYING, None
             self.probe.reset_state(PLAYING)
-            self._push_frames(self._playing_frames, observe=True)
+            self._push_frames(recent, observe=True)
             scores = self._span_scores
             self.probe.reset_state(PLAYING)
             self._span_state, self._span_scores = saved_state, saved_scores
@@ -990,6 +972,7 @@ class DuplexSession:
             return False, None
         self._yield_streak = 0
         self._playing_speech_confirmed = True
+        self._yielded = True
         onset = max(0, (self.playing_speech_onset_idx or 0) - self.cfg.playing_carryover_preroll_frames)
         carry = np.concatenate(self._playing_frames[onset:]) if self._playing_frames[onset:] else None
         return True, carry
@@ -1015,7 +998,6 @@ class DuplexSession:
         on_clause: Callable[[str], None] | None = None,
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
         on_token: Callable[[str], None] | None = None,
-        probe_gate: Callable[[np.ndarray], bool] | None = None,
     ) -> GenerateResult:
         gen_tokens: list[int] = []
         clause_buf = ""
@@ -1090,13 +1072,7 @@ class DuplexSession:
                     if new_f:
                         pre_len = len(self._playing_frames)
                         self._playing_frames.extend(new_f)
-                        if probe_gate is not None and not probe_gate(raw_pcm):
-                            # Why keep the frames but skip the probe: a later probe replays all of
-                            # `_playing_frames`, and silence cannot be a barge-in.
-                            self._note_playing_idle()
-                            unprobed_frames.clear()
-                        else:
-                            unprobed_frames.extend(new_f)
+                        unprobed_frames.extend(new_f)
                         if len(unprobed_frames) >= self.cfg.step_frames:
                             # Cache current logits before speculative rollback (`llama_memory_seq_rm` clears KV only).
                             saved_logits = self.engine.get_last_logits()
@@ -1122,13 +1098,11 @@ class DuplexSession:
         on_clause: Callable[[str], None] | None = None,
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
         on_token: Callable[[str], None] | None = None,
-        probe_gate: Callable[[np.ndarray], bool] | None = None,
     ) -> GenerateResult:
         """Decode `ACT_SPEAK (12)` (P0-1) and sample reply text with optional P0-3 probes.
 
         Option C samples straight from the sealed generation prompt: no control token is decoded.
-        `on_token` gets each sampled piece as it is decoded. `probe_gate` is asked about the PCM
-        popped mid-generation; `False` keeps the audio without spending a P0-3 probe on it.
+        `on_token` gets each sampled piece as it is decoded.
         """
         if self.engine.in_audio_span:
             raise RuntimeError("Audio span must be closed at probe tail before calling generate_reply()")
@@ -1136,7 +1110,7 @@ class DuplexSession:
         if self.probe is None:
             self._decode_tokens([ACT_SPEAK], compute_last_logits=True)
         return self._generate_tokens_loop(
-            on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm, on_token=on_token, probe_gate=probe_gate
+            on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm, on_token=on_token
         )
 
     def _is_unfit_reply(self, ai_text: str, earlier: Sequence[HistoryTurn]) -> bool:
@@ -1181,12 +1155,10 @@ class DuplexSession:
         self._quarantined_playback = quarantine
         self.playing = True
         self.speech_seen_in_span = False
-        self.post_speech_idle_ticks = 0
         self._listen_onset_streak = 0
         self._speak_streak = 0
         self._yield_streak = 0
         self._yield_awaiting_stop = False
-        self._speak_held = False
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames.clear()
         if (
@@ -1303,7 +1275,6 @@ class DuplexSession:
         self._playback_turn = None
         self.playing = False
         self.speech_seen_in_span = False
-        self.post_speech_idle_ticks = 0
         self._listen_onset_streak = 0
         self._speak_streak = 0
         self._yield_streak = 0
@@ -1314,7 +1285,7 @@ class DuplexSession:
         # not part of what the user says next, and carried PCM with no latch is dropped as an idle span.
         carry_frames: list[np.ndarray] = []
         if triggered_by_yield or self._playing_speech_run > 0:
-            onset = self.playing_speech_onset_idx if self.playing_speech_onset_idx is not None else 0
+            onset = self.playing_speech_onset_idx if self.playing_speech_onset_idx is not None else len(self._playing_frames)
             start_idx = max(0, onset - self.cfg.playing_carryover_preroll_frames)
             carry_frames = [f.copy() for f in self._playing_frames[start_idx:]]
 
@@ -1339,6 +1310,41 @@ class DuplexSession:
             return self._push_frames(carry_frames, observe=True)
         return 0
 
+    def forget_oldest_span_audio(self, keep_frames: int) -> bool:
+        """Rebuild a very long live span from its newest `keep_frames`; True when it was rebuilt.
+
+        Why forget instead of answering or stopping: the context is finite, but a full one is no reason to act.
+        """
+        frames = self._playing_frames if self.playing else self._listening_frames
+        dropped = len(frames) - max(0, keep_frames)
+        if dropped <= 0 or not self.engine.in_audio_span or self._yield_awaiting_stop:
+            return False
+        del frames[:dropped]
+        self._rollback(self._turn_start)
+        if self.playing:
+            self._open_span(EVT_PLAYING)
+            self._push_frames(frames, observe=True)
+            if self.playing_speech_onset_idx is not None:
+                self.playing_speech_onset_idx = max(0, self.playing_speech_onset_idx - dropped)
+            return True
+        self._open_new_turn(EVT_LISTENING)
+        self._push_frames(frames, observe=True)
+        if self.probe is not None:
+            # Why judge again: the speech that set the latch may be forgotten, and a latch over silence
+            # would keep the span growing for ever. What is left decides, through the same head.
+            need = max(1, int(self.cfg.speech_onset_confirm_ticks))
+            run = best = 0
+            for scores in self._observed_scores:
+                heard = _scores_are_finite(scores, USER_TURN_ALLOWED) and (
+                    pick_decision(scores, USER_TURN_ALLOWED, self._bias_for(False)) == ACT_LISTEN
+                )
+                run = run + 1 if heard else 0
+                best = max(best, run)
+            self.speech_seen_in_span = best >= need
+            self._listen_onset_streak = run
+            self._speak_streak = 0
+        return True
+
     def _suspend_live_state(self) -> _LiveState | None:
         """Snapshot the live span (or the reply waiting on it) that a text turn is about to roll back."""
         pending_reply = not self.engine.in_audio_span and not self.playing and bool(self._listening_frames)
@@ -1353,6 +1359,7 @@ class DuplexSession:
             speech_run=self._playing_speech_run,
             speech_confirmed=self._playing_speech_confirmed,
             yield_streak=self._yield_streak,
+            yielded=self._yielded,
         )
 
     def _restore_live_state(self, live: _LiveState) -> None:
@@ -1368,6 +1375,7 @@ class DuplexSession:
             self._playing_speech_run = live.speech_run
             self._playing_speech_confirmed = live.speech_confirmed
             self._yield_streak = live.yield_streak
+            self._yielded = live.yielded
             return
         self._listening_frames = frames
         if live.pending_reply:

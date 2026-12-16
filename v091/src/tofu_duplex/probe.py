@@ -24,6 +24,7 @@ from .protocol import ACT_IDLE, ACT_LISTEN, ACT_SPEAK, ACT_YIELD, CONTROL_NAMES
 LISTENING = "listening"
 PLAYING = "playing"
 STATE_NAMES = (LISTENING, PLAYING)
+NOD = "nod"
 
 BUNDLE_VERSION = 1
 CONFIG_FILE = "probe_config.json"
@@ -35,6 +36,7 @@ NORMS = ("ln", "l2", "zs", "none")
 HEAD_CLASSES = {
     LISTENING: ("ACT_IDLE", "ACT_LISTEN", "ACT_SPEAK"),
     PLAYING: ("ACT_IDLE", "ACT_LISTEN", "ACT_YIELD"),
+    NOD: ("NOD",),
 }
 # Metadata only: named in the bundle so a v09.2 head can claim the slot; nothing emits it yet.
 RESERVED_CLASSES = {LISTENING: ("ACT_BACKCHANNEL",), PLAYING: ()}
@@ -103,7 +105,9 @@ def _linear(weight: np.ndarray, x: np.ndarray, bias: np.ndarray) -> np.ndarray:
 class _Group:
     """Ensemble members sharing architecture, width and input norm, evaluated as one batch."""
 
-    def __init__(self, members: Sequence[dict[str, Any]], weights: Sequence[dict[str, np.ndarray]]) -> None:
+    def __init__(
+        self, members: Sequence[dict[str, Any]], weights: Sequence[dict[str, np.ndarray]], n_out: int
+    ) -> None:
         first = members[0]
         self.arch: str = first["arch"]
         self.norm: str = first["norm"]
@@ -146,9 +150,8 @@ class _Group:
                     (w, stack(f"convs.{i}.bias"), stack(f"norms.{i}.weight"), stack(f"norms.{i}.bias"))
                 )
             self.out_w, self.out_b = stack("head.weight"), stack("head.bias")
-        n_classes = len(_HEAD_IDS[LISTENING])
-        if self.out_w.shape[1] != n_classes or self.out_b.shape[1:] != (n_classes,):
-            raise ValueError(f"Probe members must output {n_classes} classes, got {self.out_w.shape[1]}")
+        if self.out_w.shape[1] != n_out or self.out_b.shape[1:] != (n_out,):
+            raise ValueError(f"Probe members must output {n_out} classes, got {self.out_w.shape[1]}")
 
     def initial_state(self) -> Any:
         if self.arch == "gru":
@@ -203,6 +206,7 @@ class _Head:
     def __init__(self, spec: dict[str, Any], weights: Any, prefix: str, feature_mode: str, dim: int) -> None:
         self.feature_mode = feature_mode
         self.dim = dim
+        self.n_out = len(HEAD_CLASSES[prefix])
         members = spec["members"]
         if not members:
             raise ValueError(f"Probe head {prefix!r} has no members")
@@ -227,7 +231,7 @@ class _Head:
                         f"Probe member {head_prefix} expects {in_dim} inputs, but feature_mode "
                         f"{feature_mode!r} with embedding_dim {dim} gives {dim * FEATURE_BLOCKS[feature_mode]}"
                     )
-            self.groups.append(_Group([members[i] for i in indices], tensors))
+            self.groups.append(_Group([members[i] for i in indices], tensors, self.n_out))
         self.reset()
 
     def reset(self) -> None:
@@ -252,13 +256,15 @@ class _Head:
             raise ValueError(f"Expected emb_frames [n>=1, {self.dim}], got {frames.shape}")
         if not np.isfinite(frames).all():
             # Why not run the members: "zs" clipping turns Inf into finite scores, and NaN would stay in their state.
-            return np.full(len(_HEAD_IDS[LISTENING]), np.nan, dtype=np.float32)
+            return np.full(self.n_out, np.nan, dtype=np.float32)
         feats = self._features(frames)
         logits = []
         for i, group in enumerate(self.groups):
             out, self._states[i] = group.step(feats, self._states[i])
             logits.append(out)
-        return _log_softmax(np.concatenate(logits)).mean(axis=0)
+        out = np.concatenate(logits)
+        # The nod head is a single score, so a softmax over it would always be 0.
+        return (out if self.n_out == 1 else _log_softmax(out)).mean(axis=0)
 
 
 class OptionCProbe:
@@ -291,11 +297,19 @@ class OptionCProbe:
                 if not np.isfinite(weights[key]).all():
                     raise ValueError(f"Probe weights {key!r} contain NaN or Inf")
             self._heads: dict[str, _Head] = {}
-            for name in STATE_NAMES:
+            has_nod = NOD in config["heads"]
+            for name in STATE_NAMES + ((NOD,) if has_nod else ()):
                 spec = config["heads"][name]
                 if tuple(spec["classes"]) != HEAD_CLASSES[name]:
                     raise ValueError(f"Head {name!r} must output {HEAD_CLASSES[name]}, got {spec['classes']}")
                 self._heads[name] = _Head(spec, weights, name, self.feature_mode, self.embedding_dim)
+        self.nod_threshold: float | None = None
+        if has_nod != ("nod_threshold" in config):
+            raise ValueError("`heads.nod` and `nod_threshold` must come together")
+        if has_nod:
+            self.nod_threshold = float(config["nod_threshold"])
+            if not np.isfinite(self.nod_threshold):
+                raise ValueError(f"nod_threshold must be finite, got {config['nod_threshold']!r}")
 
     def session_config_overrides(self) -> dict[str, Any]:
         """Calibration and hysteresis of this bundle as `SessionConfig` keyword arguments."""
@@ -318,6 +332,8 @@ class OptionCProbe:
         """Forget the streaming state of one head (`"listening"` / `"playing"`), or of both."""
         for name in STATE_NAMES if state_name is None else (state_name,):
             self._heads[name].reset()
+        if state_name in (None, LISTENING) and NOD in self._heads:
+            self._heads[NOD].reset()
 
     def step(self, state_name: str, emb_frames: np.ndarray) -> dict[int, float]:
         scores = self._heads[state_name].step(emb_frames)
@@ -328,6 +344,12 @@ class OptionCProbe:
 
     def step_playing(self, emb_frames: np.ndarray) -> dict[int, float]:
         return self.step(PLAYING, emb_frames)
+
+    def step_nod(self, emb_frames: np.ndarray) -> float | None:
+        """Mean raw output of the nod head for one tick (`nan` for a non-finite input); `None` without the head."""
+        if NOD not in self._heads:
+            return None
+        return float(self._heads[NOD].step(emb_frames)[0])
 
 
 # ---------------------------------------------------------------- export (needs torch)
@@ -377,17 +399,20 @@ def export_torch_probe_to_npz(
     logit_ema_alpha_playing: float = 1.0,
     hysteresis: Mapping[str, int] | None = None,
     feature_mode: str = "last1",
+    nod_threshold: float | None = None,
 ) -> Path:
-    """Convert a `members.pt` (`{"listen": [...], "play": [...]}`) into a NumPy probe bundle."""
+    """Convert a `members.pt` (`{"listen": [...], "play": [...]}`, plus `"nod"`) into a NumPy probe bundle."""
     import torch
 
     if feature_mode not in FEATURE_BLOCKS:
         raise ValueError(f"Unsupported feature_mode: {feature_mode!r}")
     members = torch.load(members_pt, map_location="cpu", weights_only=True)
+    if ("nod" in members) != (nod_threshold is not None):
+        raise ValueError("`nod` members and `nod_threshold` must come together")
     arrays: dict[str, np.ndarray] = {}
     heads: dict[str, Any] = {}
     dim = 0
-    for name, source in ((LISTENING, "listen"), (PLAYING, "play")):
+    for name, source in ((LISTENING, "listen"), (PLAYING, "play"), *(((NOD, "nod"),) if "nod" in members else ())):
         specs = []
         for i, member in enumerate(members[source]):
             cfg, state = member["cfg"], member["state"]
@@ -408,7 +433,7 @@ def export_torch_probe_to_npz(
         heads[name] = {
             "architecture": specs[0]["arch"] if len(specs) == 1 else "ensemble",
             "classes": list(HEAD_CLASSES[name]),
-            "reserved_classes": list(RESERVED_CLASSES[name]),
+            "reserved_classes": list(RESERVED_CLASSES.get(name, ())),
             "members": specs,
         }
 
@@ -425,6 +450,7 @@ def export_torch_probe_to_npz(
         "logit_ema_alpha_playing": float(logit_ema_alpha_playing),
         "hysteresis": {k: int(v) for k, v in (hysteresis or {}).items()},
         "heads": heads,
+        **({} if nod_threshold is None else {"nod_threshold": float(nod_threshold)}),
     }
     dst = Path(dst_dir)
     dst.mkdir(parents=True, exist_ok=True)

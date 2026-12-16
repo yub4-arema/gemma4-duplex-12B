@@ -14,6 +14,9 @@
   #state[data-s="LISTEN"] { background: #2b7fd4; color: #fff; }
   #state[data-s="SPEAK"] { background: var(--accent); color: #fff; }
   #state[data-s="YIELD"] { background: #d9822b; color: #fff; }
+  #state.nod { animation: nod 0.4s ease-in-out; }
+  @keyframes nod { 40% { transform: translateY(4px); } }
+  @media (prefers-reduced-motion: reduce) { #state.nod { animation: none; } }
   #ttfa { font-variant-numeric: tabular-nums; min-width: 5em; font-size: 13px; }
   meter { margin-left: auto; width: 100px; }
   main { flex: 1; overflow-y: auto; padding: 16px; }
@@ -67,6 +70,13 @@ function setState(name, holdMs = 0) {
   clearTimeout(stateTimer);
   stateTimer = holdMs ? setTimeout(() => { stateTimer = 0; setState(reply && reply.sources.size ? "SPEAK" : "IDLE"); }, holdMs) : 0;
   $("state").textContent = $("state").dataset.s = name;
+}
+
+function nod() {
+  const el = $("state");
+  el.classList.remove("nod");
+  void el.offsetWidth;  // Why: without a reflow the class is not removed and added again, so the motion would not restart.
+  el.classList.add("nod");
 }
 
 function addMessage(who, text) {
@@ -214,6 +224,9 @@ function onMessage(event) {
       break;
     case "decision":
       if (!(reply && reply.sources.size)) setState(msg.name.replace("ACT_", ""));
+      break;
+    case "nod":
+      if (!reply) nod();
       break;
     case "reply.start":
       newReply(msg);
