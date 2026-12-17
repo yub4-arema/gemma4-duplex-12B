@@ -26,6 +26,7 @@ import soundfile as sf
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "v091" / "src"))
 from tofu_duplex import audio_dsp as dsp  # noqa: E402
+import synth_dsp  # noqa: E402
 
 VOICES = ROOT / "v08_1" / "work" / "voices"  # read only
 PORT = 18096
@@ -65,7 +66,7 @@ def render(voice: Voice, key: str, text: str, tail_ms: float) -> tuple[np.ndarra
     rng = np.random.default_rng(zlib.crc32(key.encode()))
     speech = voice.speak(key, text)
     lead = float(rng.uniform(300, 900))
-    y, meta = dsp.render_point_audio(speech, lead, tail_ms, rng)
+    y, meta = synth_dsp.render_point_audio(speech, lead, tail_ms, rng)
     return y, float(meta.get("lead_in_ms", lead)), speech.size / 16.0
 
 
