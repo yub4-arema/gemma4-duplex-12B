@@ -30,7 +30,7 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 V09_ROOT = REPO_ROOT / "v09"
-V09_SRC = V09_ROOT / "src"
+V09_SRC = REPO_ROOT / "v091" / "src"
 if str(V09_SRC) not in sys.path:
     sys.path.insert(0, str(V09_SRC))
 

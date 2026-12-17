@@ -31,7 +31,7 @@ import soundfile as sf
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 V09_ROOT = REPO_ROOT / "v09"
-V09_SRC = V09_ROOT / "src"
+V09_SRC = REPO_ROOT / "v091" / "src"
 if str(V09_SRC) not in sys.path:
     sys.path.insert(0, str(V09_SRC))
 
@@ -56,10 +56,10 @@ from tofu_duplex.protocol import (  # noqa: E402
 )
 
 DATA_DIR = V09_ROOT / "data" / "duplex_v1"
-AUDIT_JSON_PATH = V09_ROOT / "work" / "duplex_v1_audit.json"
-AUDIT_MD_PATH = V09_ROOT / "work" / "duplex_v1_audit.md"
-REVIEW_DIR = V09_ROOT / "work" / "duplex_v1_review"
-REVIEW_ZIP_PATH = V09_ROOT / "work" / "duplex_v1_review_for_gemini.zip"
+AUDIT_JSON_PATH = REPO_ROOT / "v091" / "work" / "duplex_v1_audit.json"
+AUDIT_MD_PATH = REPO_ROOT / "v091" / "work" / "duplex_v1_audit.md"
+REVIEW_DIR = REPO_ROOT / "v091" / "work" / "duplex_v1_review"
+REVIEW_ZIP_PATH = REPO_ROOT / "v091" / "work" / "duplex_v1_review_for_gemini.zip"
 MODEL_PATH = Path(r"C:\Users\tsuch\models\gemma-4-12b-it-qat-q4_0.gguf")
 BUILDER_PATH = V09_ROOT / "scripts" / "build_duplex_dataset.py"
 

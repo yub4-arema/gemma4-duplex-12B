@@ -24,7 +24,7 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 V09_ROOT = REPO_ROOT / "v09"
-V09_SRC = V09_ROOT / "src"
+V09_SRC = REPO_ROOT / "v091" / "src"
 for p in (V09_SRC, Path(__file__).resolve().parent):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
@@ -65,8 +65,8 @@ DEFAULT_GATE1_RAW = V09_ROOT / "work" / "eval_v09_ep15" / "gate1_q4_k_m.json"
 DEFAULT_GATE1_DUPLEX = V09_ROOT / "work" / "eval_v09_ep15_v2" / "gate1_q4_k_m_duplex.json"
 DEFAULT_GATE2 = V09_ROOT / "work" / "eval_v09_ep15_v2" / "gate2_q4_k_m.json"
 DEFAULT_GATE3_MD = V09_ROOT / "work" / "eval_v09_ep15_v2" / "gate3_comparison.md"
-DEFAULT_OUT_DIR = V09_ROOT / "work" / "eval_v09_ep15_review"
-DEFAULT_ZIP_PATH = V09_ROOT / "work" / "eval_v09_ep15_review_for_gemini.zip"
+DEFAULT_OUT_DIR = REPO_ROOT / "v091" / "work" / "eval_v09_ep15_review"
+DEFAULT_ZIP_PATH = REPO_ROOT / "v091" / "work" / "eval_v09_ep15_review_for_gemini.zip"
 
 FROZEN_BIAS: dict[int, float] = {ACT_SPEAK: -1.5, ACT_LISTEN: 0.0, ACT_IDLE: 2.0, ACT_YIELD: 0.5}
 FROZEN_ONSET_TICKS = 2
