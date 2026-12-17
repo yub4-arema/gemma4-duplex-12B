@@ -23,9 +23,9 @@
 
 ## `run.json`
 ```json
-{"src_tree": "<git rev-parse HEAD:src>", "src_dirty": false, "bundle": "<v091/ からのバンドルの場所>", "bundle_sha256": "<下の決め方>"}
+{"src_tree": "<git rev-parse HEAD:./src>", "src_dirty": false, "bundle": "<v091/ からのバンドルの場所>", "bundle_sha256": "<下の決め方>"}
 ```
-- 記録は、その時点でコミット済みの `v091/src` で取る。`src_tree` が今の `HEAD:src` と違う記録や、`src_dirty` が真の記録は、古い記録として不合格にする。
+- 記録は、その時点でコミット済みの `v091/src` で取る。`src_tree` が今の `HEAD:./src` と違う記録や、`src_dirty` が真の記録は、古い記録として不合格にする。
 - `bundle` は `v091/adopted.json` の `bundle` と同じでなければならない。`bundle_sha256` は、バンドルのフォルダ内の全ファイルを相対パスの順に並べ、`相対パス\n` とファイルの SHA-256 の 16 進文字列 `\n` を順につなげた文字列の SHA-256。
 
 ## `clips.jsonl`（1 行 1 クリップ）

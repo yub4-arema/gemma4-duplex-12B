@@ -96,7 +96,7 @@ def check_head(name: str) -> dict:
     if not head_path.exists():
         raise Fail(f"実行記録 work/rail_runs/{name}/run.json がない")
     head = json.loads(head_path.read_text(encoding="utf-8"))
-    src = git("rev-parse", "HEAD:src")
+    src = git("rev-parse", "HEAD:./src")
     if head.get("src_tree") != src or head.get("src_dirty") is not False:
         raise Fail(f"{name}: 今の src（{src[:8]}）で取った記録ではない（記録は {str(head.get('src_tree'))[:8]}）")
     if git("status", "--porcelain", "--", "src"):
