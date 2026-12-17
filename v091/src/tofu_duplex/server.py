@@ -7,8 +7,8 @@ Exposes:
 - `POST /v1/judge`: Tofulive text turns (comment / manual / topic / Thinker memo) via `DuplexSession.generate_text_turn`.
 - `WS /v1/duplex`: continuous 16 kHz PCM streaming, 240 ms probe decisions, clause streaming, P0-3 `ACT_YIELD` barge-in, `playback.started` / `playback.stopped` (`spokenPrefix`), and non-blocking async CPU ASR (`transcript.ready`).
 
-Safety guards (`GuardConfig`) force a decision when the probe keeps listening through silence or past a span
-cap, and rebuild the session after a failed decode; each trigger is counted in `/health` `guard_counts`.
+Resource limits (`ResourceLimits`) end a listening span that passes the span cap, and rebuild the session after
+a failed decode; each is counted in `/health` `guard_counts`. Every other decision is the probe's.
 
 A voice reply carries `utterance_id` (`clause`, `reply.done`, `transcript.ready`) and is played back under
 `playback_id = "u<utterance_id>"`; a text turn is played back under the id its `playback.started` names.
@@ -172,141 +172,12 @@ class SentenceCutter:
 
 
 @dataclass
-class GuardConfig:
-    """Safety guards around the 240 ms probe (`01` §3: front gate before the probe)."""
+class ResourceLimits:
+    """Limits of a resource. They never decide whether to speak, stop or listen: only the probe does that."""
 
-    # A tick is silent below `background + margin`, clamped to [min, max] dBFS. The background is the
-    # 25th percentile of the last 30 s (the floor of the room: the median follows the speaker's own level
-    # up and calls quiet speech silence), so both digital silence and a ~-50 dBFS room count as silence.
-    # With fewer than `noise_floor_min_ticks` ticks seen there is no floor yet and `silence_dbfs_min` holds.
-    silence_dbfs_min: float = -48.0
-    silence_dbfs_max: float = -38.0
-    silence_margin_db: float = 6.0
-    # Why 10: same as the P0-4 idle fallback (2.4 s), far longer than a pause inside a sentence.
-    silence_ticks: int = 10  # 0 disables
     # Why a cap: an open span grows by 25 tokens/s and `n_ctx` does not.
     max_listen_seconds: float = 45.0  # 0 disables
     recovery_history_turns: int = 6
-    # Both use the silence threshold above; the CLI turns them on.
-    playing_silence_guard: bool = False  # a silent tick never yields the playback
-    in_gen_silence_skip: bool = False  # no P0-3 probe on silence while a reply is written
-    # A probe SPEAK on a tick that holds sound waits one tick: the speaker may be mid-word (the CLI turns it on).
-    hold_speak_on_voice: bool = False
-    noise_floor_min_ticks: int = 25
-    noise_floor_percentile: float = 25.0
-
-
-class ListeningGuard:
-    """Per-connection decision override for a listening span the probe does not end."""
-
-    def __init__(self, cfg: GuardConfig) -> None:
-        self.cfg = cfg
-        self._levels: deque[float] = deque(maxlen=125)  # 30 s of 240 ms ticks
-        self.silent_ticks = 0
-        self.voiced_ticks = 0
-        self.heard = False
-        self.quiet_run = 0  # silent ticks in a row on the wire; a new span does not restart it
-        self.last_silent = True  # whether the tick observed last was silent
-        # Whether the live span holds a voiced tick (its kept lead-in and carried PCM included), and the
-        # last ticks' flags that tell what a dropped span keeps.
-        self.voiced_in_span = False
-        self._recent_voiced: deque[bool] = deque(maxlen=8)
-
-    # Why forget `heard` after this many silent ticks while nothing is latched: a noise heard long ago
-    # must not keep a later LISTEN on silence from being muted.
-    _HEARD_EXPIRY_TICKS = 4
-
-    def reset(self) -> None:
-        """A new turn or connection starts: nothing heard so far counts."""
-        self.silent_ticks = 0
-        self.voiced_ticks = 0
-        self.heard = False
-        self.voiced_in_span = False
-        self._recent_voiced.clear()
-
-    def dropped_span(self, kept_ticks: int = 2) -> None:
-        """The session rewound an idle span: the silence count restarts and the span keeps `kept_ticks` ticks.
-
-        Why not `reset`: the tick that starts a speech is often the one dropped, and forgetting it here
-        made the voiced run that follows start from zero (`heard` then came a tick late or never).
-        Why the kept ticks count: the 480 ms lead-in stays in the span, and a later LISTEN that latches
-        it must not be muted as if the span held nothing but silence.
-        """
-        self.silent_ticks = 0
-        kept = list(self._recent_voiced)[-kept_ticks:] if kept_ticks > 0 else []
-        self.voiced_in_span = any(kept)
-    def pause(self, keep_heard: bool = True) -> None:
-        """Playback ended with speech carried over: the span that follows keeps what was heard during it.
-
-        `keep_heard=False` keeps the voiced run (it may go on) but not a `heard` the session did not latch.
-        """
-        self.silent_ticks = 0
-        if not keep_heard:
-            self.heard = False
-
-    def state(self) -> dict[str, Any]:
-        return {
-            "heard": self.heard,
-            "quiet_run": self.quiet_run,
-            "silent_ticks": self.silent_ticks,
-            "voiced_ticks": self.voiced_ticks,
-        }
-
-    @property
-    def silent_before_speech(self) -> bool:
-        """Two silent ticks in a row and no sound at all in this span yet."""
-        # Why two: `heard` takes two voiced ticks too, and one quiet tick may be a gap inside an onset.
-        # Why not `silent_ticks`: it restarts with every dropped span, so each drop would let a LISTEN out.
-        # Why `voiced_in_span` too: one voiced tick is a short utterance (`heard` needs two) that the
-        # session may have latched; dropping it would break P0-4.
-        return self.quiet_run >= 2 and not self.heard and not self.voiced_in_span
-
-    def observe(self, chunk: np.ndarray) -> bool:
-        """Note whether this tick holds sound; return True when it is silent."""
-        silent = self._is_silent(chunk)
-        self.last_silent = silent
-        self._recent_voiced.append(not silent)
-        self.voiced_in_span = self.voiced_in_span or not silent
-        self.voiced_ticks = 0 if silent else self.voiced_ticks + 1
-        self.quiet_run = self.quiet_run + 1 if silent else 0
-        self.heard = self.heard or self.voiced_ticks >= 2
-        return silent
-
-    def _is_silent(self, chunk: np.ndarray) -> bool:
-        level = 20.0 * float(np.log10(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))) + 1e-12))
-        self._levels.append(level)
-        if len(self._levels) < self.cfg.noise_floor_min_ticks:
-            threshold = self.cfg.silence_dbfs_min
-        else:
-            threshold = float(np.percentile(self._levels, self.cfg.noise_floor_percentile)) + self.cfg.silence_margin_db
-        return level < min(self.cfg.silence_dbfs_max, max(self.cfg.silence_dbfs_min, threshold))
-
-    def decide(
-        self, chunk: np.ndarray, playing: bool, speech_seen: bool, listening_seconds: float
-    ) -> tuple[int | None, str | None]:
-        """Return `(force_decision, guard name)` for this tick, or `(None, None)`.
-
-        `ACT_SPEAK` needs both the probe's `speech_seen` and two voiced ticks: the probe answers LISTEN to
-        digital silence too, so `speech_seen` alone would make the guard reply to nothing.
-        """
-        silent = self.observe(chunk)
-        if not playing and not speech_seen and self.quiet_run >= self._HEARD_EXPIRY_TICKS:
-            self.heard = False
-            self.voiced_in_span = False
-        if playing:
-            self.silent_ticks = 0
-            if silent and self.cfg.playing_silence_guard:
-                return ACT_IDLE, "playing_silence"
-            return None, None
-        self.silent_ticks = self.silent_ticks + 1 if silent else 0
-        if self.cfg.max_listen_seconds and listening_seconds >= self.cfg.max_listen_seconds:
-            guard = "span_cap"
-        elif self.cfg.silence_ticks and self.silent_ticks >= self.cfg.silence_ticks:
-            guard = "silence"
-        else:
-            return None, None
-        # Without speech there is nothing to answer: IDLE drops the span instead.
-        return (ACT_SPEAK if speech_seen and self.heard else ACT_IDLE), guard
 
 
 class SessionRecorder:
@@ -522,9 +393,9 @@ class DuplexRuntime:
         asr_fn: AsrFn | None = None,
         session_cfg: SessionConfig | None = None,
         probe: OptionCProbe | None = None,
-        guard_cfg: GuardConfig | None = None,
+        limits: ResourceLimits | None = None,
     ) -> None:
-        self.guard_cfg = guard_cfg or GuardConfig()
+        self.limits = limits or ResourceLimits()
         self.guard_counts: Counter[str] = Counter()
         self._engine_or_factory = engine_or_factory
         self._engine: AudioEngineLike | None = None if callable(engine_or_factory) else engine_or_factory
@@ -574,7 +445,7 @@ class DuplexRuntime:
         logger.warning("GUARD recovery during=%s: rebuilding the session", during, exc_info=True)
         self.guard_counts["recovery"] += 1
         # Why drop audio-only turns: replaying their frames is what fills the context.
-        keep = self.guard_cfg.recovery_history_turns
+        keep = self.limits.recovery_history_turns
         text_turns = self.session.text_history()
         try:
             self.session.history = text_turns[-keep:] if keep else []
@@ -626,7 +497,7 @@ def create_app(
     asr_fn: AsrFn | None = None,
     session_cfg: SessionConfig | None = None,
     probe: OptionCProbe | None = None,
-    guard_cfg: GuardConfig | None = None,
+    limits: ResourceLimits | None = None,
     stream_reply: bool = False,
     tts_url: str | None = DEFAULT_TTS_URL,
     log_dir: str | Path | None = None,
@@ -642,7 +513,7 @@ def create_app(
     """
     tts_enabled = bool(tts_url)
     runtime = DuplexRuntime(
-        engine_factory_or_engine, asr_fn=asr_fn, session_cfg=session_cfg, probe=probe, guard_cfg=guard_cfg
+        engine_factory_or_engine, asr_fn=asr_fn, session_cfg=session_cfg, probe=probe, limits=limits
     )
 
     recorder = SessionRecorder(log_dir) if log_dir is not None else None
@@ -727,7 +598,6 @@ def create_app(
         playback_id: str | None = None  # what the client is playing while the session is `playing`
         cut_off_id: str | None = None  # a streamed reply P0-3 stopped, waiting for what was heard of it
         utterance_ids = itertools.count(1)
-        guard = ListeningGuard(runtime.guard_cfg)
         conn = recorder.new_connection() if recorder else 0
         close_info: dict[str, Any] = {}
 
@@ -794,14 +664,10 @@ def create_app(
             yield_sent = False
             playback_id = None
             cut_off_id = None
-            guard.reset()
             await _send_json({"type": "session.recovered", "during": during})
-
-        in_gen_voiced = True  # whether the PCM last popped mid-generation holds any sound
 
         def _pop_in_gen_pcm() -> np.ndarray | None:
             """Hand whole 240 ms steps to the P0-3 probe; a partial step stays queued."""
-            nonlocal in_gen_voiced
             with in_gen_pcm_lock:
                 if not in_gen_pcm_queue:
                     return None
@@ -810,8 +676,6 @@ def create_app(
                 usable = arr.size - arr.size % STEP_SAMPLES
                 if usable < arr.size:
                     in_gen_pcm_queue.append(arr[usable:])
-                silent = [guard.observe(arr[start : start + STEP_SAMPLES]) for start in range(0, usable, STEP_SAMPLES)]
-                in_gen_voiced = not all(silent)
                 return arr[:usable] if usable else None
 
         async def _next_message() -> Any:
@@ -890,7 +754,6 @@ def create_app(
                     on_clause=clauses.append,
                     pop_incoming_pcm=_pop_in_gen_pcm,
                     on_token=(lambda p: loop.call_soon_threadsafe(pieces.put_nowait, p)) if stream_reply else None,
-                    probe_gate=(lambda _pcm: in_gen_voiced) if runtime.guard_cfg.in_gen_silence_skip else None,
                 )
                 if gen_res.interrupted:
                     # Nothing is recorded as heard here: a streaming client reports what it played with
@@ -913,7 +776,6 @@ def create_app(
                 in_gen_pcm_queue.clear()
                 in_gen_pcm_queue.append(pcm_buf)
             turn_id: int | None = None
-            guard.reset()
             forward: asyncio.Task[int] | None = None
             clause_index = 0
             _log("reply.start", **stream_ids)
@@ -942,7 +804,6 @@ def create_app(
                     pieces.put_nowait(None)
                     clause_index = await forward
             # Not reset: what arrived during the generation belongs to the playback or the next span.
-            guard.pause()
             with in_gen_pcm_lock:
                 pcm_buf = np.concatenate(in_gen_pcm_queue) if in_gen_pcm_queue else np.zeros(0, dtype=np.float32)
                 in_gen_pcm_queue.clear()
@@ -1020,7 +881,6 @@ def create_app(
                         yield_sent = False
                         playback_id = None
                         cut_off_id = None
-                        guard.reset()
                         await _send_json(
                             {
                                 "type": "session.ready",
@@ -1054,7 +914,6 @@ def create_app(
                             playback_id = wanted or None
                             cut_off_id = None
                             yield_sent = False
-                            guard.reset()
                         _log("playback.started", playback_id=wanted, text=ai_text, userText=user_text, accepted=accepted)
                         await _send_json(
                             {"type": "playback.accepted" if accepted else "playback.rejected", "playback_id": wanted}
@@ -1103,23 +962,12 @@ def create_app(
                         yield_sent = False
                         playback_id = None
                         carry_toks, speech_carried = (0, False) if recovered else resumed
-                        # Why forget `heard` when no PCM is carried over: it would still hold the backchannel
-                        # heard during the reply, and the silence guard would answer it. Carried PCM that
-                        # the session did not latch (a run that has not reached its onset yet) keeps its
-                        # voiced run, so the next voiced tick can complete it.
-                        if speech_carried:
-                            guard.pause()
-                        elif carry_toks:
-                            guard.pause(keep_heard=False)
-                        else:
-                            guard.reset()
                         if recovered:
                             await _recovered("playback.stopped")
                         _log(
                             "listening.resumed",
                             carryover_tokens=carry_toks or 0,
                             speech_carried=bool(speech_carried),
-                            guard_state=guard.state(),
                         )
                         await _send_json({"type": "listening.resumed", "carryover_tokens": carry_toks or 0})
                     continue
@@ -1137,52 +985,29 @@ def create_app(
                     chunk = pcm_buf[:STEP_SAMPLES].copy()
                     pcm_buf = pcm_buf[STEP_SAMPLES:]
 
-                    def _step_once() -> tuple[Any, bool, np.ndarray, str | None, dict[str, Any]]:
+                    def _step_once() -> tuple[Any, bool, np.ndarray, str | None]:
                         session = runtime.session
                         assert session is not None
-                        force, name = guard.decide(
-                            chunk,
-                            playing=bool(session.playing),
-                            speech_seen=session.speech_seen_in_span,
-                            listening_seconds=session.listening_pcm().size / 16000.0,
+                        # Why only the span cap is forced: it is a resource limit, and the span is sealed with
+                        # what was heard (SPEAK) or dropped (IDLE). Every other decision is the probe's.
+                        cap = runtime.limits.max_listen_seconds
+                        capped = (
+                            not session.playing and cap > 0 and session.listening_pcm().size / 16000.0 >= cap
                         )
-                        # Why the session decides on both: only it may rewind its KV, and the guard
-                        # state must never be used to rewrite what it has latched (P0-4).
-                        res = session.step_audio(
-                            chunk,
-                            force_decision=force,
-                            auto=True,
-                            veto_listen_if_unheard=guard.silent_before_speech,
-                            veto_speak=runtime.guard_cfg.hold_speak_on_voice and not guard.last_silent,
-                        )
-                        if res is not None and res.dropped_idle:
-                            guard.dropped_span(kept_ticks=session.cfg.idle_lookback_frames // STEP_FRAMES)
-                        # A trigger is counted only when it overrode the probe.
-                        if res is not None and res.muted:
-                            name = "pre_speech_silence"
+                        force = (ACT_SPEAK if session.speech_seen_in_span else ACT_IDLE) if capped else None
+                        res = session.step_audio(chunk, force_decision=force, auto=True)
+                        name = None
+                        if res is not None and force is not None and res.raw_decision != force:
+                            name = "span_cap"
                             runtime.guard_counts[name] += 1
-                        elif res is not None and res.speak_held:
-                            name = "speak_hold"
-                            runtime.guard_counts[name] += 1
-                        elif res is None or force is None or res.raw_decision == force:
-                            name = None
-                        else:
-                            runtime.guard_counts[name] += 1
-                            # Why debug for playback silence: it overrides the probe on most silent ticks.
-                            logger.log(
-                                logging.DEBUG if name == "playing_silence" else logging.WARNING,
-                                "GUARD %s: probe=%s forced=%s",
-                                name,
-                                CONTROL_NAMES.get(res.raw_decision),
-                                CONTROL_NAMES[force],
-                            )
-                        return res, bool(session.playing), session.listening_pcm(), name, guard.state()
+                            logger.warning("LIMIT %s: probe=%s forced=%s", name, CONTROL_NAMES.get(res.raw_decision), CONTROL_NAMES[force])
+                        return res, bool(session.playing), session.listening_pcm(), name
 
                     stepped, recovered = await asyncio.to_thread(runtime.run_recovering, "step", _step_once)
                     if recovered:
                         await _recovered("step")
                         break
-                    probe_res, is_playing, utt_arr, guard_name, guard_state = stepped
+                    probe_res, is_playing, utt_arr, guard_name = stepped
                     if probe_res is None:
                         continue
 
@@ -1192,28 +1017,21 @@ def create_app(
                             decision=probe_res.decision,
                             name=CONTROL_NAMES.get(probe_res.decision, str(probe_res.decision)),
                             raw_decision=probe_res.raw_decision,
-                            guard=guard_name,
+                            limit=guard_name,
                             playing=is_playing,
-                            rms_dbfs=round(
-                                20.0 * float(np.log10(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))) + 1e-12)), 1
-                            ),
                             logits=probe_res.logits_summary,
                             audio_tokens=probe_res.audio_tokens_in_turn,
                             dropped_idle=probe_res.dropped_idle,
-                            muted=probe_res.muted,
-                            speak_held=probe_res.speak_held,
-                            guard_state=guard_state,
                         )
 
                     await _send_json(
                         {
-                            **({"guard": guard_name} if guard_name else {}),
+                            **({"limit": guard_name} if guard_name else {}),
                             "type": "decision",
                             "decision": probe_res.decision,
                             "name": CONTROL_NAMES.get(probe_res.decision, str(probe_res.decision)),
                             "raw_decision": probe_res.raw_decision,
                             "dropped_idle": probe_res.dropped_idle,
-                            "fallback_speak": probe_res.fallback_speak,
                             "logits": probe_res.logits_summary,
                         }
                     )
@@ -1264,24 +1082,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--tts-url", default=DEFAULT_TTS_URL, help="speech.cpp TTS server behind `/v1/tts`.")
     p.add_argument("--no-tts", action="store_true", help="Run without a TTS server (same as an empty --tts-url).")
     p.add_argument("--log-dir", type=Path, default=None, help="Record events, conversation and audio here.")
-    defaults = GuardConfig()
-    p.add_argument("--silence-dbfs-min", type=float, default=defaults.silence_dbfs_min)
-    p.add_argument("--silence-dbfs-max", type=float, default=defaults.silence_dbfs_max)
-    p.add_argument("--silence-margin-db", type=float, default=defaults.silence_margin_db)
-    p.add_argument("--silence-ticks", type=int, default=defaults.silence_ticks, help="0 disables the silence guard.")
+    defaults = ResourceLimits()
     p.add_argument(
         "--max-listen-seconds", type=float, default=defaults.max_listen_seconds, help="0 disables the span cap."
     )
     flag = argparse.BooleanOptionalAction
     p.add_argument("--stream-reply", action=flag, default=True, help="Send a voice reply while it is written.")
-    p.add_argument("--playing-silence-guard", action=flag, default=True, help="Never yield on a silent tick.")
-    p.add_argument(
-        "--hold-speak-on-voice",
-        action=flag,
-        default=True,
-        help="Hold a probe ACT_SPEAK on a tick that holds sound for one tick (the speaker may be mid-word).",
-    )
-    p.add_argument("--in-gen-silence-skip", action=flag, default=True, help="No P0-3 probe on silent PCM.")
     p.add_argument(
         "--replace-history-with-asr",
         action=flag,
@@ -1367,16 +1173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         asr_fn=make_http_asr(args.asr_url, args.asr_model) if args.asr_url else None,
         session_cfg=build_session_config(args, probe, serving=True),
         probe=probe,
-        guard_cfg=GuardConfig(
-            silence_dbfs_min=args.silence_dbfs_min,
-            silence_dbfs_max=args.silence_dbfs_max,
-            silence_margin_db=args.silence_margin_db,
-            silence_ticks=args.silence_ticks,
-            max_listen_seconds=args.max_listen_seconds,
-            playing_silence_guard=args.playing_silence_guard,
-            in_gen_silence_skip=args.in_gen_silence_skip,
-            hold_speak_on_voice=args.hold_speak_on_voice,
-        ),
+        limits=ResourceLimits(max_listen_seconds=args.max_listen_seconds),
         stream_reply=args.stream_reply,
         tts_url=None if args.no_tts else args.tts_url,
         log_dir=args.log_dir,
