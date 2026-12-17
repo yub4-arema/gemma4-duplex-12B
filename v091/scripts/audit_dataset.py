@@ -778,6 +778,199 @@ def run_text_audit(data_dir: Path = DATA_DIR, builder: Path = BUILDER_PATH) -> t
     return {"n_records": len(rows), "all_pass": ok, "anti_template": checks}, ok
 
 
+# ---------------------------------------------------------------------------
+# Head-training manifest (`v091/train/head/manifest.py` -> manifest.jsonl)
+# ---------------------------------------------------------------------------
+
+RAIL_DATA_DIR = REPO_ROOT / "v091" / "rail" / "data"
+V09_EVAL_V2_PATH = V09_ROOT / "data" / "duplex_v2" / "eval_v2.jsonl"
+PREV_BACKCHANNEL_DIR = REPO_ROOT / "v091_prev" / "work" / "backchannel"
+MANIFEST_REQUIRED_KEYS = frozenset(
+    {"id", "src", "kind", "audio", "split", "speaker", "text", "lead_ms", "end_ms", "reply", "n_ticks", "history"}
+)
+_TICK_MS = 240.0
+_SPEAK_DELAY_MS = 240.0
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def _walk_values(obj, key: str):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == key and isinstance(v, str):
+                yield v
+            else:
+                yield from _walk_values(v, key)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _walk_values(v, key)
+
+
+def rail_eval_index(
+    rail_dir: Path = RAIL_DATA_DIR,
+    v09_eval: Path = V09_EVAL_V2_PATH,
+    prev_dir: Path = PREV_BACKCHANNEL_DIR,
+) -> dict:
+    """Speakers, sentences and audio SHA-256 of everything under `rail/data` (the evaluation side)."""
+    hashes: set[str] = set()
+    texts: set[str] = set()
+    speakers: set[str] = set()
+    ids: dict[str, set[str]] = {}
+    for f in sorted(rail_dir.glob("*.jsonl")):
+        rows = _read_jsonl(f)
+        ids[f.stem] = {str(r.get("id")) for r in rows}
+        for r in rows:
+            for key in ("audio_sha256", "mic_sha256"):
+                hashes.update(_walk_values(r, key))
+            for key in ("text", "ai_text"):
+                texts.update(t for t in _walk_values(r, key) if t.strip())
+    unresolved = 0
+    if prev_dir.is_dir():  # talks_test: speaker and sentence live in the clip tables of the raw data
+        test_ids = ids.get("talks_test", set())
+        for clips in prev_dir.glob("*/clips.jsonl"):
+            for r in _read_jsonl(clips):
+                if r["id"] in test_ids:
+                    speakers.add(r["speaker"])
+                    texts.add(r["audio_text"])
+    if v09_eval.is_file():
+        want = ids.get("eval_v2", set())
+        seen = set()
+        for r in _read_jsonl(v09_eval):
+            if r["id"] in want:
+                seen.add(r["id"])
+                if r.get("speaker") != "ambient":
+                    speakers.add(r["speaker"])
+                if r.get("full_text"):
+                    texts.add(r["full_text"])
+                for h in r.get("history") or []:
+                    texts.update(t for t in (h.get("user_text"), h.get("ai_text")) if t)
+        unresolved = len(want - seen)
+    return {"hashes": hashes, "texts": texts, "speakers": speakers, "unresolved_eval_ids": unresolved}
+
+
+def _manifest_responses(rows: list[dict]) -> list[dict]:
+    """Replies in the manifest histories, once per distinct (user, reply) pair (windows overlap between clips)."""
+    seen: set[tuple[str, str]] = set()
+    out = []
+    for r in rows:
+        for i, (user, ai) in enumerate(r.get("history") or []):
+            if (user, ai) not in seen:
+                seen.add((user, ai))
+                out.append({"id": f"{r['id']}#h{i}", "response_text": ai, "text_input": user})
+    return out
+
+
+def _check_manifest_schema(rows: list[dict], root: Path) -> dict:
+    bad, missing_files = [], []
+    ids = [r.get("id") for r in rows]
+    for r in rows:
+        if MANIFEST_REQUIRED_KEYS - r.keys():
+            bad.append(r.get("id"))
+        elif not (root / r["audio"]).is_file():
+            missing_files.append(r["id"])
+    dup_ids = len(ids) - len(set(ids))
+    return {
+        "pass": bool(rows) and not bad and not missing_files and not dup_ids,
+        "n_rows": len(rows),
+        "bad_rows": bad[:5],
+        "missing_audio": missing_files[:5],
+        "n_missing_audio": len(missing_files),
+        "duplicate_ids": dup_ids,
+    }
+
+
+def _check_label_reachability(rows: list[dict]) -> dict:
+    """A reply-worthy clip must have room for at least one SPEAK tick (speech end + delay inside the clip)."""
+    bad = [
+        r["id"]
+        for r in rows
+        if r["reply"] and r["end_ms"] is not None and (r["n_ticks"]) * _TICK_MS < r["end_ms"] + _SPEAK_DELAY_MS
+    ]
+    return {"pass": not bad, "n_reply_clips_without_speak_tick": len(bad), "examples": bad[:5]}
+
+
+def _check_manifest_leakage(rows: list[dict], root: Path, ev: dict) -> dict:
+    spk = sorted({r["speaker"] for r in rows if r["speaker"] in ev["speakers"]})
+    txt = sorted({r["text"] for r in rows if r["text"] and r["text"] in ev["texts"]})
+    ev_grams: set[str] = set()
+    for t in ev["texts"]:
+        ev_grams |= extract_char_ngrams(t)
+    gram_hits = sorted({r["id"] for r in rows if r["text"] and extract_char_ngrams(r["text"]) & ev_grams})
+    import hashlib
+
+    hit_audio = []
+    for r in rows:
+        p = root / r["audio"]
+        if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() in ev["hashes"]:
+            hit_audio.append(r["id"])
+    return {
+        "pass": not (spk or txt or gram_hits or hit_audio),
+        "speaker_overlap": len(spk),
+        "sentence_overlap": len(txt),
+        "ngram8_overlap_clips": len(gram_hits),
+        "audio_sha256_overlap": len(hit_audio),
+        "examples": {"speakers": spk[:5], "texts": txt[:3], "ngram_ids": gram_hits[:5], "audio_ids": hit_audio[:5]},
+        "n_eval_speakers": len(ev["speakers"]),
+        "n_eval_texts": len(ev["texts"]),
+        "n_eval_hashes": len(ev["hashes"]),
+        "unresolved_eval_ids": ev["unresolved_eval_ids"],
+    }
+
+
+def manifest_meaning_sample(rows: list[dict], n: int = 20, seed: int = 20261213) -> list[dict]:
+    """Seeded sample for a human / Gemini check that the text fits the clip (not a pass/fail check)."""
+    import random
+
+    rng = random.Random(seed)
+    out = []
+    by_kind: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        by_kind[f"{r['src']}/{r['kind']}"].append(r)
+    kinds = sorted(by_kind)
+    for i in range(n):
+        pool = by_kind[kinds[i % len(kinds)]]
+        r = pool[rng.randrange(len(pool))]
+        hist = r.get("history") or []
+        out.append({
+            "id": r["id"], "kind": f"{r['src']}/{r['kind']}", "reply": r["reply"], "audio": r["audio"],
+            "text": r["text"][:80], "last_history": hist[-1] if hist else None,
+        })
+    return out
+
+
+def audit_manifest(
+    rows: list[dict],
+    root: Path = REPO_ROOT,
+    ev: dict | None = None,
+    sample: int = 20,
+) -> tuple[dict, bool]:
+    """Anti-template blockers (same thresholds as T1-T6), leakage and label checks over a head manifest."""
+    ev = ev if ev is not None else rail_eval_index()
+    checks: dict[str, dict] = {"M0_schema": _check_manifest_schema(rows, root)}
+    if not checks["M0_schema"]["pass"] and any(MANIFEST_REQUIRED_KEYS - r.keys() for r in rows):
+        return {"n_records": len(rows), "all_pass": False, "checks": checks}, False
+    utterances = [
+        {"id": r["id"], "response_text": r["text"], "text_input": ""} for r in rows if r["text"].strip()
+    ]
+    for name, pool in (("U", utterances), ("R", _manifest_responses(rows))):
+        if pool:
+            checks.update({f"{name}_{k}": v for k, v in audit_anti_template(pool).items()})
+    checks["M1_label_reachability"] = _check_label_reachability(rows)
+    checks["M2_no_overlap_with_rail_data"] = _check_manifest_leakage(rows, root, ev)
+    ok = all(c["pass"] for c in checks.values())
+    return {
+        "n_records": len(rows), "all_pass": ok, "n_utterances": len(utterances),
+        "n_responses": len(_manifest_responses(rows)), "checks": checks,
+        "meaning_sample": manifest_meaning_sample(rows, sample) if rows and sample else [],
+    }, ok
+
+
+def run_manifest_audit(path: Path, root: Path = REPO_ROOT, sample: int = 20) -> tuple[dict, bool]:
+    return audit_manifest(_read_jsonl(path), root=root, sample=sample)
+
+
 def run_audit(
     data_dir: Path = DATA_DIR, export_review: bool = True, builder: Path = BUILDER_PATH
 ) -> tuple[dict, bool]:
@@ -1101,7 +1294,15 @@ def main() -> int:
     ap.add_argument("--no-review", action="store_true")
     ap.add_argument("--builder", type=Path, default=BUILDER_PATH)
     ap.add_argument("--text-only", action="store_true", help="Run only T1-T6, T10, T11 and print JSON")
+    ap.add_argument("--manifest", type=Path, default=None, help="Audit a head-training manifest.jsonl instead")
+    ap.add_argument("--sample", type=int, default=20, help="Rows of the meaning-check sample (manifest)")
     args = ap.parse_args()
+
+    if args.manifest is not None:
+        report, ok = run_manifest_audit(args.manifest, sample=args.sample)
+        sys.stdout.reconfigure(encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if ok else 1
 
     if args.text_only:
         report, ok = run_text_audit(data_dir=args.data_dir, builder=args.builder)
