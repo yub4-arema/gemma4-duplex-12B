@@ -2,7 +2,14 @@
 
 v0.9.1 の作業規則。このフォルダで作業する前に `rail/RULES.md` を読み、`v091/` で `python rail/rail.py status` を実行して目標の状態を見ること（`python` は `..\.venv\Scripts\python.exe`）。
 
-[../AGENTS.md](../AGENTS.md) と食い違うときは本ファイルに従う。`rail/RULES.md` は「`rail/` の外は自由」と書くが、このリポジトリでは本ファイルと `../AGENTS.md` の規則が優先する。
+[../AGENTS.md](../AGENTS.md) と食い違うときは本ファイルに従う。
+
+## rail の方法は絶対（例外なし）
+`rail/RULES.md` の方法を、v0.9.1 の絶対の規則にする（ユーザー、2026-12-17「railsの方法を絶対にして下さい。」）。
+- 目標と合格の数字は人間が決める。AI は案を出すだけで、自分では決めない。
+- 状態は `rail/rail.py check` の記録だけで決まる。「できた」と言えるのは、`rail/rail.py status` で達成になったものだけ。
+- 目標や検査コードを変えるときは、先に人間に聞き、`approve` を待つ。`approve`・`accept`・`reject`・`answer` と `~/.rail/` は人間だけが使う。
+- `rail/RULES.md` と本ファイル・`../AGENTS.md` が食い違うときは、`rail/RULES.md` に従う。本ファイルと `../AGENTS.md` の規則は、`rail/RULES.md` が自由に任せている部分（方法・道具・分担など）にだけ、追加の制約として効く。
 
 v0.9.1 は凍結した `v09/`（tree `5e0ea29a`）を写して作り直した版（2026-12-17）。旧版は `../v091_prev/` に参考として残す。旧版から持ってくるときは中身を確かめてからにする。
 
