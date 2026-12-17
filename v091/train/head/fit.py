@@ -160,6 +160,7 @@ def main() -> None:
     ap.add_argument("--talk-repeat", type=int, default=1, help="how many times the long talks enter an epoch")
     ap.add_argument("--v09-speak-keep", type=float, default=1.0, help="share of the v09 reply-worthy short clips kept in training (they end like a sentence inside a talk does)")
     ap.add_argument("--mid-weight", type=float, default=1.0, help="weight of the mid-talk reply rate in the bias score")
+    ap.add_argument("--reply-weight", type=float, default=1.0, help="weight of the shortfall of the short-reply rate (below 0.9) in the bias score")
     args = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     items = load(args.manifest, args.feats, args.delay_ms)
@@ -191,7 +192,7 @@ def main() -> None:
             r = replay(val, lps, args.alpha, bias)
             # what G8 asks: few mid-talk replies, many short replies, few replies where none is due
             # and a first SPEAK within ~400 ms of the end (G9's median is 480 ms over all clips, ticks are 240 ms apart)
-            score = args.mid_weight * r["mid"] + max(0.0, 0.9 - r["reply"]) + r["wait"] + max(0.0, (r["lat_ms"] or 1e4) - 400.0) / 1000.0
+            score = args.mid_weight * r["mid"] + args.reply_weight * max(0.0, 0.9 - r["reply"]) + r["wait"] + max(0.0, (r["lat_ms"] or 1e4) - 400.0) / 1000.0
             print(f"idle_bias {ib:5.2f} speak_bias {sb:5.2f}", {k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items()}, f"score {score:.3f}", flush=True)
             if best is None or score < best[0]:
                 best = (score, ib, sb, r)
