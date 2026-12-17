@@ -22,6 +22,7 @@ import collections
 import hashlib
 import json
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -117,6 +118,31 @@ def reachable(r: dict) -> bool:
     return not (r["reply"] and r["end_ms"] is not None and r["n_ticks"] * TICK_MS < r["end_ms"] + SPEAK_DELAY_MS)
 
 
+def one_audio_per_sentence(rows: list[dict]) -> list[dict]:
+    """Keep one clip for each sentence. Which one is decided without chance: sentences in text order, and for each the
+    clip whose speaker has the fewest kept clips so far (a hash of the id breaks ties), so no speaker piles up."""
+    groups: dict[str, list[dict]] = collections.defaultdict(list)
+    for r in rows:
+        groups[r["text"] or r["id"]].append(r)
+    kept: list[dict] = []
+    per_speaker: collections.Counter = collections.Counter()
+    for text in sorted(groups):
+        pick = min(groups[text], key=lambda r: (per_speaker[r["speaker"]], hashlib.sha1(r["id"].encode()).hexdigest()))
+        per_speaker[pick["speaker"]] += 1
+        kept.append(pick)
+    # A sentence that also sits inside another clip's longer text counts as reused: the first clip in text order keeps it.
+    seen: set[str] = set()
+    unique: list[dict] = []
+    for r in sorted(kept, key=lambda r: r["text"] or r["id"]):
+        parts = {p.strip() for p in re.split(r"[。！？!?\n]+", r["text"] or "") if p.strip()}
+        if parts & seen:
+            continue
+        seen |= parts
+        unique.append(r)
+    order = {r["id"]: i for i, r in enumerate(rows)}
+    return sorted(unique, key=lambda r: order[r["id"]])
+
+
 def audit(rows: list[dict]) -> dict:
     rep: dict = {"n": len(rows), "by_src_kind_split": dict(collections.Counter(f"{r['src']}/{r['kind']}/{r['split']}" for r in rows))}
     texts = [r["text"] for r in rows if r["text"]]
@@ -143,6 +169,8 @@ def main() -> None:
     rows = prev_rows(spk, txt) + v09_rows(spk, txt, args.v09_per_class, args.seed)
     dropped = [r["id"] for r in rows if not reachable(r)]
     rows = [r for r in rows if reachable(r)]
+    n_before = len(rows)
+    rows = one_audio_per_sentence(rows)
     for r in rows:
         p = ROOT / r["audio"]
         if not p.exists():
@@ -153,6 +181,7 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     rep = audit(rows)
     rep["dropped_unreachable_reply_clips"] = len(dropped)
+    rep["dropped_same_sentence_other_voice"] = n_before - len(rows)
     rep["excluded_speakers"], rep["excluded_texts"] = len(spk), len(txt)
     print(json.dumps(rep, ensure_ascii=False, indent=1))
     rng = random.Random(3)
