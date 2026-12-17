@@ -792,6 +792,38 @@ _TICK_MS = 240.0
 _SPEAK_DELAY_MS = 240.0
 
 
+# Why a closed list and not a morphological analyser: none is installed in the venv (fugashi / janome / sudachi are
+# absent). An 8-gram is "ending only" when it is hiragana and punctuation alone and tiles completely into these
+# particles, auxiliaries and inflection endings. Anything else (kanji, katakana, Latin, digits, or a hiragana
+# stem such as `おけ` or `ありがとう`) counts as content, so the check can only err towards failing.
+_FUNCTION_MORPHEMES = (
+    "しまいました", "ちゃった", "ちゃって", "ちゃう", "ちゃっ", "しまい", "しまっ", "しまう", "しまった", "ました", "ません",
+    "ている", "ていた", "ており", "ですよ", "ですね", "んだよ", "んです", "ませ", "でし", "だっ", "だろ", "かも", "かな",
+    "けれど", "けど", "から", "まで", "より", "だけ", "しか", "ので", "のに", "たい", "たく", "たり", "たら", "って", "ちゃ",
+    "ます", "です", "いる", "てる", "てた", "とく", "とい", "ない", "なかっ", "かっ", "れる", "せる", "よう",
+    "て", "た", "だ", "で", "ん", "の", "は", "が", "を", "に", "へ", "と", "も", "や", "か", "ね", "よ", "な", "さ", "わ", "ぞ",
+    "ぜ", "し", "ま", "す", "い", "る", "れ", "ら", "せ", "ず", "ぬ", "っ", "う", "く", "ば",
+)
+_FUNCTION_SORTED = sorted(_FUNCTION_MORPHEMES, key=len, reverse=True)
+_GRAM_IGNORED_RE = re.compile(r"[、。，．！？!?…・「」『』（）()\s~〜ー]+")
+_HIRAGANA_ONLY_RE = re.compile(r"^[ぁ-ゖ]*$")
+
+
+def is_ending_only_gram(gram: str) -> bool:
+    """Whether an n-gram is made only of particles, auxiliaries and endings (no content word)."""
+    body = _GRAM_IGNORED_RE.sub("", gram)
+    if not _HIRAGANA_ONLY_RE.match(body):
+        return False
+    tiled = [False] * (len(body) + 1)
+    tiled[0] = True
+    for i in range(len(body)):
+        if tiled[i]:
+            for m in _FUNCTION_SORTED:
+                if body.startswith(m, i):
+                    tiled[i + len(m)] = True
+    return tiled[len(body)]
+
+
 def _read_jsonl(path: Path) -> list[dict]:
     return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
@@ -897,7 +929,14 @@ def _check_manifest_leakage(rows: list[dict], root: Path, ev: dict) -> dict:
     ev_grams: set[str] = set()
     for t in ev["texts"]:
         ev_grams |= extract_char_ngrams(t)
-    gram_hits = sorted({r["id"] for r in rows if r["text"] and extract_char_ngrams(r["text"]) & ev_grams})
+    gram_hits, ending_only = set(), 0
+    for r in rows:
+        shared = extract_char_ngrams(r["text"]) & ev_grams if r["text"] else set()
+        content = {g for g in shared if not is_ending_only_gram(g)}
+        ending_only += len(shared) - len(content)
+        if content:
+            gram_hits.add(r["id"])
+    gram_hits = sorted(gram_hits)
     import hashlib
 
     hit_audio = []
@@ -910,6 +949,7 @@ def _check_manifest_leakage(rows: list[dict], root: Path, ev: dict) -> dict:
         "speaker_overlap": len(spk),
         "sentence_overlap": len(txt),
         "ngram8_overlap_clips": len(gram_hits),
+        "ngram8_ending_only_ignored": ending_only,
         "audio_sha256_overlap": len(hit_audio),
         "examples": {"speakers": spk[:5], "texts": txt[:3], "ngram_ids": gram_hits[:5], "audio_ids": hit_audio[:5]},
         "n_eval_speakers": len(ev["speakers"]),

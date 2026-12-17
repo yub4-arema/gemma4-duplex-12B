@@ -205,3 +205,38 @@ def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
     rows[0]["text"] = rows[1]["text"] = rows[2]["text"] = rows[3]["text"] = "同じ文章が何度も出てくる"
     mp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     assert A.main() == 1
+
+
+@pytest.mark.parametrize("gram", ["てしまいました。", "っちゃったんだよ", "ってるんだよね。", "ちゃうんだよね。", "ってたんだけど、", "なるんですよね。"])
+def test_ending_only_grams_are_recognised(gram):
+    assert A.is_ending_only_gram(gram)
+
+
+@pytest.mark.parametrize("gram", ["ておけばよかった", "ありがとうございます"[:8], "を読み上げます。", "評価側にだけ出てく", "コーヒーミルを買っ", "ABCDEFGH", "ってるんだよ12"])
+def test_grams_with_a_content_word_are_not_ending_only(gram):
+    assert not A.is_ending_only_gram(gram)
+
+
+def _overlap_run(tmp_path, own, eval_text):
+    def m(rows, root, rail, prev):
+        rows[0]["text"] = own
+        (prev / "b1" / "clips.jsonl").write_text(
+            json.dumps({"id": "t1", "speaker": "spk_test", "audio_text": eval_text}) + "\n", encoding="utf-8")
+    return run(tmp_path, m)
+
+
+def test_ending_only_overlap_passes(tmp_path):
+    rep, ok = _overlap_run(tmp_path, "犬を散歩させていたら滑ってしまいました。", "財布を落としてしまいました。")
+    leak = rep["checks"]["M2_no_overlap_with_rail_data"]
+    assert leak["pass"] and leak["ngram8_overlap_clips"] == 0 and leak["ngram8_ending_only_ignored"] >= 1
+
+
+def test_content_overlap_still_fails(tmp_path):
+    rep, ok = _overlap_run(tmp_path, "犬を散歩させていたら転んでしまいました。", "朝から犬を散歩させていたら雨が降った")
+    leak = rep["checks"]["M2_no_overlap_with_rail_data"]
+    assert not leak["pass"] and leak["ngram8_overlap_clips"] == 1
+
+
+def test_hiragana_content_word_overlap_still_fails(tmp_path):
+    rep, ok = _overlap_run(tmp_path, "帰り際に、ありがとうございますと言われた", "先生にありがとうございますと伝えた")
+    assert not rep["checks"]["M2_no_overlap_with_rail_data"]["pass"]
