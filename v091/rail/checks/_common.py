@@ -1,0 +1,122 @@
+"""Shared loaders for the v0.9.1 checks. The format is rail/docs/run_format.md."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]  # v091/
+REPO = ROOT.parent
+DATA = ROOT / "rail" / "data"
+RUNS = ROOT / "work" / "rail_runs"
+TICK_MS = 240.0
+IDLE, SPEAK, LISTEN, YIELD = 9, 12, 14, 15
+EVT_LISTENING, EVT_PLAYING = 10, 11
+KINDS = {"reply", "backchannel", "initiative", "continuation"}
+
+
+class Fail(Exception):
+    pass
+
+
+def git(*args: str, cwd: Path = ROOT) -> str:
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+    if r.returncode != 0:
+        raise Fail(f"git {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        raise Fail(f"{path.relative_to(REPO).as_posix()} がない")
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def data(name: str) -> list[dict]:
+    rows = read_jsonl(DATA / name)
+    if not rows:
+        raise Fail(f"rail/data/{name} が空")
+    return rows
+
+
+def bundle_sha256(folder: Path) -> str:
+    h = hashlib.sha256()
+    for p in sorted((q for q in folder.rglob("*") if q.is_file()), key=lambda q: q.relative_to(folder).as_posix()):
+        h.update(p.relative_to(folder).as_posix().encode() + b"\n")
+        h.update(hashlib.sha256(p.read_bytes()).hexdigest().encode() + b"\n")
+    return h.hexdigest()
+
+
+def load_run(name: str, rows: list[dict]) -> tuple[dict, dict[str, dict]]:
+    """The run's header and clips by id, after checking that it heard exactly the clips in `rows` with today's code."""
+    folder = RUNS / name
+    head_path = folder / "run.json"
+    if not head_path.exists():
+        raise Fail(f"実行記録 work/rail_runs/{name}/run.json がない")
+    head = json.loads(head_path.read_text(encoding="utf-8"))
+    src = git("rev-parse", "HEAD:src")
+    if head.get("src_tree") != src or head.get("src_dirty") is not False:
+        raise Fail(f"{name}: 今の src（{src[:8]}）で取った記録ではない（記録は {str(head.get('src_tree'))[:8]}）")
+    if git("status", "--porcelain", "--", "src"):
+        raise Fail("src にコミットしていない変更がある")
+    adopted_path = ROOT / "adopted.json"
+    if not adopted_path.exists():
+        raise Fail("v091/adopted.json（採用するバンドル）がない")
+    adopted = json.loads(adopted_path.read_text(encoding="utf-8"))["bundle"]
+    if head.get("bundle") != adopted:
+        raise Fail(f"{name}: 採用中のバンドル {adopted} で取った記録ではない")
+    if head.get("bundle_sha256") != bundle_sha256(ROOT / adopted):
+        raise Fail(f"{name}: バンドルの中身が記録の時と違う")
+    clips: dict[str, dict] = {}
+    for c in read_jsonl(folder / "clips.jsonl"):
+        if c["id"] in clips:
+            raise Fail(f"{name}: {c['id']} が 2 回ある")
+        if any(t not in (IDLE, SPEAK, LISTEN, YIELD) for t in c.get("ticks", [])):
+            raise Fail(f"{name}: {c['id']} の ticks に知らない値がある")
+        for o in c.get("outputs", []):
+            if o.get("kind") not in KINDS or not str(o.get("text", "")).strip() or not float(o.get("audio_ms") or 0) > 0:
+                raise Fail(f"{name}: {c['id']} の outputs に、種類が不明か、文か声のないものがある")
+        clips[c["id"]] = c
+    for r in rows:
+        c = clips.get(r["id"])
+        if c is None:
+            raise Fail(f"{name}: {r['id']} を流した記録がない")
+        if c.get("audio_sha256") != r["audio_sha256"]:
+            raise Fail(f"{name}: {r['id']} の音声が rail/data と違う")
+    return head, clips
+
+
+def fire_ms(ticks: list[int], act: int) -> float | None:
+    return (ticks.index(act) + 1) * TICK_MS if act in ticks else None
+
+
+def median(xs: list[float]) -> float:
+    if not xs:
+        return float("inf")
+    s = sorted(xs)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+def rate(hits: int, total: int) -> float:
+    return hits / total if total else 0.0
+
+
+def finish(results: list[tuple[str, float, bool]]) -> None:
+    """Print every number (the first as `score=`), then exit 0 only if all passed."""
+    if results:
+        print(f"score={results[0][1]:.4f}")
+    for label, value, ok in results:
+        print(f"{'合格' if ok else '不合格'} {label}: {value:.4f}")
+    sys.exit(0 if results and all(ok for _, _, ok in results) else 1)
+
+
+def run(main) -> None:
+    try:
+        main()
+    except Fail as e:
+        print(f"不合格: {e}")
+        sys.exit(1)
