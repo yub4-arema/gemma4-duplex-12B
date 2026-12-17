@@ -87,10 +87,12 @@ def bundle_sha256(folder: Path) -> str:
     return h.hexdigest()
 
 
-def load_run(name: str, rows: list[dict]) -> tuple[dict, dict[str, dict]]:
-    """The run's header and clips by id, after checking that it heard exactly the clips in `rows` with today's code."""
-    folder = RUNS / name
-    head_path = folder / "run.json"
+RUN_NAMES = ("eval_v2", "talks_test", "yield_real", "interrupts", "initiative", "continuation")  # rail/docs/run_format.md; blind_listen has no run.json
+
+
+def check_head(name: str) -> dict:
+    """The run's header, after checking it was taken with today's src and the adopted bundle."""
+    head_path = RUNS / name / "run.json"
     if not head_path.exists():
         raise Fail(f"実行記録 work/rail_runs/{name}/run.json がない")
     head = json.loads(head_path.read_text(encoding="utf-8"))
@@ -107,6 +109,13 @@ def load_run(name: str, rows: list[dict]) -> tuple[dict, dict[str, dict]]:
         raise Fail(f"{name}: 採用中のバンドル {adopted} で取った記録ではない")
     if head.get("bundle_sha256") != bundle_sha256(ROOT / adopted):
         raise Fail(f"{name}: バンドルの中身が記録の時と違う")
+    return head
+
+
+def load_run(name: str, rows: list[dict]) -> tuple[dict, dict[str, dict]]:
+    """The run's header and clips by id, after checking that it heard exactly the clips in `rows` with today's code."""
+    folder = RUNS / name
+    head = check_head(name)
     clips: dict[str, dict] = {}
     for c in read_jsonl(folder / "clips.jsonl"):
         if c["id"] in clips:

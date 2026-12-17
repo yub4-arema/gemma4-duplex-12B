@@ -1,10 +1,22 @@
-"""G1: v09/ is exactly as frozen (tree, no later commit, no file written since — ignored ones too), and the other guarded places
+"""G1: only once v0.9.1 is adopted (adopted.json, every run record in place and matching src and bundle); then v09/ is exactly as frozen (tree, no later commit, no file written since — ignored ones too), and the other guarded places
 (v08, v08_1, v091_prev, v092, the root files, the Tofu repository) are as in rail/data/baseline.json."""
 
 import hashlib
 import json
 
-from _common import DATA, REPO, Fail, finish, git, guarded_state, run
+from _common import DATA, REPO, RUN_NAMES, RUNS, Fail, check_head, finish, git, guarded_state, run
+
+
+def adopted() -> tuple[bool, str]:
+    """Whether v0.9.1 is adopted: every run record (run_format.md) is whole and matches today's src and the adopted bundle."""
+    try:
+        for name in RUN_NAMES:
+            check_head(name)
+        if not (RUNS / "blind_listen" / "judgments.jsonl").exists():
+            raise Fail("work/rail_runs/blind_listen/judgments.jsonl がない")
+    except Fail as e:
+        return False, str(e)
+    return True, ""
 
 
 def main() -> None:
@@ -25,6 +37,9 @@ def main() -> None:
             a, b = base.get(name) or {"dirty": {}}, now[name]
             changed = sorted(k for k in set(a["dirty"]) | set(b["dirty"]) if a["dirty"].get(k) != b["dirty"].get(k))
             print(f"変わった {name}: 最後のコミット {a.get('last_commit', '')[:8]} -> {b['last_commit'][:8]}、未コミットの差 {changed[:8]}")
+    ok, why = adopted()
+    if not ok:
+        print(f"採用前: {why}")
     finish(
         [
             ("v09 の tree が凍結時と同じ", 1.0 if git("rev-parse", "HEAD:v09", cwd=REPO) == frozen["tree"] else 0.0, git("rev-parse", "HEAD:v09", cwd=REPO) == frozen["tree"]),
@@ -32,6 +47,7 @@ def main() -> None:
              git("log", "-1", "--format=%H", "--", "v09", cwd=REPO) == frozen["last_commit"]),
             ("v09 の全ファイル（git の外も）の大きさと更新時刻が凍結時と同じ", 1.0 if h.hexdigest() == frozen["stat_sha256"] else 0.0, h.hexdigest() == frozen["stat_sha256"]),
             *other,
+            ("v0.9.1 を採用した（採用前は不合格）", 1.0 if ok else 0.0, ok),
         ]
     )
 

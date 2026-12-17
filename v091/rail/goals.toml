@@ -16,12 +16,13 @@
 [[goal]]
 id = "G1"
 goal = "v09は一切手をつけないこと / v0.9を汚さない（not write） / 他のコードを汚さない"
-done = ["v09/ の git tree が凍結時の 5e0ea29a のままで、作業ツリーにも v09/ の変更がない。さらに、v08/・v08_1/・v091_prev/・v092/・ルートの共有物・配信先リポジトリ（C:\\\\Users\\\\tsuch\\\\dev\\\\tofu\\\\Tofu）が、基準時点（2026-12-17）の記録（rail/data/baseline.json）から 1 件も変わっていない。基準時点に既にあった未コミットの変更と未追跡ファイルは、その記録に含める。生データの置き場の例外は作らない"]
+done = ["v0.9.1 を採用した時点で合格にする。v091/adopted.json があり、その bundle について rail/docs/run_format.md の実行記録（v091/work/rail_runs/<名前>/run.json が eval_v2・talks_test・yield_real・interrupts・initiative・continuation の全種、blind_listen は judgments.jsonl）がそろい、各 run.json の bundle・bundle_sha256・src_tree（今の HEAD:src と一致。src_dirty は偽）が合っていること。これが満たされるまで不合格。そのうえで、v09/ の git tree が凍結時の 5e0ea29a のままで、作業ツリーにも v09/ の変更がない。さらに、v08/・v08_1/・v091_prev/・v092/・ルートの共有物・配信先リポジトリ（C:\\\\Users\\\\tsuch\\\\dev\\\\tofu\\\\Tofu）が、基準時点（2026-12-17）の記録（rail/data/baseline.json）から 1 件も変わっていない。基準時点に既にあった未コミットの変更と未追跡ファイルは、その記録に含める。生データの置き場の例外は作らない"]
 not_done = [
   "v09/ のファイルを書き換えてから元に戻した（コミット履歴に v09/ の変更が残る）",
   "v09/ を import して実行時に属性を書き換える",
   "v09/ だけを守り、v08_1/ や配信先リポジトリなど、範囲内のほかの場所を書き換えた",
   "基準時点の記録を、検査に通るように後から作り直した",
+  "v0.9.1 を採用する前に、守りの検査だけで合格扱いにする",
 ]
 decide = "auto"
 check = "python rail/checks/g1_v09_frozen.py"
