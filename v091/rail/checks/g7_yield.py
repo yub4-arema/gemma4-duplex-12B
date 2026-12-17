@@ -20,7 +20,12 @@ def stop_ms(ticks: list[int], onset_ms: float) -> float:
     return float("inf")
 
 
+U9_U10_DECIDED = False  # u9 and u10 start talking at about the same time (~99 s); how to count them is undecided
+
+
 def main() -> None:
+    if not U9_U10_DECIDED:
+        raise Fail("変分法ログの u9・u10 の扱い（話し始めがほぼ同じ）が未決定（人間が決めるまで不合格）")
     ref = [json.loads(l) for l in need("yield_ref.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     if any(r["needs_human"] for r in ref):
         raise Fail("yield_ref.jsonl に、Gemini の 2 回の答えが合わず人間の確認待ちの行がある")

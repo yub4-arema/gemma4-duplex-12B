@@ -1,14 +1,16 @@
 """G4: voice backchannels during long talks. Records: work/rail_runs/talks_test (rail/docs/run_format.md)."""
 
-from _common import at_least, data, finish, load_run, ratio_at_least, ratio_at_most, run
+from _common import Fail, at_least, data, finish, load_run, ratio_at_least, ratio_at_most, run
 
-# Window around a point where the Gemini listeners reacted: 0.24 s before to 0.48 s after (from the earlier
-# backchannel criteria in v091_prev/docs/logs). This width is not a number the human has decided yet.
-BEFORE_MS, AFTER_MS = 240.0, 480.0
+# Window around a point where the Gemini listeners reacted. The earlier criteria used 240 ms before and 480 ms
+# after (v091_prev/docs/logs), but the human has not decided the width: until then this check fails.
+BEFORE_MS, AFTER_MS = None, None
 BAR_BACKCHANNEL, BAR_IN_ZONE, BAR_TAKEOVER, MIN_TALKS = 0.70, 0.80, 0.10, 66
 
 
 def main() -> None:
+    if BEFORE_MS is None or AFTER_MS is None:
+        raise Fail("「聞き手が反応した区間」の幅が未決定（人間が決めるまで不合格）")
     rows = data("talks_test.jsonl")
     _, clips = load_run("talks_test", rows)
     talks = [r for r in rows if r["source"] == "talks" and r["reactions_ms"]]

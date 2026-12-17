@@ -8,7 +8,7 @@ import re
 from _common import RUNS, Fail, at_least, data, finish, need, run
 
 BAR_WIN, MIN_PAIRS = 0.50, 40
-SIDE_SKEW_MAX = 0.20  # which version sits at A must be mixed (a guard against a fixed position; added by the checker author)
+SIDE_SKEW_MAX = None  # how mixed "which version sits at A" must be; undecided, so this check fails until a human sets it
 
 
 def verdict(raw: str, axis: str) -> str | None:
@@ -17,6 +17,8 @@ def verdict(raw: str, axis: str) -> str | None:
 
 
 def main() -> None:
+    if SIDE_SKEW_MAX is None:
+        raise Fail("A に来る版の偏りの許容が未決定（人間が決めるまで不合格）")
     need("blind_scenarios.jsonl")
     ids = [r["id"] for r in data("blind_scenarios.jsonl")]
     path = RUNS / "blind_listen" / "judgments.jsonl"
