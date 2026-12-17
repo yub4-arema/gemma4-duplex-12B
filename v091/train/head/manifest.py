@@ -103,14 +103,18 @@ def v09_rows(skip_spk: set[str], skip_txt: set[str], per_class: int, seed: int) 
             m = r["meta"]
             lead = float(m.get("lead_in_ms") or 0.0)
             dur = float(m.get("speech_dur_ms") or 0.0)
-            hist = [[h["user_text"], h["ai_text"]] for h in (r.get("history") or []) if h.get("user_text") and h.get("ai_text")]
             out.append({
                 "id": r["id"], "src": "v09", "kind": cat, "audio": "v09/" + r["audio_path"], "split": "train",
                 "speaker": r["speaker"], "text": r["full_text"] or "", "lead_ms": lead,
                 "end_ms": lead + dur if dur > 0 else None, "reply": cat == "speak",
-                "n_ticks": max(1, -(-int(round(float(m["total_ms"]) * 16)) // 3840)), "system": r["system_text"], "history": hist[-3:],
+                "n_ticks": max(1, -(-int(round(float(m["total_ms"]) * 16)) // 3840)), "system": None, "history": [],
             })
     return out
+
+
+def reachable(r: dict) -> bool:
+    """A reply-worthy clip needs at least one tick that ends after (speech end + SPEAK_DELAY_MS), or it has no SPEAK label."""
+    return not (r["reply"] and r["end_ms"] is not None and r["n_ticks"] * TICK_MS < r["end_ms"] + SPEAK_DELAY_MS)
 
 
 def audit(rows: list[dict]) -> dict:
@@ -137,6 +141,8 @@ def main() -> None:
     args = ap.parse_args()
     spk, txt, hashes = excluded()
     rows = prev_rows(spk, txt) + v09_rows(spk, txt, args.v09_per_class, args.seed)
+    dropped = [r["id"] for r in rows if not reachable(r)]
+    rows = [r for r in rows if reachable(r)]
     for r in rows:
         p = ROOT / r["audio"]
         if not p.exists():
@@ -146,6 +152,7 @@ def main() -> None:
     args.out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     rep = audit(rows)
+    rep["dropped_unreachable_reply_clips"] = len(dropped)
     rep["excluded_speakers"], rep["excluded_texts"] = len(spk), len(txt)
     print(json.dumps(rep, ensure_ascii=False, indent=1))
     rng = random.Random(3)

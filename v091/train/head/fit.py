@@ -145,6 +145,7 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--alpha", type=float, default=0.7)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--wait-repeat", type=int, default=1, help="how many times the trailing-off short turns (no reply due) enter an epoch")
     ap.add_argument("--delay-ms", type=float, default=SPEAK_DELAY_MS, help="SPEAK label starts at the first tick ending this long after the speech end")
     args = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -158,6 +159,7 @@ def main() -> None:
     held_ids = {v09[i][0]["id"] for i in held}
     train = [it for it in rest if it[0]["id"] not in held_ids]
     val = val_prev + val_v09
+    train = train + [it for it in train if it[0]["kind"] == "short_wait"] * (args.wait_repeat - 1)
     print(f"clips train {len(train)} val {len(val)} (prev {len(val_prev)}, v09 {len(val_v09)})", flush=True)
     counts = torch.bincount(torch.cat([y for _, _, y in train]), minlength=3).float()
     weights = (counts.sum() / (3 * counts)).clamp(max=5.0).to(dev)
