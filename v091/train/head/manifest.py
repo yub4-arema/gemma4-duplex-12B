@@ -69,7 +69,14 @@ def excluded() -> tuple[set[str], set[str], set[str]]:
             speakers.add(r["speaker"])
         if r["full_text"]:
             texts.add(r["full_text"])
-    hashes = {r["audio_sha256"] for r in test} | {r["audio_sha256"] for r in read_jsonl(V091 / "rail" / "data" / "eval_v2.jsonl")}
+    # Everything under rail/data (interrupts, blind_*, initiative, continuation, mic audio too): the audit's own index.
+    sys.path.insert(0, str(V091 / "scripts"))
+    import audit_dataset as audit_mod
+
+    ev = audit_mod.rail_eval_index()
+    speakers |= ev["speakers"]
+    texts |= ev["texts"]
+    hashes = set(ev["hashes"])
     return speakers, texts, hashes
 
 

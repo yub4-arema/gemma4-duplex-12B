@@ -104,11 +104,21 @@ def ensemble_logp(members: list[Member], x: torch.Tensor, dev: str) -> np.ndarra
 
 
 def decisions(lp: np.ndarray, alpha: float, bias: np.ndarray) -> np.ndarray:
-    """The session's rule on one span: EMA of the scores, plus the bias, argmax."""
-    out, prev = [], None
-    for row in lp:
+    """The session's rule on one span: EMA of the scores, plus the bias, argmax.
+
+    Before any LISTEN decision the session drops the span on every IDLE decision and rebuilds the EMA from the last
+    480 ms (two ticks; `idle_lookback_frames` 12 / `STEP_FRAMES` 6), so the replay does the same."""
+    out, prev, heard = [], None, False
+    for i, row in enumerate(lp):
         prev = row if prev is None else alpha * row + (1 - alpha) * prev
-        out.append(int(np.argmax(prev + bias)))
+        d = int(np.argmax(prev + bias))
+        out.append(d)
+        if d == 1:  # LISTEN
+            heard = True
+        elif d == 0 and not heard:  # IDLE, no speech heard yet
+            prev = None
+            for j in range(max(0, i - 1), i + 1):
+                prev = lp[j] if prev is None else alpha * lp[j] + (1 - alpha) * prev
     return np.array(out)
 
 
@@ -147,6 +157,9 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--wait-repeat", type=int, default=1, help="how many times the trailing-off short turns (no reply due) enter an epoch")
     ap.add_argument("--delay-ms", type=float, default=SPEAK_DELAY_MS, help="SPEAK label starts at the first tick ending this long after the speech end")
+    ap.add_argument("--talk-repeat", type=int, default=1, help="how many times the long talks enter an epoch")
+    ap.add_argument("--v09-speak-keep", type=float, default=1.0, help="share of the v09 reply-worthy short clips kept in training (they end like a sentence inside a talk does)")
+    ap.add_argument("--mid-weight", type=float, default=1.0, help="weight of the mid-talk reply rate in the bias score")
     args = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     items = load(args.manifest, args.feats, args.delay_ms)
@@ -159,7 +172,9 @@ def main() -> None:
     held_ids = {v09[i][0]["id"] for i in held}
     train = [it for it in rest if it[0]["id"] not in held_ids]
     val = val_prev + val_v09
+    train = [it for it in train if not (it[0]["kind"] == "speak" and rng.random() > args.v09_speak_keep)]
     train = train + [it for it in train if it[0]["kind"] == "short_wait"] * (args.wait_repeat - 1)
+    train = train + [it for it in train if it[0]["kind"] == "talks"] * (args.talk_repeat - 1)
     print(f"clips train {len(train)} val {len(val)} (prev {len(val_prev)}, v09 {len(val_v09)})", flush=True)
     counts = torch.bincount(torch.cat([y for _, _, y in train]), minlength=3).float()
     weights = (counts.sum() / (3 * counts)).clamp(max=5.0).to(dev)
@@ -171,12 +186,12 @@ def main() -> None:
     lps = [ensemble_logp(members, x, dev) for _, x, _ in val]
     best = None
     for ib in (0.0, 1.0):
-        for sb in (-3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5):
+        for sb in (-5.0, -4.0, -3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5):
             bias = np.array([ib, 0.0, sb])
             r = replay(val, lps, args.alpha, bias)
             # what G8 asks: few mid-talk replies, many short replies, few replies where none is due
             # and a first SPEAK within ~400 ms of the end (G9's median is 480 ms over all clips, ticks are 240 ms apart)
-            score = r["mid"] + max(0.0, 0.9 - r["reply"]) + r["wait"] + max(0.0, (r["lat_ms"] or 1e4) - 400.0) / 1000.0
+            score = args.mid_weight * r["mid"] + max(0.0, 0.9 - r["reply"]) + r["wait"] + max(0.0, (r["lat_ms"] or 1e4) - 400.0) / 1000.0
             print(f"idle_bias {ib:5.2f} speak_bias {sb:5.2f}", {k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items()}, f"score {score:.3f}", flush=True)
             if best is None or score < best[0]:
                 best = (score, ib, sb, r)
