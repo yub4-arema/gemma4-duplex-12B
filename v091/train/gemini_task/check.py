@@ -17,7 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 # Proposed counts (a human decides the real ones; these are what a request asks for).
-COUNTS = {"initiative.jsonl": 60, "continuation.jsonl": 60, "interrupts.jsonl": 60, "blind_scenarios.jsonl": 30}
+COUNTS = {"initiative.jsonl": 60, "continuation.jsonl": 60, "interrupts.jsonl": 60, "blind_scenarios.jsonl": 40}
 PREFIX = {"initiative.jsonl": "init", "continuation.jsonl": "cont", "interrupts.jsonl": "int", "blind_scenarios.jsonl": "blind"}
 BAD_CHAR = re.compile(r"[^ぁ-ゖァ-ヺー一-鿿々〆、。？！]")
 ROLES = ("user", "model")
