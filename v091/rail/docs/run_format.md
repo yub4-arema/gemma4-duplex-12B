@@ -15,6 +15,9 @@
 | `continuation` | `continuation.jsonl` の全件（`id`・`expect`・`cut`・`audio_sha256`） | G6 |
 | `blind_listen` | `blind_scenarios.jsonl` の全件（`judgments.jsonl` だけを置く。`run.json` は要らない） | G10 |
 
+## 場面のあとの無音（G5・G6）
+場面（会話の履歴と、最後の利用者の発話の音声）を流したあとに、**10 秒の無音**を流す。その 10 秒の間に出た `initiative`（G5）・`continuation`（G6）の声だけを数える（`t_ms` はクリップの先頭から。G5 は場面の音声が終わる時刻 `silence_from_ms` から 10 秒、G6 はクリップ全体が無音なので 0〜10 秒）。10 秒は人間が決めた値で、`rail/checks/_common.py` の `SILENCE_MS` と `v091/scripts/synth_eval.py` が同じ値を使う。
+
 ## `run.json`
 ```json
 {"src_tree": "<git rev-parse HEAD:src>", "src_dirty": false, "bundle": "<v091/ からのバンドルの場所>", "bundle_sha256": "<下の決め方>"}

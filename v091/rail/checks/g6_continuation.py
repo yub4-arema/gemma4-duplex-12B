@@ -1,6 +1,6 @@
 """G6: continuing its own talk. Data: rail/data/continuation.jsonl (id, expect continue|stay, cut end|mid, audio_sha256); records: work/rail_runs/continuation."""
 
-from _common import at_least, data, finish, load_run, need, ratio_at_least, ratio_at_most, run
+from _common import SILENCE_MS, at_least, data, finish, load_run, need, ratio_at_least, ratio_at_most, run
 
 BAR_CONTINUE, BAR_STAY, MIN_SCENES = 0.60, 0.10, 60
 
@@ -9,7 +9,8 @@ def main() -> None:
     need("continuation.jsonl")
     rows = data("continuation.jsonl")
     _, clips = load_run("continuation", rows)
-    went = {r["id"]: any(o["kind"] == "continuation" for o in clips[r["id"]].get("outputs", [])) for r in rows}
+    # Counted only inside the 10 s of silence played after the scene (the clip is that silence).
+    went = {r["id"]: any(o["kind"] == "continuation" and 0 <= o["t_ms"] <= SILENCE_MS for o in clips[r["id"]].get("outputs", [])) for r in rows}
     cont = [r for r in rows if r["expect"] == "continue"]
     stay = [r for r in rows if r["expect"] == "stay"]
     cut = [r for r in cont if r["cut"] == "mid"]

@@ -5,7 +5,7 @@
 Audio goes to <out>/wav/*.wav (user voices; stays out of git), the rows to <out>/rows/<kind>.jsonl with the SHA-256
 of every wav. Moving the rows to rail/data/ is a separate, reviewed step. Voices are the `ai_ev_*` ones, which no
 training run hears. TTS is speech.cpp (`speech.exe serve irodori-tts-v5:q8_0`, local GPU), started and stopped here.
-The silence after a scene (SILENCE_MS) is a measurement parameter nobody has decided yet.
+The silence after a scene (SILENCE_MS, 10 s) is the user's choice and the same value as rail/checks/_common.py.
 """
 
 from __future__ import annotations
@@ -102,7 +102,7 @@ def main() -> None:
             else:
                 y, lead, sp = silence(r["id"], SILENCE_MS), 0.0, 0.0
             a, h = save(out, r["id"], y)
-            out_rows["initiative"].append({"id": r["id"], "expect": r["expect"], "history": hist, "audio": a, "audio_sha256": h, "silence_from_ms": lead + sp})
+            out_rows["initiative"].append({"id": r["id"], "expect": r["expect"], "history": hist, "last_role": r["history"][-1]["role"], "audio": a, "audio_sha256": h, "silence_from_ms": lead + sp})
         for r in rows_of(src, "continuation.jsonl")[:limit]:
             a, h = save(out, r["id"], silence(r["id"], SILENCE_MS))
             out_rows["continuation"].append({"id": r["id"], "expect": r["expect"], "cut": r["cut"], "history": [*r["history"], {"role": "model", "text": r["model_text"]}], "audio": a, "audio_sha256": h})
