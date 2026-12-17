@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from tofu_duplex import audio_dsp as dsp  # noqa: E402
 from tofu_duplex.protocol import (  # noqa: E402
+    ACT_IDLE,
     ACT_SPEAK,
     ACT_YIELD,
     AUDIO_FRAME_SAMPLES,
@@ -45,7 +46,7 @@ from tofu_duplex.session import DuplexSession, SessionConfig  # noqa: E402
 
 try:  # the guard is the server's safety layer; a src without it runs on the probe alone
     from tofu_duplex.server import DEFAULT_TALK_PROMPT, GuardConfig, ListeningGuard
-except ImportError:  # pragma: no cover
+except ImportError:
     from tofu_duplex.server import DEFAULT_TALK_PROMPT
 
     GuardConfig = ListeningGuard = None
@@ -124,15 +125,20 @@ class Rig:
 class Driver:
     """A session with the server's guard around it. `guard=False` is the bare session (eval_v2 as v0.9.0 measured it)."""
 
-    def __init__(self, sess: DuplexSession, guard: bool) -> None:
+    def __init__(self, sess: DuplexSession, guard: bool, cap_s: float = 45.0) -> None:
         self.s = sess
+        self.cap_s = cap_s
         self.guard = ListeningGuard(GuardConfig(playing_silence_guard=True, in_gen_silence_skip=True, hold_speak_on_voice=True)) if guard and ListeningGuard else None
         self.hold_speak = True
 
     def step(self, chunk: np.ndarray):
         s, g = self.s, self.guard
         if g is None:
-            return s.step_audio(chunk, auto=True)
+            force = None
+            if self.cap_s and not s.playing and s.listening_pcm().size / 16000.0 >= self.cap_s:
+                # The one forced decision src keeps: the listening cap (a resource limit), as in server.py.
+                force = ACT_SPEAK if s.speech_seen_in_span else ACT_IDLE
+            return s.step_audio(chunk, force_decision=force, auto=True)
         force, _ = g.decide(chunk, playing=bool(s.playing), speech_seen=s.speech_seen_in_span, listening_seconds=s.listening_pcm().size / 16000.0)
         res = s.step_audio(chunk, force_decision=force, auto=True, veto_listen_if_unheard=g.silent_before_speech,
                            veto_speak=self.hold_speak and not g.last_silent)
@@ -285,7 +291,7 @@ def run_eval_v2(rig: Rig, args, emit, done: set[str]) -> None:
         rec = src_recs[r["id"]]
         playing = r["evt_id"] == EVT_PLAYING
         sess = prime_eval(rig, rec, 3000 + idx, playing)
-        drv = Driver(sess, guard=False)
+        drv = Driver(sess, guard=False, cap_s=0.0)
         pcm = load_pcm(wav, 2000 + idx)
         ticks: list[int] = []
         for ch in chunks(pcm):
@@ -422,7 +428,7 @@ def main() -> None:
     head = {
         "src_tree": src_tree, "src_dirty": dirty, "bundle": args.bundle, "bundle_sha256": bundle_sha256(ROOT / args.bundle),
         "trial_limit": args.limit or None, "chars_per_s": args.chars_per_s, "reply_latency_in_clip_time": 0,
-        "guard": "bare session (v0.9.0 eval_gates definition)" if args.kind == "eval_v2" else "server ListeningGuard as in /v1/duplex",
+        "guard": "bare session (v0.9.0 eval_gates definition)" if args.kind == "eval_v2" else ("server ListeningGuard as in /v1/duplex" if ListeningGuard else "none: probe only, 45 s listening cap"),
     }
     (out / "run.json").write_text(json.dumps(head, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"done {count} clips in {time.time() - t0:.0f}s -> {out}")
