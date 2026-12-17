@@ -20,7 +20,11 @@ HERE = Path(__file__).resolve().parent
 COUNTS = {"initiative.jsonl": 60, "continuation.jsonl": 60, "interrupts.jsonl": 60, "blind_scenarios.jsonl": 40}
 # A second round after a first one passed: only these files are made again or added (python check.py --round <dir>).
 # What passed before is in <dir>/accepted/ and takes part in the overlap checks, but is not counted or rewritten.
-ROUND = {"initiative.jsonl": 60, "blind_scenarios.jsonl": 10}
+ROUND = {"initiative.jsonl": 30}  # third request: the 30 `stay` scenes only; the 30 `speak` scenes are in accepted/initiative.jsonl
+ROUND_ID = {"initiative.jsonl": r"e_init_1(0[1-9]|[12]\d|30)"}
+# Words that ask the model to wait. If they decide the label, the label is readable from the words alone.
+WAIT_WORDS = ("待っ", "待て", "少し", "ちょっと", "しばらく", "あとで", "後で", "終わったら", "ちょうだい", "時間を")
+WAIT_GAP = 0.30  # PROVISIONAL: 30 points, the same idea as the last-speaker limit; the human has not decided this number yet
 ROUND_MODE = "--round" in sys.argv
 PREFIX = {"initiative.jsonl": "init", "continuation.jsonl": "cont", "interrupts.jsonl": "int", "blind_scenarios.jsonl": "blind"}
 BAD_CHAR = re.compile(r"[^ぁ-ゖァ-ヺー一-鿿々〆、。？！]")
@@ -32,6 +36,7 @@ N_SHARE = 12  # run length that may appear in at most MAX_SHARE items
 MAX_SHARE = 2
 
 errors: list[str] = []
+notes: list[str] = []
 
 
 def fail(where: str, why: str) -> None:
@@ -117,8 +122,9 @@ def main() -> int:
     folder = Path(args[0] if args else ".")
     counts = ROUND if ROUND_MODE else COUNTS
     rows = {n: (load(folder, n) if n in counts else []) for n in COUNTS}
-    accepted = {n: load(folder / "accepted", n) for n in COUNTS if n not in counts} if ROUND_MODE else {}
-    accepted["blind_scenarios.jsonl"] = load(folder / "accepted", "blind_scenarios.jsonl") if ROUND_MODE else []
+    accepted = {n: load(folder / "accepted", n) for n in COUNTS} if ROUND_MODE else {}
+    if ROUND_MODE:
+        accepted["previous_stay.jsonl"] = load(folder / "accepted", "previous_stay.jsonl")  # only for overlap: not to be reused
     items: list[tuple[str, str, str]] = []  # (where, field, text) of every written sentence
 
     for name, want in counts.items():
@@ -135,7 +141,7 @@ def main() -> int:
         for r in rs:
             ident = str(r.get("id"))
             where = f"{name} {ident}"
-            if not re.fullmatch(rf"e_{PREFIX[name]}_\d{{3}}" if not (ROUND_MODE and name == "blind_scenarios.jsonl") else r"e_blind_0(3\d|40)", ident):
+            if not re.fullmatch(ROUND_ID[name] if ROUND_MODE else rf"e_{PREFIX[name]}_\d{{3}}", ident):
                 fail(where, "id の形が違う")
             if not str(r.get("topic") or "").strip():
                 fail(where, "topic がない")
@@ -182,8 +188,11 @@ def main() -> int:
                 if text_ok(f"{where} note", r.get("note"), 10, 60):
                     items.append((where, "note", r["note"]))
 
-    if rows["initiative.jsonl"]:
-        share("initiative.jsonl", rows["initiative.jsonl"], "expect", {"speak": (0.45, 0.55), "stay": (0.45, 0.55)})
+    ini = rows["initiative.jsonl"] + accepted.get("initiative.jsonl", [])  # a round is judged together with what already passed
+    if ROUND_MODE and any(r.get("expect") != "stay" for r in rows["initiative.jsonl"]):
+        fail("initiative.jsonl", "今回作るのは stay の場面だけ（expect はすべて stay）")
+    if ini:
+        share("initiative.jsonl", ini, "expect", {"speak": (0.45, 0.55), "stay": (0.45, 0.55)})
     if rows["continuation.jsonl"]:
         share("continuation.jsonl", rows["continuation.jsonl"], "expect", {"continue": (0.45, 0.55), "stay": (0.45, 0.55)})
     if rows["continuation.jsonl"]:
@@ -211,15 +220,20 @@ def main() -> int:
             for t in [*(r.get("user_turns") or []), *(h.get("text", "") for h in (r.get("history") or []) if isinstance(h, dict))]:
                 items.append((where, "accepted_text", t))
     # a label must not be readable from who spoke last (a guard by the checker author; the 30-point limit is not a human's number)
-    ini = rows["initiative.jsonl"]
     last_user = {v: [r["history"][-1].get("role") == "user" for r in ini if r.get("expect") == v and isinstance(r.get("history"), list) and r["history"] and isinstance(r["history"][-1], dict)] for v in ("speak", "stay")}
     if all(last_user.values()):
         a, b = (sum(last_user[v]) / len(last_user[v]) for v in ("speak", "stay"))
         if abs(a - b) > 0.30:
             fail("initiative.jsonl", f"最後の発話が利用者の割合が speak {a:.0%}、stay {b:.0%}（差 30 ポイント以内にする。話した人だけで当たってしまう）")
+    wait = {v: [any(w in str(next((t.get("text", "") for t in reversed(r["history"]) if isinstance(t, dict) and t.get("role") == "user"), "")) for w in WAIT_WORDS) for r in ini if r.get("expect") == v and isinstance(r.get("history"), list)] for v in ("speak", "stay")}
+    if all(wait.values()):
+        a, b = (sum(wait[v]) / len(wait[v]) for v in ("speak", "stay"))
+        notes.append(f"待機を頼む語が利用者の最後の発話にある割合: speak {a:.0%}、stay {b:.0%}（差の上限 {WAIT_GAP:.0%} は仮置き）")
+        if abs(a - b) > WAIT_GAP:
+            fail("initiative.jsonl", f"待機を頼む語（{'・'.join(WAIT_WORDS)}）が利用者の最後の発話にある割合が speak {a:.0%}、stay {b:.0%}（差 {WAIT_GAP:.0%} 以内にする。語だけで当たってしまう）")
     # a label must not be readable from the length alone
     for name, key, a, b in (("initiative.jsonl", "expect", "speak", "stay"), ("continuation.jsonl", "expect", "continue", "stay")):
-        size = {v: [len(json.dumps(r.get("history"), ensure_ascii=False)) + len(str(r.get("model_text", ""))) for r in rows[name] if r.get(key) == v] for v in (a, b)}
+        size = {v: [len(json.dumps(r.get("history"), ensure_ascii=False)) + len(str(r.get("model_text", ""))) for r in (ini if name == "initiative.jsonl" else rows[name]) if r.get(key) == v] for v in (a, b)}
         if all(size.values()):
             ma, mb = (sum(size[v]) / len(size[v]) for v in (a, b))
             if abs(ma - mb) > 0.25 * max(ma, mb):
@@ -249,6 +263,11 @@ def main() -> int:
     for where, _, text in items:
         for gram in grams(text, N_SHARE):
             owners.setdefault(gram, set()).add(where)
+    if ROUND_MODE:
+        for gram, places in owners.items():
+            if any(p.startswith("accepted") for p in places) and any(not p.startswith("accepted") for p in places):
+                fail(sorted(p for p in places if not p.startswith("accepted"))[0], f"受け入れ済みの文と同じ {N_SHARE} 字の並び「{gram}」（今回は新しく書く）")
+                break
     reported = set()
     for gram, places in owners.items():
         if len(places) > MAX_SHARE and not any(gram in r for r in reported):
@@ -263,7 +282,7 @@ def main() -> int:
         if hit:
             fail(where, f"既存の評価データと同じ並び「{hit[0]}」。言い回しを変える")
 
-    lines = ["件数: " + "、".join(f"{n} {len(r)}" for n, r in rows.items()), *(f"NG  {e}" for e in errors), f"{'FAIL' if errors else 'PASS'}（NG {len(errors)} 件）"]
+    lines = [*notes, "件数: " + "、".join(f"{n} {len(r)}" for n, r in rows.items()), *(f"NG  {e}" for e in errors), f"{'FAIL' if errors else 'PASS'}（NG {len(errors)} 件）"]
     print("\n".join(lines))
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "check_report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
