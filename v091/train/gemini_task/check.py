@@ -24,7 +24,7 @@ ROUND = {"initiative.jsonl": 30}  # third request: the 30 `stay` scenes only; th
 ROUND_ID = {"initiative.jsonl": r"e_init_1(0[1-9]|[12]\d|30)"}
 # Words that ask the model to wait. If they decide the label, the label is readable from the words alone.
 WAIT_WORDS = ("待っ", "待て", "少し", "ちょっと", "しばらく", "あとで", "後で", "終わったら", "ちょうだい", "時間を")
-WAIT_GAP = 0.30  # PROVISIONAL: 30 points, the same idea as the last-speaker limit; the human has not decided this number yet
+WAIT_GAP = 0.30  # 30 points (the user's choice, with the word list above and with the speak scenes left as they are)
 ROUND_MODE = "--round" in sys.argv
 PREFIX = {"initiative.jsonl": "init", "continuation.jsonl": "cont", "interrupts.jsonl": "int", "blind_scenarios.jsonl": "blind"}
 BAD_CHAR = re.compile(r"[^ぁ-ゖァ-ヺー一-鿿々〆、。？！]")
@@ -228,7 +228,7 @@ def main() -> int:
     wait = {v: [any(w in str(next((t.get("text", "") for t in reversed(r["history"]) if isinstance(t, dict) and t.get("role") == "user"), "")) for w in WAIT_WORDS) for r in ini if r.get("expect") == v and isinstance(r.get("history"), list)] for v in ("speak", "stay")}
     if all(wait.values()):
         a, b = (sum(wait[v]) / len(wait[v]) for v in ("speak", "stay"))
-        notes.append(f"待機を頼む語が利用者の最後の発話にある割合: speak {a:.0%}、stay {b:.0%}（差の上限 {WAIT_GAP:.0%} は仮置き）")
+        notes.append(f"待機を頼む語が利用者の最後の発話にある割合: speak {a:.0%}、stay {b:.0%}（差の上限 {WAIT_GAP:.0%}）")
         if abs(a - b) > WAIT_GAP:
             fail("initiative.jsonl", f"待機を頼む語（{'・'.join(WAIT_WORDS)}）が利用者の最後の発話にある割合が speak {a:.0%}、stay {b:.0%}（差 {WAIT_GAP:.0%} 以内にする。語だけで当たってしまう）")
     # a label must not be readable from the length alone
