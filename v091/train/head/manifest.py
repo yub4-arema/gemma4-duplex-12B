@@ -143,6 +143,24 @@ def one_audio_per_sentence(rows: list[dict]) -> list[dict]:
     return sorted(unique, key=lambda r: order[r["id"]])
 
 
+def drop_content_overlap(rows: list[dict]) -> list[dict]:
+    """Drop clips that share an 8-gram with a rail/data text unless the gram is only a spoken ending. The audit's own
+    index and rule are used, so what it would reject is what is removed here."""
+    sys.path.insert(0, str(V091 / "scripts"))
+    import audit_dataset as audit_mod
+
+    ev = audit_mod.rail_eval_index()
+    grams: set[str] = set()
+    for t in ev["texts"]:
+        grams |= audit_mod.extract_char_ngrams(t)
+    keep = []
+    for r in rows:
+        shared = audit_mod.extract_char_ngrams(r["text"]) & grams if r["text"] else set()
+        if not any(not audit_mod.is_ending_only_gram(g) for g in shared):
+            keep.append(r)
+    return keep
+
+
 def audit(rows: list[dict]) -> dict:
     rep: dict = {"n": len(rows), "by_src_kind_split": dict(collections.Counter(f"{r['src']}/{r['kind']}/{r['split']}" for r in rows))}
     texts = [r["text"] for r in rows if r["text"]]
@@ -171,6 +189,8 @@ def main() -> None:
     rows = [r for r in rows if reachable(r)]
     n_before = len(rows)
     rows = one_audio_per_sentence(rows)
+    n_unique = len(rows)
+    rows = drop_content_overlap(rows)
     for r in rows:
         p = ROOT / r["audio"]
         if not p.exists():
@@ -181,7 +201,8 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     rep = audit(rows)
     rep["dropped_unreachable_reply_clips"] = len(dropped)
-    rep["dropped_same_sentence_other_voice"] = n_before - len(rows)
+    rep["dropped_same_sentence_other_voice"] = n_before - n_unique
+    rep["dropped_content_8gram_overlap_with_rail_data"] = n_unique - len(rows)
     rep["excluded_speakers"], rep["excluded_texts"] = len(spk), len(txt)
     print(json.dumps(rep, ensure_ascii=False, indent=1))
     rng = random.Random(3)
