@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -113,8 +114,21 @@ def v09_frozen() -> None:
     print(out)
 
 
+def baseline() -> None:
+    """The state of every guarded place right now; uncommitted and untracked files that already exist are part of it."""
+    sys.path.insert(0, str(REPO / "v091" / "rail" / "checks"))
+    from _common import guarded_state
+
+    out = {"taken_at": "2026-12-17", "scopes": guarded_state()}
+    (OUT / "baseline.json").write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    print("baseline", {k: (v["last_commit"][:8], len(v["dirty"])) for k, v in out["scopes"].items()})
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
+    if sys.argv[1:] == ["baseline"]:
+        baseline()
+        raise SystemExit
     v09_frozen()
     eval_v2()
     talks_test()

@@ -29,6 +29,41 @@ def git(*args: str, cwd: Path = ROOT) -> str:
     return r.stdout.strip()
 
 
+TOFU = Path(r"C:\Users\tsuch\dev\tofu\Tofu")
+GUARDED = ("v08", "v08_1", "v091_prev", "v092")  # G1: besides v09/, which has its own, stricter check
+
+
+def _file_sha(path: Path) -> str | None:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def scope_state(repo: Path, paths: list[str]) -> dict:
+    """What a G1 scope looks like now: the last commit that touched it, and every uncommitted or untracked file with its hash."""
+    cmd = ["git", "-C", str(repo)]
+    last = subprocess.run([*cmd, "log", "-1", "--format=%H", "--", *paths], capture_output=True, text=True, encoding="utf-8")
+    st = subprocess.run([*cmd, "status", "--porcelain", "-z", "--untracked-files=all", "--", *paths], capture_output=True, text=True, encoding="utf-8")
+    if last.returncode or st.returncode:
+        raise Fail(f"git が読めない: {repo}: {(last.stderr or st.stderr).strip()}")
+    parts = st.stdout.split("\0")
+    dirty, i = {}, 0
+    while i < len(parts) and parts[i]:
+        code, name = parts[i][:2], parts[i][3:]
+        i += 2 if code[0] in "RC" else 1
+        dirty[name] = [code, _file_sha(repo / name)]
+    return {"last_commit": last.stdout.strip(), "dirty": dict(sorted(dirty.items()))}
+
+
+def root_shared_files() -> list[str]:
+    return [f for f in git("ls-files", cwd=REPO).splitlines() if "/" not in f]
+
+
+def guarded_state() -> dict:
+    out = {p: scope_state(REPO, [p]) for p in GUARDED}
+    out["(root)"] = scope_state(REPO, root_shared_files())
+    out["Tofu"] = scope_state(TOFU, ["."])
+    return out
+
+
 def read_jsonl(path: Path) -> list[dict]:
     if not path.exists():
         raise Fail(f"{path.relative_to(REPO).as_posix()} がない")
