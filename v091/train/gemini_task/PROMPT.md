@@ -2,7 +2,12 @@
 
 音声で会話する AI（トウフ）の評価に使う、日本語の話し言葉の台本を書いてください。利用者の言葉は、このあと合成音声で読み上げます。学習には使いません。
 
-**進め方**: 4 つの JSONL を作る → `python check.py <出力フォルダ>` を実行する → `PASS` が出るまで直す → 4 つの JSONL と `check_report.txt` を `tofu_v091_eval.zip` にまとめて出力する。
+**今回の依頼（2 回目）**: 1 回目の台本のうち、`continuation.jsonl`・`interrupts.jsonl`・`blind_scenarios.jsonl`（`e_blind_001`〜`030`）は検査に通ったので、**作り直しません**（`accepted/` に入れてあります。内容を写さない・似せないための照合にだけ使います）。今回作るのは次の 2 つだけです。
+
+1. `initiative.jsonl` — **60 件を、偏りなく作り直す**。1 回目は、`speak` の最後の発話がほとんどモデル、`stay` の最後の発話がほとんど利用者でした。最後の発話が利用者かモデルかだけで当たってしまうので、`speak` でも `stay` でも、最後が利用者の場面とモデルの場面を混ぜます（`speak` と `stay` それぞれで最後が利用者の割合の差を、30 ポイント以内にする）。1 回目の文を写さず、場面も新しく考える。
+2. `blind_scenarios.jsonl` — **10 件を追加**する。`id` は `e_blind_031`〜`e_blind_040`。1 回目の 30 件と筋や言い回しを重ねない。
+
+**進め方**: 上の 2 ファイルを作る → `python check.py --round <出力フォルダ>` を実行する（`accepted/` は出力フォルダの中に置く）→ `PASS` が出るまで直す → `initiative.jsonl`・`blind_scenarios.jsonl`（10 件だけ）・`check_report.txt` を `tofu_v091_eval_round2.zip` にまとめて出力する。
 
 ## 守ること
 
@@ -14,9 +19,9 @@
 6. `history` の `model` の発言は、トウフ（大学二年生の女の子。好奇心が強く、少し自信家。自分を「トウフ」、相手を「ご学友」と呼ぶ）が言いそうなものにする。ただし毎回その呼び方を入れなくてよい。
 7. 判断は、読む人の多くが同じ答えを出す場面だけにする。迷う場面は書かない。`reason` に、なぜそう判断するかを 1 文で書く。
 
-件数は `check.py` の先頭の `COUNTS` のとおりです（initiative 60、continuation 60、interrupts 60、blind_scenarios 40）。
+今回の件数は initiative 60、blind_scenarios 10 です（全体では blind_scenarios は 40）。
 
-## 作るファイル（UTF-8 の JSONL、1 行に 1 件）
+## 作るファイルの形（UTF-8 の JSONL、1 行に 1 件）。今回作るのは 1 と 4 だけで、2 と 3 は 1 回目に合格した形の参考です
 
 `id` は `e_<種類>_<3 桁の連番>`。
 

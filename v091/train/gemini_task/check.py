@@ -18,6 +18,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # Proposed counts (a human decides the real ones; these are what a request asks for).
 COUNTS = {"initiative.jsonl": 60, "continuation.jsonl": 60, "interrupts.jsonl": 60, "blind_scenarios.jsonl": 40}
+# A second round after a first one passed: only these files are made again or added (python check.py --round <dir>).
+# What passed before is in <dir>/accepted/ and takes part in the overlap checks, but is not counted or rewritten.
+ROUND = {"initiative.jsonl": 60, "blind_scenarios.jsonl": 10}
+ROUND_MODE = "--round" in sys.argv
 PREFIX = {"initiative.jsonl": "init", "continuation.jsonl": "cont", "interrupts.jsonl": "int", "blind_scenarios.jsonl": "blind"}
 BAD_CHAR = re.compile(r"[^ぁ-ゖァ-ヺー一-鿿々〆、。？！]")
 ROLES = ("user", "model")
@@ -109,11 +113,15 @@ def history_ok(where: str, history: object, low: int, high: int, need_user: bool
 
 
 def main() -> int:
-    folder = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
-    rows = {n: load(folder, n) for n in COUNTS}
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    folder = Path(args[0] if args else ".")
+    counts = ROUND if ROUND_MODE else COUNTS
+    rows = {n: (load(folder, n) if n in counts else []) for n in COUNTS}
+    accepted = {n: load(folder / "accepted", n) for n in COUNTS if n not in counts} if ROUND_MODE else {}
+    accepted["blind_scenarios.jsonl"] = load(folder / "accepted", "blind_scenarios.jsonl") if ROUND_MODE else []
     items: list[tuple[str, str, str]] = []  # (where, field, text) of every written sentence
 
-    for name, want in COUNTS.items():
+    for name, want in counts.items():
         rs = rows[name]
         if len(rs) != want:
             fail(name, f"{len(rs)} 件（{want} 件にする）")
@@ -127,7 +135,7 @@ def main() -> int:
         for r in rs:
             ident = str(r.get("id"))
             where = f"{name} {ident}"
-            if not re.fullmatch(rf"e_{PREFIX[name]}_\d{{3}}", ident):
+            if not re.fullmatch(rf"e_{PREFIX[name]}_\d{{3}}" if not (ROUND_MODE and name == "blind_scenarios.jsonl") else r"e_blind_0(3\d|40)", ident):
                 fail(where, "id の形が違う")
             if not str(r.get("topic") or "").strip():
                 fail(where, "topic がない")
@@ -174,10 +182,14 @@ def main() -> int:
                 if text_ok(f"{where} note", r.get("note"), 10, 60):
                     items.append((where, "note", r["note"]))
 
-    share("initiative.jsonl", rows["initiative.jsonl"], "expect", {"speak": (0.45, 0.55), "stay": (0.45, 0.55)})
-    share("continuation.jsonl", rows["continuation.jsonl"], "expect", {"continue": (0.45, 0.55), "stay": (0.45, 0.55)})
-    share("continuation.jsonl", rows["continuation.jsonl"], "cut", {"end": (0.6, 0.8), "mid": (0.2, 0.4)})
-    share("interrupts.jsonl", rows["interrupts.jsonl"], "style", {"statement": (0.4, 0.6), "question": (0.15, 0.35), "stop": (0.15, 0.35)})
+    if rows["initiative.jsonl"]:
+        share("initiative.jsonl", rows["initiative.jsonl"], "expect", {"speak": (0.45, 0.55), "stay": (0.45, 0.55)})
+    if rows["continuation.jsonl"]:
+        share("continuation.jsonl", rows["continuation.jsonl"], "expect", {"continue": (0.45, 0.55), "stay": (0.45, 0.55)})
+    if rows["continuation.jsonl"]:
+        share("continuation.jsonl", rows["continuation.jsonl"], "cut", {"end": (0.6, 0.8), "mid": (0.2, 0.4)})
+    if rows["interrupts.jsonl"]:
+        share("interrupts.jsonl", rows["interrupts.jsonl"], "style", {"statement": (0.4, 0.6), "question": (0.15, 0.35), "stop": (0.15, 0.35)})
     ints = rows["interrupts.jsonl"]
     if ints:
         cut = sum(not str(r.get("ai_text", "")).endswith(("。", "？", "！")) for r in ints) / len(ints)
@@ -187,9 +199,17 @@ def main() -> int:
         if sum(len(t) >= 10 for t in bc) / len(bc) < 0.5:
             fail("interrupts.jsonl", "10 字以上の backchannel が 50% 未満")
     tagcount = Counter(t for r in rows["blind_scenarios.jsonl"] for t in (r.get("tags") or []) if isinstance(t, str))
-    for tag in TAGS:
+    for tag in () if ROUND_MODE else TAGS:
         if rows["blind_scenarios.jsonl"] and tagcount[tag] < 0.1 * len(rows["blind_scenarios.jsonl"]):
             fail("blind_scenarios.jsonl", f"tag {tag} が {tagcount[tag]} 件（件数の 10% 以上にする）")
+    for name, rs in accepted.items():
+        for r in rs:
+            where = f"accepted {name} {r.get('id')}"
+            for field in ("model_text", "ai_text", "backchannel", "barge_in", "note", "reason"):
+                if isinstance(r.get(field), str):
+                    items.append((where, "accepted_" + field, r[field]))
+            for t in [*(r.get("user_turns") or []), *(h.get("text", "") for h in (r.get("history") or []) if isinstance(h, dict))]:
+                items.append((where, "accepted_text", t))
     # a label must not be readable from who spoke last (a guard by the checker author; the 30-point limit is not a human's number)
     ini = rows["initiative.jsonl"]
     last_user = {v: [r["history"][-1].get("role") == "user" for r in ini if r.get("expect") == v and isinstance(r.get("history"), list) and r["history"] and isinstance(r["history"][-1], dict)] for v in ("speak", "stay")}
