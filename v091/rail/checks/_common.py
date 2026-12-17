@@ -155,3 +155,24 @@ def run(main) -> None:
     except Fail as e:
         print(f"不合格: {e}")
         sys.exit(1)
+
+
+def need(path: str) -> Path:
+    p = DATA / path
+    if not p.exists():
+        raise Fail(f"rail/data/{path} がまだない（評価データが揃うまで不合格）")
+    return p
+
+
+def at_least(label: str, n: int, minimum: int) -> tuple[str, float, bool]:
+    return (f"{label}の件数（最低 {minimum}）", float(n), n >= minimum)
+
+
+def ratio_at_least(label: str, hits: int, total: int, bar: float) -> tuple[str, float, bool]:
+    r = rate(hits, total)
+    return (f"{label}（{hits}/{total}、{bar:.0%} 以上）", r, total > 0 and r >= bar)
+
+
+def ratio_at_most(label: str, hits: int, total: int, bar: float) -> tuple[str, float, bool]:
+    r = rate(hits, total)
+    return (f"{label}（{hits}/{total}、{bar:.0%} 以下）", r, total > 0 and r <= bar)

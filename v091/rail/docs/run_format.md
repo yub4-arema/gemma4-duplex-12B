@@ -7,12 +7,13 @@
 
 | 名前 | 流すもの（`rail/data/`） | 使う目標 |
 |---|---|---|
-| `eval_v2` | `eval_v2.jsonl` の全件と `eval_v2_ambient.json` | G7, G9 |
-| `talks_test` | `talks_test.jsonl` の全件 | G4, G7, G8 |
-| `yield_real` | `yield_real.jsonl` の全件 | G7 |
-| `initiative` | `initiative.jsonl` の全件 | G5 |
-| `continuation` | `continuation.jsonl` の全件 | G6 |
-| `blind_listen` | `blind_scenarios.jsonl` の全件（`judgments.jsonl` を置く） | G10 |
+| `eval_v2` | `eval_v2.jsonl` の全件と `eval_v2_ambient.json` | G9 |
+| `talks_test` | `talks_test.jsonl` の全件 | G4, G8 |
+| `yield_real` | `yield_ref.jsonl` の録音（`mic_conn1`、変分法ログの利用者の声を頭から終わりまで 1 クリップとして流す） | G7 |
+| `interrupts` | `interrupts.jsonl` の全件（`id`・`kind` が `barge_in` か `backchannel`・`lead_in_ms`・`audio_sha256`） | G7 |
+| `initiative` | `initiative.jsonl` の全件（`id`・`expect`・`audio_sha256`。台本は Gemini Task、音声は合成） | G5 |
+| `continuation` | `continuation.jsonl` の全件（`id`・`expect`・`cut`・`audio_sha256`） | G6 |
+| `blind_listen` | `blind_scenarios.jsonl` の全件（`judgments.jsonl` だけを置く。`run.json` は要らない） | G10 |
 
 ## `run.json`
 ```json
@@ -36,4 +37,4 @@
 {"id": "<blind_scenarios.jsonl の id>", "a_is": "v091", "raw": "<Gemini の出力そのまま>"}
 ```
 - 同じ場面を v0.9.0 と v0.9.1 で録音し、どちらがどちらかを伏せて A・B として Gemini に聴かせる。`a_is` は A が v0.9.1 なら `v091`、v0.9.0 なら `v090`。
-- Gemini の出力の最後の `判定: A`、`判定: B`、`判定: 引き分け` を、検査コードが読む。
+- Gemini の出力の最後の 2 行 `声: A|B|引き分け`（声の自然さ）と `中身: A|B|引き分け`（会話の中身）を、検査コードが読む。
