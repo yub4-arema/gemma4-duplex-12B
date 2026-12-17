@@ -349,16 +349,16 @@ class LlamaBindings:
         M.mtmd_get_output_embd.restype = POINTER(c_float)
 
 
-def _install_quiet_logger(bindings: LlamaBindings) -> Any:
+def _install_log_filter(bindings: LlamaBindings) -> Any:
     L = bindings.llama
     if not hasattr(L, "llama_log_set"):
         return None
 
-    def _quiet_cb(level: int, text: bytes, _user_data: int) -> None:
+    def _drop_log_cb(level: int, text: bytes, _user_data: int) -> None:
         if level >= 4 and text:
             sys.stderr.write(text.decode("utf-8", errors="replace"))
 
-    cb = bindings._LOG_CB_TYPE(_quiet_cb)
+    cb = bindings._LOG_CB_TYPE(_drop_log_cb)
     L.llama_log_set(cb, None)
     return cb
 
@@ -398,11 +398,11 @@ class Gemma4Tokenizer:
         model_path: str | Path,
         dll_dir: str | Path | None = None,
         require_patched: bool = False,
-        quiet: bool = True,
+        native_log_off: bool = True,
     ) -> None:
         self.lib = LlamaBindings(dll_dir=dll_dir, load_mtmd=False)
         L = self.lib.llama
-        self._log_cb = _install_quiet_logger(self.lib) if quiet else None
+        self._log_cb = _install_log_filter(self.lib) if native_log_off else None
         L.llama_backend_init()
 
         mparams = L.llama_model_default_params()
@@ -461,7 +461,7 @@ class EngineConfig:
     require_patched_tokens: bool = True
     # Option C never puts control tokens in the KV, so the stock GGUF needs no check.
     verify_control_tokens: bool = True
-    quiet: bool = True
+    native_log_off: bool = True
 
 
 class Gemma4AudioEngine:
@@ -474,7 +474,7 @@ class Gemma4AudioEngine:
         M = self.lib.mtmd
         assert M is not None
 
-        self._log_cb = _install_quiet_logger(self.lib) if cfg.quiet else None
+        self._log_cb = _install_log_filter(self.lib) if cfg.native_log_off else None
         if hasattr(self.lib.ggml, "ggml_backend_load_all_from_path"):
             self.lib.ggml.ggml_backend_load_all_from_path(str(self.lib.dll_dir).encode("utf-8"))
         elif hasattr(self.lib.ggml, "ggml_backend_load_all"):
