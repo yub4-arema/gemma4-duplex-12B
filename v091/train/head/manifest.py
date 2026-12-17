@@ -189,9 +189,12 @@ def main() -> None:
     ap.add_argument("out", type=Path)
     ap.add_argument("--v09-per-class", type=int, default=600)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--extra", type=Path, action="append", default=[], help="rows.jsonl from synth.py (Gemini Task scripts, spoken); added before the filters")
     args = ap.parse_args()
     spk, txt, hashes = excluded()
     rows = prev_rows(spk, txt) + v09_rows(spk, txt, args.v09_per_class, args.seed)
+    for extra in args.extra:
+        rows += [{k: v for k, v in r.items() if k != "audio_sha256"} for r in read_jsonl(extra) if r["speaker"] not in spk and r["text"] not in txt]
     dropped = [r["id"] for r in rows if not reachable(r)]
     rows = [r for r in rows if reachable(r)]
     n_before = len(rows)
