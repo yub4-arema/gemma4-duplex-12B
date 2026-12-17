@@ -66,7 +66,7 @@ class AudioEngineLike(Protocol):
 class SessionConfig:
     """Runtime hyperparameters for full-duplex turn management and sampling."""
 
-    max_voice_tokens: int = 128
+    max_voice_tokens: int = 512
     step_frames: int = STEP_FRAMES
     idle_lookback_frames: int = 12  # 480 ms
     playing_carryover_preroll_frames: int = 12  # 480 ms
