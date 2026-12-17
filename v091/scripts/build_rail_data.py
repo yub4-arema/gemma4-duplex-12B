@@ -114,6 +114,17 @@ def v09_frozen() -> None:
     print(out)
 
 
+def blind_sides() -> None:
+    """Which version sits at A in each blind pair: exactly half and half, drawn at random once, then fixed (the user's choice)."""
+    import random
+    import secrets
+
+    ids = [json.loads(l)["id"] for l in open(OUT / "blind_scenarios.jsonl", encoding="utf-8")]
+    sides = ["v091"] * (len(ids) // 2) + ["v090"] * (len(ids) - len(ids) // 2)
+    random.Random(secrets.randbits(64)).shuffle(sides)
+    write_jsonl(OUT / "blind_sides.jsonl", [{"id": i, "a_is": a} for i, a in zip(ids, sides)])
+
+
 def baseline() -> None:
     """The state of every guarded place right now; uncommitted and untracked files that already exist are part of it."""
     sys.path.insert(0, str(REPO / "v091" / "rail" / "checks"))
@@ -126,6 +137,9 @@ def baseline() -> None:
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
+    if sys.argv[1:] == ["blind_sides"]:
+        blind_sides()
+        raise SystemExit
     if sys.argv[1:] == ["baseline"]:
         baseline()
         raise SystemExit

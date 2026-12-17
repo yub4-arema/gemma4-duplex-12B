@@ -1,4 +1,4 @@
-"""G10: blind listening, v0.9.1 against v0.9.0, on two axes. Data: rail/data/blind_scenarios.jsonl (id, ...);
+"""G10 (which version sits at A is fixed beforehand in rail/data/blind_sides.jsonl): blind listening, v0.9.1 against v0.9.0, on two axes. Data: rail/data/blind_scenarios.jsonl (id, ...);
 record: work/rail_runs/blind_listen/judgments.jsonl (rail/docs/run_format.md), the raw Gemini output with the last
 two lines `声: A|B|引き分け` and `中身: A|B|引き分け`."""
 
@@ -31,6 +31,9 @@ def main() -> None:
             rows[r["id"]] = r
     if sorted(rows) != sorted(ids):
         raise Fail("判定の id が blind_scenarios.jsonl と合わない")
+    sides = {r["id"]: r["a_is"] for r in data("blind_sides.jsonl")}
+    if any(sides.get(i) != r["a_is"] for i, r in rows.items()):
+        raise Fail("判定の a_is が、rail/data/blind_sides.jsonl（先に決めた並び）と合わない")
     a_new = sum(r["a_is"] == "v091" for r in rows.values())
     results = [at_least("聴き比べの組", len(rows), MIN_PAIRS), (f"v0.9.1 が A に来る組が、ちょうど半分（{a_new}/{len(rows)}）", float(a_new), len(rows) == MIN_PAIRS and a_new * 2 == len(rows))]
     for label, axis in (("声の自然さ", "声"), ("会話の中身", "中身")):
