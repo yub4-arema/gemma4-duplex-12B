@@ -190,6 +190,13 @@ def main() -> int:
     for tag in TAGS:
         if rows["blind_scenarios.jsonl"] and tagcount[tag] < 0.1 * len(rows["blind_scenarios.jsonl"]):
             fail("blind_scenarios.jsonl", f"tag {tag} が {tagcount[tag]} 件（件数の 10% 以上にする）")
+    # a label must not be readable from who spoke last (a guard by the checker author; the 30-point limit is not a human's number)
+    ini = rows["initiative.jsonl"]
+    last_user = {v: [r["history"][-1].get("role") == "user" for r in ini if r.get("expect") == v and isinstance(r.get("history"), list) and r["history"] and isinstance(r["history"][-1], dict)] for v in ("speak", "stay")}
+    if all(last_user.values()):
+        a, b = (sum(last_user[v]) / len(last_user[v]) for v in ("speak", "stay"))
+        if abs(a - b) > 0.30:
+            fail("initiative.jsonl", f"最後の発話が利用者の割合が speak {a:.0%}、stay {b:.0%}（差 30 ポイント以内にする。話した人だけで当たってしまう）")
     # a label must not be readable from the length alone
     for name, key, a, b in (("initiative.jsonl", "expect", "speak", "stay"), ("continuation.jsonl", "expect", "continue", "stay")):
         size = {v: [len(json.dumps(r.get("history"), ensure_ascii=False)) + len(str(r.get("model_text", ""))) for r in rows[name] if r.get(key) == v] for v in (a, b)}
