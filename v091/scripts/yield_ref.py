@@ -22,12 +22,13 @@ REPO = Path(__file__).resolve().parents[2]
 LOG = REPO / "v09" / "work" / "talk_logs" / "20261216_000545"
 WORK = REPO / "v091" / "work" / "yield_ref"
 OUT = REPO / "v091" / "rail" / "data" / "yield_ref.jsonl"
-BEFORE_S, AFTER_S, AGREE_S = 8.0, 0.5, 0.3
+BEFORE_S, AFTER_S, AGREE_S = 6.0, 0.5, 0.3
 PROMPT = (
-    "添付の音声は、利用者とAIが声で会話している録音のうち約 9 秒です。{wav} を聴いてください。"
-    "利用者（人間の声）が話し始めた時刻を、この音声の先頭からの秒数で、小数第 1 位まで答えてください。"
-    "AIの合成音声の声は無視します。利用者の声が聞こえなければ none と答えます。"
-    "最後の行は `時刻: 12.3` または `時刻: none` の形にしてください。"
+    "添付の音声は、利用者とAIが声で会話している録音のうち約 6 秒です。{wav} を聴いてください。"
+    "録音の最後で、利用者（人間の声）はまだ話しています。その、最後の発話の話し始めの時刻を、"
+    "録音の先頭からの秒数で、小数第 1 位まで答えてください。それより前に別の発話があっても、数えません。"
+    "AIの合成音声の声は無視します。最後に利用者の声が聞こえなければ none と答えます。"
+    "最後の行は `時刻: 4.3` または `時刻: none` の形にしてください。"
 )
 
 
@@ -79,7 +80,7 @@ def build() -> None:
     rows = []
     for cid, c in meta.items():
         runs = [answer(p) for p in sorted(WORK.glob(f"{cid}.run*.txt"))]
-        ok = len(runs) >= 2 and all(r is not None for r in runs) and max(runs) - min(runs) <= AGREE_S
+        ok = len(runs) >= 2 and all(r is not None and r > 0.1 for r in runs) and max(runs) - min(runs) <= AGREE_S + 1e-9  # 0.0 = already talking at the clip start
         onset = round(c["clip_start_s"] + sum(runs) / len(runs), 2) if ok else None
         rows.append({"id": cid, "reason": c["reason"], "mic_sha256": mic, "yield_wav_s": c["yield_wav_s"], "answers_s": runs, "onset_wav_s": onset, "needs_human": not ok})
     OUT.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8", newline="\n")
