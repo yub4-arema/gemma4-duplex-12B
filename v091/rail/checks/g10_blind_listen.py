@@ -8,7 +8,7 @@ import re
 from _common import RUNS, Fail, at_least, data, finish, need, run
 
 BAR_WIN, MIN_PAIRS = 0.50, 40
-SIDE_SKEW_MAX = None  # how mixed "which version sits at A" must be; undecided, so this check fails until a human sets it
+# Exactly half of the pairs put v0.9.1 at A, the rest at B, drawn at random (the user's choice).
 
 
 def verdict(raw: str, axis: str) -> str | None:
@@ -17,8 +17,6 @@ def verdict(raw: str, axis: str) -> str | None:
 
 
 def main() -> None:
-    if SIDE_SKEW_MAX is None:
-        raise Fail("A に来る版の偏りの許容が未決定（人間が決めるまで不合格）")
     need("blind_scenarios.jsonl")
     ids = [r["id"] for r in data("blind_scenarios.jsonl")]
     path = RUNS / "blind_listen" / "judgments.jsonl"
@@ -34,7 +32,7 @@ def main() -> None:
     if sorted(rows) != sorted(ids):
         raise Fail("判定の id が blind_scenarios.jsonl と合わない")
     a_new = sum(r["a_is"] == "v091" for r in rows.values())
-    results = [at_least("聴き比べの組", len(rows), MIN_PAIRS), ("v0.9.1 が A の割合の偏り", a_new / len(rows), abs(a_new / len(rows) - 0.5) <= SIDE_SKEW_MAX)]
+    results = [at_least("聴き比べの組", len(rows), MIN_PAIRS), (f"v0.9.1 が A に来る組が、ちょうど半分（{a_new}/{len(rows)}）", float(a_new), len(rows) == MIN_PAIRS and a_new * 2 == len(rows))]
     for label, axis in (("声の自然さ", "声"), ("会話の中身", "中身")):
         win = loss = 0
         for r in rows.values():
