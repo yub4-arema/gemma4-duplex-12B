@@ -422,3 +422,8 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
   - 評価の 10 秒の無音: 聞き取りヘッドが全 tick LISTEN でも gap を抜けず、gap ヘッドの CONTINUE が出る（`rail_run.stream` で確認）。
   - G3: 音量・無音・時間の名前の設定や、ACT_USER と数値の比較を足さない。
 - 学習側（src ではない、テストは未作成）: 教師の USER ラベル（gap 行の利用者の声の tick）、`fit_all` の 4 出力化、`manifest_all` のラベル。実装の形が決まってから足す。
+
+## 追加台本の学習表と特徴抽出（2026-12-18）
+- 学習表（`work/all/`、git 外。前回の `manifest_listen/play.jsonl`・`feats_listen/play` は触っていない）: `synth_more/rows.jsonl` 1015 行に `drop_eval_overlap` をかけて 1015 行すべて残った（評価との話者・音声・8 文字の重なり 0、前回の表との id 衝突 0）。`manifest_more_listen.jsonl` 617（talks 297・gap の m5_stay_think 200・m5_speak_wait 120）、`manifest_more_play.jsonl` 398（m7_barge 199・m7_backchannel 199）。
+- 特徴抽出: gpu02 の GPU 2〜9（8 本。再生中 4・聞き取り 4）、約 4 分（モデル読み込み込み）。現在の `src` と `extract.py` をそのまま使った（前回と同じ手順。gap の行は前回どおり `--state listening`）。出力は `feats_more_listen/f_w0..3.npz`（617 クリップ）・`feats_more_play/f_w0..3.npz`（398 クリップ）。全クリップについて tick 数 × 7680 の形を表と照合して一致。失敗した行 0。`fit_all` は `f_w*.npz` を glob するので、ディレクトリを足せばそのまま読める（コードは変えていない）。
+- 片付け: gpu02 の作業場所 `/data/t2511162/tofu_more`（音声 488 MB・特徴・コード）を消し、extract のプロセス 0、GPU 全 10 枚が空き（15 MiB）なのを確認。既存の `/data/t2511162/tofu-llm-v091`（env2・venv・models）は前任以前のもので、今回は読むだけに使って残した。
