@@ -27,6 +27,7 @@ sys.path.insert(0, str(HERE.parents[1] / "src"))
 
 D, H = 3840, 128
 TICK_MS = 240.0
+USER_FALSE_MAX = 0.05  # silence in the gap may read as USER at most this often (the session leaves the gap on it)
 
 
 def export_shared(body: dict, heads: dict) -> dict:
@@ -170,12 +171,34 @@ def decide(lp: np.ndarray, alpha: float, bias: np.ndarray, confirm: int = 1, bas
     return np.array(out)
 
 
+def require_taught_outputs(state, counts):
+    """Every output of a head needs positives in the table: an output that is never taught is still exported, and then it is noise."""
+    from tofu_duplex import probe as PR
+
+    classes = PR.HEAD_CLASSES[state]
+    if len(counts) != len(classes):
+        raise ValueError(f"{state}: {len(counts)} class counts for {len(classes)} outputs {classes}")
+    missing = [c for c, n in zip(classes, counts) if n <= 0]
+    if missing:
+        raise ValueError(f"{state}: no positives for {', '.join(missing)} in the training table")
+
+
 def replay_gap(val, lps, alpha, bias, confirm):
     """G5/G6 numbers: a speak scene is a hit if INITIATE/CONTINUE comes (first, after the natural moment minus 1 s); a stay scene is
     a false start if one comes at all."""
     hit = hit_n = false = false_n = early = 0
+    u_n = u_hit = u_early = s_n = s_false = 0  # USER: rows where the user starts to talk / silence rows
     for (r, x, y), lp in zip(val, lps):
         d = decide(lp, alpha, bias, confirm)
+        onset = r.get("user_onset_ms")
+        if onset is None:
+            s_n += 1
+            s_false += bool((d == 3).any())
+        else:
+            u_n += 1
+            at = next(n for n in range(len(d) + 1) if (n + 1) * TICK_MS >= onset)  # first tick that ends at or after the onset
+            u_hit += bool((d[at:] == 3).any())
+            u_early += bool((d[:at] == 3).any())
         which = 2 if r["gap_kind"] == "continuation" else 1  # a listening row (no gap_kind) is read for INITIATE only
         first = np.flatnonzero(d == which)
         if r["expect"] == "stay":
@@ -185,7 +208,8 @@ def replay_gap(val, lps, alpha, bias, confirm):
             hit_n += 1
             hit += bool(len(first))
             early += bool(len(first) and (first[0] + 1) * TICK_MS < r["silence_from_ms"] + 1000.0 * (r.get("natural_after_s") or 0) - 1000.0)
-    return {"hit": hit / max(1, hit_n), "false": false / max(1, false_n), "early": early / max(1, hit_n), "n": [hit_n, false_n]}
+    return {"hit": hit / max(1, hit_n), "false": false / max(1, false_n), "early": early / max(1, hit_n), "n": [hit_n, false_n],
+            "user_hit": u_hit / max(1, u_n), "user_early": u_early / max(1, u_n), "user_false": s_false / max(1, s_n), "user_n": [u_n, s_n]}
 
 
 def replay_listening4(val, lps, alpha, bias, bc_confirm):
@@ -250,6 +274,7 @@ def main() -> None:
         c = torch.bincount(torch.cat([y[y >= 0] for r, _, y in train if r["head"] == s]), minlength=k).float()
         weights[s] = (c.sum() / (k * c.clamp(min=1))).clamp(max=5.0).to(dev)
         print(s, "class counts", c.tolist(), flush=True)
+        require_taught_outputs(s, c.tolist())
 
     groups = [states] if args.mode == "unified" else [[s] for s in states]
     trained = {}  # state -> list of (net)
@@ -288,11 +313,13 @@ def main() -> None:
             alpha = 0.7
             for ib in (-1.0, 0.0, 1.0):
                 for cb in (-4.0, -3.0, -2.0, -1.0, 0.0, 1.0):
-                    for conf in (1, 2, 3):
-                        r = replay_gap(vs, lps, alpha, np.array([0.0, ib, cb]), conf)
-                        score = (1.0 - r["hit"]) + 2.0 * r["false"] + r["early"] + 0.02 * conf
-                        if best is None or score < best[0]:
-                            best = (score, {"ACT_WAIT": 0.0, "ACT_INITIATE": ib, "ACT_CONTINUE": cb}, {**r, "confirm": conf})
+                    for ub in (-2.0, 0.0, 2.0):
+                        for conf in (1, 2, 3):
+                            r = replay_gap(vs, lps, alpha, np.array([0.0, ib, cb, ub]), conf)
+                            score = (1.0 - r["hit"]) + 2.0 * r["false"] + r["early"] + 0.02 * conf \
+                                + (1.0 - r["user_hit"]) + r["user_early"] + 20.0 * max(0.0, r["user_false"] - USER_FALSE_MAX)
+                            if best is None or score < best[0]:
+                                best = (score, {"ACT_WAIT": 0.0, "ACT_INITIATE": ib, "ACT_CONTINUE": cb, "ACT_USER": ub}, {**r, "confirm": conf})
             cfg["gap_bias"], cfg["logit_ema_alpha_gap"] = best[1], alpha
             hyst["initiate_confirm_ticks"] = hyst["continue_confirm_ticks"] = best[2]["confirm"]
         else:

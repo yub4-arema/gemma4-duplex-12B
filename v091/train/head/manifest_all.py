@@ -4,7 +4,7 @@ Nothing here looks at sound, silence or text: a label comes from `bc` flags, `ex
 the times at which the synthesizer put each part. The same script values give the same labels whatever the quiet in between.
 
 Tick n ends at (n + 1) * 240 ms. Class indices follow probe.HEAD_CLASSES:
-  listening IDLE=0 LISTEN=1 SPEAK=2 BACKCHANNEL=3 / gap WAIT=0 INITIATE=1 CONTINUE=2 / playing IDLE=0 LISTEN=1 YIELD=2
+  listening IDLE=0 LISTEN=1 SPEAK=2 BACKCHANNEL=3 / gap WAIT=0 INITIATE=1 CONTINUE=2 USER=3 / playing IDLE=0 LISTEN=1 YIELD=2
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import manifest as M  # noqa: E402
 
 TICK_MS = M.TICK_MS
 IDLE, LISTEN, SPEAK, BACKCHANNEL = 0, 1, 2, 3
-WAIT, INITIATE, CONTINUE = 0, 1, 2
+WAIT, INITIATE, CONTINUE, USER = 0, 1, 2, 3
 YIELD = 2
 BC_BEFORE_MS, BC_AFTER_MS = 240.0, 480.0  # a backchannel tick: its end is within [point - 240, point + 480] (G4's window)
 _GAP_EXPECT = {"initiative": ("speak", INITIATE), "continuation": ("continue", CONTINUE)}
@@ -42,11 +42,20 @@ def listening_labels(n_ticks: int, lead_ms: float, end_ms: float | None, reply: 
     return y
 
 
-def gap_labels(n_ticks: int, silence_from_ms: float, expect: str, natural_after_s: float | None, kind: str) -> list[int]:
-    """WAIT everywhere, except INITIATE / CONTINUE from the first tick that ends at or after silence_from + natural_after_s."""
+def gap_labels(n_ticks: int, silence_from_ms: float, expect: str, natural_after_s: float | None, kind: str, user_onset_ms: float | None = None) -> list[int]:
+    """WAIT everywhere, except INITIATE / CONTINUE from the first tick that ends at or after silence_from + natural_after_s.
+
+    A row where the user starts to talk inside the gap (`user_onset_ms`, the value the synthesizer put the voice at) is USER from the
+    first tick that ends at or after that time to the end. Such a row has nothing to speak up about (`expect` is stay)."""
     if kind not in _GAP_EXPECT:
         raise ValueError(f"unknown gap kind {kind!r}")
     speak_word, out = _GAP_EXPECT[kind]
+    if user_onset_ms is not None:
+        if expect != "stay":
+            raise ValueError("a row where the user starts to talk has nothing to speak up about: expect must be 'stay'")
+        if not (0.0 < user_onset_ms <= n_ticks * TICK_MS and user_onset_ms >= silence_from_ms):
+            raise ValueError(f"user_onset_ms {user_onset_ms} is outside the row ({silence_from_ms}..{n_ticks * TICK_MS} ms)")
+        return [USER if (n + 1) * TICK_MS >= user_onset_ms else WAIT for n in range(n_ticks)]
     if expect == "stay":
         return [WAIT] * n_ticks
     if expect != speak_word:
@@ -70,7 +79,7 @@ def row_labels(row: dict) -> list[int]:
     if head == "listening":
         return listening_labels(row["n_ticks"], row["lead_ms"], row["end_ms"], row["reply"], row.get("bc_ms") or [])
     if head == "gap":
-        return gap_labels(row["n_ticks"], row["silence_from_ms"], row["expect"], row.get("natural_after_s"), row["gap_kind"])
+        return gap_labels(row["n_ticks"], row["silence_from_ms"], row["expect"], row.get("natural_after_s"), row["gap_kind"], row.get("user_onset_ms"))
     if head == "playing":
         return M.labels_playing(row["n_ticks"], row["lead_ms"], row["label_kind"], row.get("shift_ticks", 0))
     raise ValueError(f"unknown head {head!r}")
@@ -83,7 +92,7 @@ def gap_labels_for_row(row: dict) -> list[int]:
     if head == "listening":
         return [WAIT] * int(row["n_ticks"])
     if head == "gap":
-        return gap_labels(row["n_ticks"], row["silence_from_ms"], row["expect"], row.get("natural_after_s"), row["gap_kind"])
+        return gap_labels(row["n_ticks"], row["silence_from_ms"], row["expect"], row.get("natural_after_s"), row["gap_kind"], row.get("user_onset_ms"))
     raise ValueError(f"the gap head is not trained on {head!r} rows")
 
 
