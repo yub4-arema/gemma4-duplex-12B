@@ -5,6 +5,8 @@
 The session is the product's (the same KV layout, system prompt, comfort floor). A recording probe stands in for the
 head: it keeps what the head would read, `pool6_mean_last` = [mean of the tick's frames, last frame], as float16.
 Decisions are forced to LISTEN so that the clip is heard to its end. Output: <out_prefix>_w<worker>.npz, id -> [ticks, 7680].
+`--state gap`: the history turns are laid out and `enter_gap()` is called before the clip (a reply that finished playing; the clip is the room
+and then, maybe, the user starting to talk). The gap head's tick is recorded.
 `--state playing` (G7): the session is put into the playing state first (the history turns are laid out as the runtime does,
 the last AI turn is the reply being played, as `scripts/rail_run.py prime_eval` does), then the clip is the user's microphone.
 """
@@ -25,7 +27,7 @@ sys.path.insert(0, str(ROOT / "v091" / "src"))
 
 from tofu_duplex import audio_dsp as dsp  # noqa: E402
 from tofu_duplex.llama_engine import EngineConfig, Gemma4AudioEngine  # noqa: E402
-from tofu_duplex.protocol import ACT_IDLE, ACT_LISTEN, ACT_SPEAK, ACT_YIELD, AUDIO_FRAME_SAMPLES, EVT_LISTENING, HistoryTurn  # noqa: E402
+from tofu_duplex.protocol import ACT_CONTINUE, ACT_IDLE, ACT_INITIATE, ACT_LISTEN, ACT_WAIT, ACT_SPEAK, ACT_YIELD, AUDIO_FRAME_SAMPLES, EVT_LISTENING, HistoryTurn  # noqa: E402
 from tofu_duplex.protocol import DEFAULT_TALK_PROMPT  # noqa: E402
 from tofu_duplex.session import DuplexSession, SessionConfig  # noqa: E402
 
@@ -48,7 +50,7 @@ class Recorder:
         e = np.asarray(emb_frames, dtype=np.float32)
         if state_name == self.state:
             self.ticks.append(np.concatenate([e.mean(0), e[-1]]).astype(np.float16))
-        return {ACT_IDLE: 0.0, ACT_LISTEN: 0.0, ACT_SPEAK: 0.0, ACT_YIELD: 0.0}
+        return {ACT_IDLE: 0.0, ACT_LISTEN: 0.0, ACT_SPEAK: 0.0, ACT_YIELD: 0.0, ACT_WAIT: 0.0, ACT_INITIATE: -9.0, ACT_CONTINUE: -9.0}  # the gap's keys too (`--state gap`)
 
 
 def load_pcm(path: Path, seed: int) -> np.ndarray:
@@ -111,7 +113,7 @@ def main() -> None:
     ap.add_argument("--model", required=True)
     ap.add_argument("--mmproj", required=True)
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--state", choices=["listening", "playing"], default="listening", help="the state the session is in while the clip is heard (G7: playing)")
+    ap.add_argument("--state", choices=["listening", "playing", "gap"], default="listening", help="the state the session is in while the clip is heard (G7: playing)")
     ap.add_argument("--root", type=Path, default=ROOT, help="folder that holds the audio paths of the manifest")
     args = ap.parse_args()
     rows = [json.loads(l) for l in args.manifest.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -126,6 +128,8 @@ def main() -> None:
             history = [HistoryTurn(user_text=u, ai_text=a, evt_id=EVT_LISTENING) for u, a in r["history"]]
             sess = DuplexSession(engine, system_text=r["system"] or DEFAULT_TALK_PROMPT, history=history, cfg=SessionConfig(), seed=done, probe=rec)
             sess.start()
+            if args.state == "gap":
+                sess.enter_gap()
         rec.ticks.clear()
         pcm = load_pcm(args.root / r["audio"], 4000 + done)
         n = r["n_ticks"]
