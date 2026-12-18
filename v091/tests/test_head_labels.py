@@ -52,7 +52,7 @@ def test_signatures_are_script_values_and_timeline_only():
     want = {
         "bc_points_ms": ["segments", "seg_end_ms"],
         "listening_labels": ["n_ticks", "lead_ms", "end_ms", "reply", "bc_ms"],
-        "gap_labels": ["n_ticks", "silence_from_ms", "expect", "natural_after_s", "kind"],
+        "gap_labels": ["n_ticks", "silence_from_ms", "expect", "natural_after_s", "kind", "user_onset_ms"],  # user_onset_ms は場面の値（合成の話し始め）
         "onset_ms": ["seg_start_ms", "onset_seg"],
     }
     for name, params in want.items():

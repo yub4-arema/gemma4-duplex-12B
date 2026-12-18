@@ -275,7 +275,7 @@ def _kw(call: ast.Call, key: str):
 @pytest.mark.parametrize("file,flag,choices,default", [
     ("manifest.py", "--head", ["listening", "playing"], "listening"),
     ("fit.py", "--head", ["listening", "playing"], "listening"),
-    ("extract.py", "--state", ["listening", "playing"], "listening"),
+    ("extract.py", "--state", ["listening", "playing", "gap"], "listening"),
 ])
 def test_playing_options_exist_and_default_to_the_old_behaviour(file, flag, choices, default):
     opts = _options(HEAD / file)

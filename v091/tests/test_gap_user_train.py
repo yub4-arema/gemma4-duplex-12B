@@ -3,7 +3,8 @@
 決めた名前（変えるなら先に test に連絡）:
   manifest_all.USER = 3
   manifest_all.gap_labels(n_ticks, silence_from_ms, expect, natural_after_s, kind, user_onset_ms=None)
-      user_onset_ms 以降（その時刻を含む tick から）の tick が USER。それ以前は今までのラベル。
+      user_onset_ms を含む tick から USER_LABEL_TICKS (= 3) tick だけが USER（範囲の終わりで打ち切り）。その後ろは manifest_all.IGNORE (= -100、損失から外す)。
+      それ以前は今までのラベル。tick 数は場面の値（合成の onset）から数える。時間のしきい値では決めない（G3）。
       user_onset_ms は場面の値（合成の時の話し始め）だけから来る。沈黙の長さ・音量・経過時間では決めない（G3）。
   fit_all.require_taught_outputs(state, counts) -> None   その状態の出力のどれかの正例が 0 件なら ValueError（クラス名を含める）。
   fit_all.replay_gap(...) の戻りに user_hit・user_early・user_false を足す。USER_FALSE_MAX = 0.05。
@@ -52,12 +53,23 @@ def test_gap_labels_without_user_onset_are_unchanged():
 
 
 @pytest.mark.parametrize("kind", ["initiative", "continuation"])
-def test_user_is_every_tick_from_the_onset_and_wait_before(kind):
+def test_user_is_three_ticks_from_the_onset_then_ignored_and_wait_before(kind):
     ma = mod("manifest_all")
+    assert ma.USER_LABEL_TICKS == 3 and ma.IGNORE == -100
     y = ma.gap_labels(30, 0.0, "stay", None, kind, user_onset_ms=2000.0)
     first = next(n for n in range(30) if (n + 1) * TICK >= 2000.0)  # 他の出力と同じ「tick の終わりが時刻以降」
-    assert y == [0] * first + [ma.USER] * (30 - first) and first == 8
+    assert first == 8
+    assert y == [0] * first + [ma.USER] * 3 + [ma.IGNORE] * (30 - first - 3)
     assert ma.gap_labels(30, 0.0, "stay", None, kind, user_onset_ms=2000.0 + TICK)[first] == 0  # 次の tick へ動けば 1 tick 遅れる
+
+
+def test_user_ticks_are_cut_at_the_end_of_the_row_and_the_count_does_not_follow_silence_length():
+    ma = mod("manifest_all")
+    y = ma.gap_labels(10, 0.0, "stay", None, "initiative", user_onset_ms=9 * TICK)  # onset が最後の 2 tick（8, 9）より後ろ
+    assert y == [0] * 8 + [ma.USER] * 2 and ma.IGNORE not in y
+    a = ma.gap_labels(40, 0.0, "stay", None, "initiative", user_onset_ms=2000.0)
+    b = ma.gap_labels(40, 1000.0, "stay", None, "initiative", user_onset_ms=2000.0)  # 沈黙の長さが違っても 3 tick
+    assert a.count(ma.USER) == b.count(ma.USER) == 3 and a == b
 
 
 def test_user_label_follows_the_scene_value_only():
@@ -65,6 +77,7 @@ def test_user_label_follows_the_scene_value_only():
     a = ma.gap_labels(30, 500.0, "stay", None, "initiative", user_onset_ms=3000.0)
     b = ma.gap_labels(30, 1500.0, "stay", None, "initiative", user_onset_ms=3000.0)  # 沈黙の始まりが違っても USER の位置は同じ
     assert [n for n, v in enumerate(a) if v == 3] == [n for n, v in enumerate(b) if v == 3]
+    assert len([v for v in a if v == 3]) == 3
 
 
 @pytest.mark.parametrize("bad", [
@@ -86,6 +99,8 @@ def test_row_labels_and_gap_labels_for_row_pass_user_onset_and_listening_rows_st
     want = ma.gap_labels(30, 1000.0, "stay", None, "continuation", user_onset_ms=3000.0)
     assert ma.row_labels(gap) == want == ma.gap_labels_for_row(gap) and 3 in want
     assert ma.row_labels({**gap, "user_onset_ms": None}) == [0] * 30
+    seam = {**gap, "silence_ms": 7000.0, "prev_reply_complete": False, "text": "待って"}  # 継ぎ目の情報が行にあっても、ラベルは行の onset だけで決まる
+    assert ma.row_labels(seam) == want
     listening = {"head": "listening", "n_ticks": 40, "lead_ms": 240.0, "end_ms": 7500.0, "reply": True, "bc_ms": []}
     assert ma.gap_labels_for_row(listening) == [0] * 40
 
