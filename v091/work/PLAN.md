@@ -114,7 +114,7 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 
 ## G8 の小さな試行（聞き取りヘッドの再学習、2026-12-17）
 やったこと: `train/head/manifest.py`（学習表）→ `extract.py`（gpu02 の 8 GPU で特徴抽出、約 11 分）→ `fit.py`（gpu02 の 1 GPU で 6 メンバー × 30 エポック、約 6 分）。
-- データ（台本の新規依頼なし、すべて既存の実コーパスの読み取り）: v091_prev の話 716・短い一言 313（返事 219・待つ 94）の train と、v09 の短い発話 1,500（話し終わり 600・文の途中 600・無音 300）。検証は v091_prev の val（話 84・短い一言 40）と v09 の 1 割。rail/data の評価と同じ話者（21 人）・文（775）・音声は除いた（表の生成時に SHA-256 も照合）。表は `work/head_manifest.jsonl`、監査は `work/head_manifest_audit.txt`。
+- データ（台本の新規依頼なし、すべて既存の実コーパスの読み取り）: v091_prev の話 716・短い一言 313（返事 219・待つ 94）の train と、v09 の短い発話 1,500（話し終わり 600・文の途中 600・無音 300）。検証は v091_prev の val（話 84・短い一言 40）と v09 の 1 割。rail/data の評価と同じ話者（20 人。当時の 21 は ambient を含む数え方の誤記）・文（775）・音声は除いた（表の生成時に SHA-256 も照合）。表は `work/head_manifest.jsonl`、監査は `work/head_manifest_audit.txt`。
 - ラベル: 時間軸だけから決める。話し始めの前は IDLE、話している間は LISTEN、返事すべき clip は話し終わり + 遅れ（`--delay-ms`）以降の tick が SPEAK。文の途中・言いかけの clip は SPEAK なし。
 - 監査: 文の重複率 16%（v09 の短文に同じ文がある）、先頭 4 文字の最頻出は短い一言で 1.6〜7.5%・話で 0.6%、返事 clip のうち SPEAK の tick を持てないもの 29（clip の末尾の無音が短い）。台本は Gemini Task の実文で、機械テンプレの混入は抜き取り 24 件で見ていない。`audit_dataset.py` は v09 の duplex_v1 の置き場と形に固定されていて、この表（別形式）を読めないため使えなかった。重複率・定型・抜き取りは `manifest.py` に自前で入れた。test 担当に、表の形式（jsonl: id, src, kind, audio, text, lead_ms, end_ms, reply）を読める入口を頼む。
 - 出力の選び方: 検証 clip で、セッションと同じ規則（EMA 0.7 + bias の argmax）を再生して bias を選ぶ（rail/data は選択に使っていない）。
