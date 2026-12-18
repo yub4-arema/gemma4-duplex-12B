@@ -229,7 +229,7 @@ def test_wait_in_gap_does_not_end_a_user_turn_or_drop_heard_speech():
     pos = sess.listening_pcm().size
     sess.step_audio(pcm("tone", seed=1))
     assert sess.listening_pcm().size == pos + STEP and not sess.history
-    assert i.WAIT not in _allowed(PR.LISTENING)
+    assert i.WAIT not in _allowed(PR.LISTENING)  # 聞き取り中の許可リストに WAIT は無い
 
 
 # ---------------------------------------------------------------- 静的な確認（固定リスト・タイマー・乱数で選ばない）
@@ -325,3 +325,133 @@ def test_tick_code_keeps_new_outputs_out_of_speak_and_inside_the_recorded_values
 
 def test_gap_state_name_is_exported():
     assert need(PR, "GAP") == GAP
+
+
+# ---------------------------------------------------------------- 決定（PLAN「統合プローブの仕様の曖昧な点の決定」）
+def test_backchannel_before_any_speech_is_idle_not_a_voice():
+    """話が聞こえる前（LISTEN を一度も出していない span）の BACKCHANNEL は IDLE に倒す。LISTEN 以降だけが相槌になる。"""
+    i = ids()
+    eng, sess = make([i.BACKCHANNEL, ACT_LISTEN, i.BACKCHANNEL])
+    first = sess.step_audio(pcm("tone", seed=0))
+    assert first.decision == ACT_IDLE and first.voice_kind is None and first.dropped_idle
+    assert sess.step_audio(pcm("tone", seed=1)).decision == ACT_LISTEN
+    third = sess.step_audio(pcm("tone", seed=2))
+    assert third.decision == i.BACKCHANNEL and third.voice_kind == "backchannel"
+
+
+@pytest.mark.parametrize("n", [2, 3])
+def test_backchannel_confirm_ticks_need_consecutive_heads(n):
+    i = ids()
+    heads = [ACT_LISTEN] + [i.BACKCHANNEL, ACT_LISTEN] + [i.BACKCHANNEL] * n
+    _, sess = make(heads, cfg=SessionConfig(backchannel_confirm_ticks=n))
+    got = [sess.step_audio(pcm("tone", seed=k)).decision for k in range(len(heads))]
+    assert got == [ACT_LISTEN] * (len(heads) - 1) + [i.BACKCHANNEL]
+
+
+@pytest.mark.parametrize("field,head,kind", [("initiate_confirm_ticks", "INITIATE", "initiative"), ("continue_confirm_ticks", "CONTINUE", "continuation")])
+def test_gap_confirm_ticks_need_consecutive_heads(field, head, kind):
+    i = ids()
+    h = getattr(i, head)
+    heads = [h, i.WAIT, h, h]
+    _, sess = make(heads, cfg=SessionConfig(**{field: 2}))
+    sess.enter_gap()
+    res = [sess.step_audio(pcm("silence", seed=k)) for k in range(4)]
+    assert [r.decision for r in res] == [i.WAIT, i.WAIT, i.WAIT, h] and res[-1].voice_kind == kind
+
+
+def test_gap_in_and_out_are_called_by_the_caller_and_only_in_the_right_state():
+    i = ids()
+    eng, sess = make([ACT_LISTEN, ACT_LISTEN])
+    with pytest.raises(RuntimeError):  # 場の空きでないときに出ようとしない
+        sess.leave_gap()
+    sess.step_audio(pcm("tone", seed=0))  # 話が閉じてヘッドが SPEAK を出さなかった場面: 呼び出し側が入る
+    sess.enter_gap()
+    assert sess.state == GAP
+    sess.leave_gap()
+    assert sess.state == PR.LISTENING and not sess.playing
+    check_kv(eng, sess) if eng.in_audio_span else None
+    # 返答の再生が終わった後でも入れる
+    eng, sess = make([ACT_SPEAK])
+    res = sess.step_audio(pcm("tone"))
+    gen = sess.generate_reply()
+    sess.enter_playing(None, res.audio_tokens_in_turn, gen.text)
+    with pytest.raises(RuntimeError):
+        sess.enter_gap()  # 再生中は入れない
+    sess.transition_playing_to_listening(gen.text, False)
+    sess.enter_gap()
+    assert sess.state == GAP
+    sess.leave_gap()
+    assert sess.state == PR.LISTENING
+
+
+def test_initiative_writes_a_sentence_and_moves_to_playing():
+    i = ids()
+    eng, sess = make([i.INITIATE], reply="そういえば、さっきの話の続きなんですけど。")
+    sess.enter_gap()
+    res = sess.step_audio(pcm("silence"))
+    assert res.decision == i.INITIATE and sess.state == GAP  # 判断だけでは状態は動かない
+    gen = sess.generate_voice(res.voice_kind)
+    assert gen.text == "そういえば、さっきの話の続きなんですけど。"
+    sess.enter_playing(user_turn_text=None, user_audio_n_tokens=None, ai_text=gen.text)
+    assert sess.state == PR.PLAYING and sess.playing and sess.history[-1].ai_text == gen.text
+    check_kv(eng, sess)
+
+
+def test_user_speech_heard_defaults_false_and_a_single_decision_probe_never_moves_the_state():
+    assert ProbeResult(ACT_IDLE, ACT_IDLE, {}).user_speech_heard is False
+    i = ids()
+    _, sess = make([ACT_LISTEN] * 5)  # 制御トークン方式: 1 つの決定しか返さない
+    sess.enter_gap()
+    for k in range(5):
+        r = sess.step_audio(pcm("loud", seed=k))
+        assert r.user_speech_heard is False and sess.state == GAP
+    assert r.decision == i.WAIT  # GAP で LISTEN は WAIT に倒れる
+
+
+class _TwoHeadProbe:
+    """場の空きと聞き取りの 2 つのヘッドを持つ台本のプローブ。tick 番号（埋め込みの先頭）で値が決まる。"""
+
+    embedding_dim = 4
+
+    def __init__(self, speech_from):
+        self.speech_from = speech_from
+        self.calls = []
+
+    def step(self, state, emb):
+        tick = int(emb[-1, 0])
+        self.calls.append((tick, state))
+        i = ids()
+        if state == GAP:
+            return {i.WAIT: 0.0, i.INITIATE: -9.0, i.CONTINUE: -9.0}
+        hot = ACT_LISTEN if tick >= self.speech_from else ACT_IDLE
+        base = {ACT_IDLE: -9.0, ACT_LISTEN: -9.0, ACT_SPEAK: -9.0, i.BACKCHANNEL: -9.0}
+        base[hot] = 0.0
+        return base
+
+    def reset_state(self, state_name=None):
+        pass
+
+
+@pytest.mark.parametrize("confirm,first_true", [(1, 2), (2, 3)])
+def test_gap_reads_the_listening_head_a_second_time_and_reports_user_speech(confirm, first_true):
+    """利用者が話し始めたかは、同じ tick の隠れ状態を聞き取りヘッドで読んで決める（VAD・音量は使わない）。
+    状態は自動では動かず、呼び出し側が user_speech_heard を見て leave_gap() を呼ぶ。"""
+    from test_head_train import TICK_SAMPLES, TickEngine
+
+    i = ids()
+    probe = _TwoHeadProbe(speech_from=2)
+    sess = __import__("tofu_duplex.session", fromlist=["DuplexSession"]).DuplexSession(
+        TickEngine(), cfg=SessionConfig(speech_onset_confirm_ticks=confirm), probe=probe)
+    sess.start()
+    sess.enter_gap()
+    import numpy as np
+
+    got = []
+    for k in range(5):
+        r = sess.step_audio(np.full(TICK_SAMPLES, (k + 1) / 200.0, dtype=np.float32))
+        got.append((r.decision, r.user_speech_heard, sess.state))
+    assert [g[1] for g in got] == [k >= first_true for k in range(5)]
+    assert all(g[0] == i.WAIT and g[2] == GAP for g in got), "ヘッドが WAIT のままなら状態は動かない"
+    assert {s for _, s in probe.calls} == {GAP, PR.LISTENING}  # 2 回読んでいる
+    sess.leave_gap()
+    assert sess.state == PR.LISTENING

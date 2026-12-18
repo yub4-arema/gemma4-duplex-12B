@@ -214,8 +214,11 @@ def test_old_three_output_bundle_still_loads(tmp_path):
     p = PR.OptionCProbe(make_bundle(tmp_path / "old", classes=old))
     assert set(p.step(PR.LISTENING, frames())) == {ACT_IDLE, ACT_LISTEN, ACT_SPEAK}
     assert set(p.step(PR.PLAYING, frames())) == {ACT_IDLE, ACT_LISTEN, ACT_YIELD}
-    with pytest.raises(ValueError):  # 場の空きのヘッドが無いのに読ませたら、黙って別の状態の値を返さない
-        p.step(need(PR, "GAP"), frames())
+    # 場の空きのヘッドが無い旧バンドルは、GAP では常に WAIT（有限の値で、WAIT が圧倒的に高い）。別の状態の値を流用しない。
+    g = p.step(need(PR, "GAP"), frames())
+    assert set(g) == {need(P, "ACT_WAIT"), need(P, "ACT_INITIATE"), need(P, "ACT_CONTINUE")}
+    assert all(np.isfinite(v) for v in g.values())
+    assert max(g, key=g.get) == need(P, "ACT_WAIT") and g[need(P, "ACT_WAIT")] - max(v for k, v in g.items() if k != need(P, "ACT_WAIT")) > 10.0
 
 
 def test_gap_head_with_wrong_classes_is_rejected(tmp_path):
@@ -228,10 +231,24 @@ def test_gap_head_with_wrong_classes_is_rejected(tmp_path):
 
 def test_session_overrides_accept_gap_bias(tmp_path):
     gap = need(PR, "GAP")
-    p = PR.OptionCProbe(make_bundle(tmp_path / "g", gap_bias={"ACT_INITIATE": -1.0}))
+    p = PR.OptionCProbe(make_bundle(
+        tmp_path / "g", gap_bias={"ACT_INITIATE": -1.0}, logit_ema_alpha_gap=0.6,
+        hysteresis={"onset_confirm_ticks": 1, "speak_confirm_ticks": 1, "yield_confirm_ticks": 1,
+                    "backchannel_confirm_ticks": 2, "initiate_confirm_ticks": 3, "continue_confirm_ticks": 4}))
     o = p.session_config_overrides()
+    assert o["logit_ema_alpha_gap"] == 0.6
+    assert (o["backchannel_confirm_ticks"], o["initiate_confirm_ticks"], o["continue_confirm_ticks"]) == (2, 3, 4)
     from tofu_duplex.session import SessionConfig
 
     SessionConfig(**o)  # 場の空きの bias を持ち込んでも SessionConfig が受け取る
     assert o["gap_bias"] == {need(P, "ACT_INITIATE"): -1.0}
     assert gap in PR.STATE_NAMES
+
+
+def test_bundle_config_without_new_hysteresis_defaults_to_one_and_reserved_class_is_gone(tmp_path):
+    p = PR.OptionCProbe(make_bundle(tmp_path / "d"))
+    from tofu_duplex.session import SessionConfig
+
+    c = SessionConfig(**p.session_config_overrides())
+    assert (c.backchannel_confirm_ticks, c.initiate_confirm_ticks, c.continue_confirm_ticks) == (1, 1, 1)
+    assert "ACT_BACKCHANNEL" not in sum((tuple(v) for v in getattr(PR, "RESERVED_CLASSES", {}).values()), ())  # 本物の出力になった
