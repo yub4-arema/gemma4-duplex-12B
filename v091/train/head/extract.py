@@ -37,15 +37,17 @@ class Recorder:
 
     embedding_dim = 3840
 
-    def __init__(self) -> None:
+    def __init__(self, state: str = "listening") -> None:
         self.ticks: list[np.ndarray] = []
+        self.state = state  # only the head of this state is recorded (the session also reads the gap head after speech was heard)
 
     def reset_state(self, state_name: str | None = None) -> None:
         pass
 
     def step(self, state_name: str, emb_frames: np.ndarray) -> dict[int, float]:
         e = np.asarray(emb_frames, dtype=np.float32)
-        self.ticks.append(np.concatenate([e.mean(0), e[-1]]).astype(np.float16))
+        if state_name == self.state:
+            self.ticks.append(np.concatenate([e.mean(0), e[-1]]).astype(np.float16))
         return {ACT_IDLE: 0.0, ACT_LISTEN: 0.0, ACT_SPEAK: 0.0, ACT_YIELD: 0.0}
 
 
@@ -117,7 +119,7 @@ def main() -> None:
     engine = Gemma4AudioEngine(EngineConfig(model_path=args.model, mmproj_path=args.mmproj, n_ctx=8192, kv_q8_0=True, swa_full=True, verify_control_tokens=False))
     store, t0 = {}, time.time()
     for done, r in enumerate(rows, 1):
-        rec = Recorder()
+        rec = Recorder(args.state)
         if args.state == "playing":
             sess = prime_playing(engine, r, rec, done, args.root)
         else:

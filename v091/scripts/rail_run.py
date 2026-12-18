@@ -248,13 +248,12 @@ def pair_turns(history: list[dict]) -> list[tuple[str, str]]:
     return out
 
 
-def stream(drv: Driver, pcm: np.ndarray, stop_on: int | None, replies: bool, chars_per_s: float, ticks: list[int], outputs: list[dict],
-           gap_from_ms: float | None = None) -> None:
+def stream(drv: Driver, pcm: np.ndarray, stop_on: int | None, replies: bool, chars_per_s: float, ticks: list[int], outputs: list[dict]) -> None:
     """Feed the clip tick by tick. A SPEAK starts a reply (played for its estimated length, a YIELD or the end of it ends it).
 
-    The runner stands in for the client in telling the session that nobody is talking (`enter_gap`): when a reply (or any
-    voice) has finished playing, and from `gap_from_ms` (the scene's own silence starts there). What the model does in the
-    gap is its own: a WAIT, an INITIATE or a CONTINUE, and `user_speech_heard` (the listening head) ends the gap."""
+    The runner stands in for the client in telling the session that a reply (or any voice) has finished playing: it calls
+    `enter_gap` then, and only then. After a user's turn nobody enters the gap: the session's listening state reads the gap
+    head itself and an INITIATE comes out of the head. In the gap, `user_speech_heard` (the listening head) ends it."""
     s = drv.s
     play_until = None
     spoken_full = ""
@@ -264,8 +263,6 @@ def stream(drv: Driver, pcm: np.ndarray, stop_on: int | None, replies: bool, cha
         if s.playing and play_until is not None and t > play_until:
             drv.stop_playback(spoken_full, by_yield=False)
             play_until = None
-            s.enter_gap()
-        elif gap_from_ms is not None and t > gap_from_ms and s.state == "listening":
             s.enter_gap()
         was_playing = s.playing
         res = drv.step(ch)
@@ -415,10 +412,11 @@ def run_scenes(kind: str):
             sess = text_scene(rig, DEFAULT_TALK_PROMPT, pair_turns(r["history"]), playing_last=False)
             ticks: list[int] = []
             outs: list[dict] = []
-            # A scene that ends on the model's own words (a continuation scene, or the model spoke last) starts in the gap;
-            # one that ends on the user's utterance enters it where the scene's own silence starts.
-            gap_from = 0.0 if kind == "continuation" or r.get("last_role") == "model" else float(r["silence_from_ms"])
-            stream(Driver(sess, True), load_pcm(wav, 6000 + idx), None, True, args.chars_per_s, ticks, outs, gap_from_ms=gap_from)
+            # A scene that ends on the model's own words (a continuation scene, or the model spoke last) starts after that
+            # reply finished playing: the gap. One that ends on the user's utterance stays listening; the head decides.
+            if kind == "continuation" or r.get("last_role") == "model":
+                sess.enter_gap()
+            stream(Driver(sess, True), load_pcm(wav, 6000 + idx), None, True, args.chars_per_s, ticks, outs)
             emit(r["id"], sha_file(wav), r["audio_sha256"], ticks, outs)
 
     return run

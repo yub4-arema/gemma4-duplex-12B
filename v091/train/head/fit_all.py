@@ -98,6 +98,9 @@ def load_rows(tables: list[str], torch, shift_ticks: int = 1):
             if r["head"] == "playing":
                 r.setdefault("shift_ticks", shift_ticks)  # y1: the first YIELD tick is one tick after the one that holds the onset
             items.append((r, x, torch.tensor(MA.row_labels(r), dtype=torch.long)))
+            if r["head"] == "listening":  # the gap head is read in the listening state too: the same features, all-WAIT labels
+                items.append(({**r, "head": "gap", "gap_kind": None, "expect": "stay", "src_head": "listening"}, x,
+                              torch.tensor(MA.gap_labels_for_row(r), dtype=torch.long)))
     return items
 
 
@@ -173,7 +176,7 @@ def replay_gap(val, lps, alpha, bias, confirm):
     hit = hit_n = false = false_n = early = 0
     for (r, x, y), lp in zip(val, lps):
         d = decide(lp, alpha, bias, confirm)
-        which = 1 if r["gap_kind"] == "initiative" else 2
+        which = 2 if r["gap_kind"] == "continuation" else 1  # a listening row (no gap_kind) is read for INITIATE only
         first = np.flatnonzero(d == which)
         if r["expect"] == "stay":
             false_n += 1

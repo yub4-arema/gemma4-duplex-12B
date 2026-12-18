@@ -76,6 +76,17 @@ def row_labels(row: dict) -> list[int]:
     raise ValueError(f"unknown head {head!r}")
 
 
+def gap_labels_for_row(row: dict) -> list[int]:
+    """Per-tick labels of the gap head. The gap head is also read in the listening state after speech was heard, so every listening
+    row (a talk, a short reply, a trailing-off clip) is all WAIT: nothing there is a time to speak up. A gap row has its own labels."""
+    head = row.get("head")
+    if head == "listening":
+        return [WAIT] * int(row["n_ticks"])
+    if head == "gap":
+        return gap_labels(row["n_ticks"], row["silence_from_ms"], row["expect"], row.get("natural_after_s"), row["gap_kind"])
+    raise ValueError(f"the gap head is not trained on {head!r} rows")
+
+
 def drop_eval_overlap(rows: list[dict], speakers: set[str] | None = None, hashes: set[str] | None = None) -> list[dict]:
     """Rows without a speaker, an audio file or a content 8-gram that rail/data uses (default: the audit's own index)."""
     sys.path.insert(0, str(M.V091 / "scripts"))
