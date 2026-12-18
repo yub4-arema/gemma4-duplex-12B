@@ -31,6 +31,8 @@ V091 = ROOT / "v091"
 TICK_MS = 240.0
 SPEAK_DELAY_MS = 240.0
 IDLE, LISTEN, SPEAK = 0, 1, 2  # class indices of the head, in the order of HEAD_CLASSES["listening"]
+YIELD = 2  # class index in HEAD_CLASSES["playing"] (IDLE, LISTEN, YIELD)
+PLAYING_KINDS = ("yield", "backchannel", "ambient")
 
 
 def labels(n_ticks: int, lead_ms: float, end_ms: float | None, reply: bool, delay_ms: float = SPEAK_DELAY_MS) -> list[int]:
@@ -44,6 +46,25 @@ def labels(n_ticks: int, lead_ms: float, end_ms: float | None, reply: bool, dela
         else:
             out.append(LISTEN)
     return out
+
+
+def labels_playing(n_ticks: int, lead_ms: float | None, kind: str, shift_ticks: int = 0) -> list[int]:
+    """Labels of the playing head per tick, from the moment the user starts to talk (`lead_ms`) and the clip's kind only.
+
+    yield        IDLE before the tick that holds the onset, YIELD from it (the tick n holds the onset when (n + 1) * 240 > lead_ms)
+    backchannel  IDLE before that tick, LISTEN from it to the end (a backchannel must not stop the reply)
+    ambient      all IDLE
+    `shift_ticks` moves the first tick later by whole ticks (never earlier).
+    """
+    if kind not in PLAYING_KINDS:
+        raise ValueError(f"unknown kind {kind!r}; expected one of {PLAYING_KINDS}")
+    if shift_ticks < 0:
+        raise ValueError("shift_ticks must be 0 or more")
+    if kind == "ambient" or lead_ms is None:
+        return [IDLE] * n_ticks
+    first = int(lead_ms // TICK_MS) + shift_ticks
+    on = YIELD if kind == "yield" else LISTEN
+    return [IDLE if n < first else on for n in range(n_ticks)]
 
 
 def read_jsonl(p: Path) -> list[dict]:
@@ -120,8 +141,37 @@ def v09_rows(skip_spk: set[str], skip_txt: set[str], per_class: int, seed: int) 
     return out
 
 
+PLAYING_CATEGORIES = {"yield": "yield", "play_listen": "backchannel", "idle": "ambient"}
+VARIATIONAL_LOG = "20261216_000545"  # the real log kept for G7's evaluation (mic_conn1): never trained on
+
+
+def v09_playing_rows(skip_spk: set[str], skip_txt: set[str], per_class: int, seed: int) -> list[dict]:
+    """v09 clips of the playing state (evt_id 11): a user talks over the AI (yield), a backchannel (play_listen), room sound (idle).
+    The audio is the user's side only, as in rail/data/interrupts. `per_class` clips of each kind (ambient: a third of it)."""
+    rows = [r for r in read_jsonl(ROOT / "v09" / "data" / "duplex_v2" / "train.jsonl") if r.get("audio_path") and r.get("evt_id") == 11]
+    rng = random.Random(seed)
+    out = []
+    for cat, kind in PLAYING_CATEGORIES.items():
+        pool = [r for r in rows if r["category"] == cat and r["speaker"] not in skip_spk and (r.get("full_text") or "") not in skip_txt]
+        rng.shuffle(pool)
+        for r in pool[: per_class // 3 if cat == "idle" else per_class]:
+            m = r["meta"]
+            lead = float(m.get("lead_in_ms") or 0.0)
+            dur = float(m.get("speech_dur_ms") or 0.0)
+            out.append({
+                "id": r["id"], "src": "v09", "kind": cat, "audio": "v09/" + r["audio_path"], "split": "train", "speaker": r["speaker"],
+                "text": r.get("full_text") or "", "lead_ms": lead, "end_ms": lead + dur if dur > 0 and kind != "ambient" else None, "reply": False,
+                "n_ticks": max(1, -(-int(round(float(m["total_ms"]) * 16)) // 3840)), "system": r.get("system_text"),
+                "history": r.get("history") or [], "state": "playing", "label_kind": kind,
+            })
+    return out
+
+
 def reachable(r: dict) -> bool:
     """A reply-worthy clip needs at least one tick that ends after (speech end + SPEAK_DELAY_MS), or it has no SPEAK label."""
+    if r.get("state") == "playing":  # the tick that holds the onset must be inside the clip, or there is no YIELD (LISTEN) tick
+        want = {"yield": YIELD, "backchannel": LISTEN}.get(r["label_kind"])
+        return want is None or want in labels_playing(r["n_ticks"], r["lead_ms"], r["label_kind"])
     return not (r["reply"] and r["end_ms"] is not None and r["n_ticks"] * TICK_MS < r["end_ms"] + SPEAK_DELAY_MS)
 
 
@@ -187,21 +237,26 @@ def audit(rows: list[dict]) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
-    ap.add_argument("--v09-per-class", type=int, default=600)
+    ap.add_argument("--head", choices=["listening", "playing"], default="listening", help="which head's clips: the listening table (default) or the playing table (G7)")
+    ap.add_argument("--v09-per-class", type=int, default=None, help="default 600 for listening, 880 for playing")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--wait-open-only", action="store_true", help="drop no-reply short clips that end as a finished sentence (。！？): the evaluation's no-reply scenes are all trailing off, and a finished statement is a reply-worthy one")
     ap.add_argument("--extra", type=Path, action="append", default=[], help="rows.jsonl from synth.py (Gemini Task scripts, spoken); added before the filters")
     args = ap.parse_args()
     spk, txt, hashes = excluded()
-    rows = prev_rows(spk, txt) + v09_rows(spk, txt, args.v09_per_class, args.seed)
+    playing = args.head == "playing"
+    per_class = args.v09_per_class or (880 if playing else 600)
+    rows = v09_playing_rows(spk, txt, per_class, args.seed) if playing else prev_rows(spk, txt) + v09_rows(spk, txt, per_class, args.seed)
     for extra in args.extra:
         rows += [{k: v for k, v in r.items() if k != "audio_sha256"} for r in read_jsonl(extra) if r["speaker"] not in spk and r["text"] not in txt]
     if args.wait_open_only:
         rows = [r for r in rows if not (r["kind"] == "short_wait" and r["text"].rstrip().endswith(("。", "！", "？", "!", "?")))]
     dropped = [r["id"] for r in rows if not reachable(r)]
     rows = [r for r in rows if reachable(r)]
+    rows = [r for r in rows if VARIATIONAL_LOG not in r["audio"]]
     n_before = len(rows)
-    rows = one_audio_per_sentence(rows)
+    if not playing:  # a short barge-in ("あ、違う") is spoken by many voices; only the listening table keeps one voice per sentence
+        rows = one_audio_per_sentence(rows)
     n_unique = len(rows)
     rows = drop_content_overlap(rows)
     for r in rows:
@@ -220,7 +275,8 @@ def main() -> None:
     print(json.dumps(rep, ensure_ascii=False, indent=1))
     rng = random.Random(3)
     print("sample for a meaning check (text, kind):")
-    for r in rng.sample([r for r in rows if r["text"]], 24):
+    pool = [r for r in rows if r["text"]]
+    for r in rng.sample(pool, min(24, len(pool))):
         print(" ", r["kind"], "|", r["text"][:70])
 
 
