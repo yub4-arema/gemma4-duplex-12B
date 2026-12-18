@@ -253,3 +253,34 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 - G5: 話しかけ 0/30、黙る場面で話しかけ 0/30、最後に話した割合の差 0。
 - G6: 続き 0/30（512 トークン切れ 0/18）、完結で続ける 0/30。
 - 読み取り: 今の src は相槌・話しかけ・続きの出力を持たないので 0 は想定どおり。G4 の奪取 10% 以下は p1 の聞き取りヘッドで既に通る。残りは新しい出力（BACKCHANNEL・INITIATE・CONTINUE）を足す作業で、テスト担当のテスト待ち。
+
+## G7 再生中ヘッドの再学習計画（2026-12-18、仕様。コードはテスト担当のテスト待ち）
+### 今の失敗の中身（コードを変えずに記録から読んだ。`rail_runs_v0_noguard/interrupts`、ガードなし、v0.9.0 のヘッド）
+- 割り込み 60 件（barge_in）: 止まる tick が見つかったのは 59 件（1 件は止まらない）。止まるまでの中央値 573 ms、分布は 269〜717 ms に 50 件、795〜1411 ms に 7 件、3461・3671 ms に 2 件。評価の話し始め（lead_in）は 304〜893 ms。変分法ログ 6 件を足すと全体 607 ms（線 600 ms）。
+- 相槌 60 件のうち 16 件で止まる（not_done。数字は未決定）。
+- 読み取り: 中央値は線の手前にあり、分布の半分が 2 tick（480 ms）+ 数十 ms。最短は 1 tick（269 ms）。onset 揃えのラベルで 1 tick（240 ms）縮められる件が増えれば中央値は 600 ms を安全に下回る見込み。長い尾（0.8 秒以上の 9 件）は件数が少ないので中央値には効きにくいが、変分法ログ 6 件の遅れが 600 ms に近づける原因なので、尾も縮めたい。
+
+### 学習表（読み取りの資産だけ。台本の到着を待たず作れる部分）
+- 元: `v09/data/duplex_v2/train.jsonl` の再生中側。yield 880（`yield_stop` と `yield_barge`、action YIELD。再生中に利用者が話し始めた音声。`meta.lead_in_ms` が話し始め）、play_listen 880（`play_bc_*`。相槌で LISTEN のまま）、idle の再生中側（環境音のみ）。履歴（`history` の `ai_text`、再生中の AI 発話）と system は clip ごとに持っている。音声は利用者の声だけの mic クリップ（AI の再生音は入らない。評価の `interrupts` も同じ形）。
+- 除外: 今の `manifest.py` の `excluded()`（rail/data と同じ話者・文・音声 SHA-256・8-gram）をそのまま使う。
+- ラベル（tick n は (n+1)×240 ms で終わる）。話し始めの時刻だけから決め、時間のしきい値で判断を決めない:
+  - 話し始め `lead_in_ms` を含む tick（`(n+1)*240 > lead_in_ms` の最初の n）から YIELD（yield クリップ）。それ以前は IDLE。
+  - 相槌クリップ: 話し始め以前は IDLE、以降は LISTEN（止まらない）。
+  - 環境音クリップ: 全 tick が IDLE。
+  - ずらす設定 `--onset-shift-ticks`（既定 0。1 にすると 1 tick 後から YIELD）を持たせ、遅れと誤停止の釣り合いを val で見る。
+- 台本が届いたら（`g7_barge`・`g7_backchannel` 各 300）足す: 利用者の言葉を学習用の声で合成し、mic クリップの先頭に、AI が `onset_seg` の区切りの前まで話す時間ぶんの環境音（1 秒 4.2 文字の見積もり。合成の時間軸であり、判断ではない）を置いて話し始めの時刻にする（評価の lead_in は 304〜893 ms なので、分布を広げるために 0.3〜6 秒を混ぜる）。YIELD / LISTEN のラベルは上と同じ規則。
+- 評価と同じ話者・文・音声は入れない。変分法ログ（mic_conn1）は評価専用で学習に使わない。
+- 件数（案）: v09 の yield 880 + play_listen 880 + idle 300 を基本表（G9 の回帰防止も兼ねる）。台本が届いたら Gemini の 600 を足す。
+
+### 道具（コードの変更が要る部分。テスト担当にまず依頼する）
+- `train/head/manifest.py`: 再生中の表を作る `--head playing` を追加。出力の行は今の形（id, src, kind, audio, split, speaker, text, lead_ms, end_ms, reply, n_ticks, system, history）に、`state: "playing"`、`label_kind: "yield" | "backchannel" | "ambient"` を足す。`labels_playing(n_ticks, lead_ms, kind, shift_ticks)` を公開関数にする（YIELD は `lead_ms` を含む tick から。IDLE=0、LISTEN=1、YIELD=2 の順は `HEAD_CLASSES["playing"]` と同じ）。reachable の確認（YIELD の tick を 1 つ以上持つか）を監査に入れる。
+- `train/head/extract.py`: `--state playing` を追加。history を載せたあと `sess.start(playing=True)`（`rail_run.py` の `prime_eval` と同じ手順で、直前の AI 発話を再生中として開く）で、`Recorder.step` が `state_name == "playing"` の特徴を保存する。聞き取りの表の `--state listening`（既定）の動きは変えない。
+- `train/head/fit.py`: `--head playing` を追加。出力 `{IDLE, LISTEN, YIELD}`、`playing.*` の重みだけを base バンドルから差し替える（聞き取りヘッドと `ACT_YIELD` の較正は残す）。bias は val の再生（`decisions` と同じ規則）で選ぶ。選ぶ指標は、(1) val の yield クリップの止まるまでの中央値、(2) 止まらない割合、(3) val の相槌クリップで YIELD が出る割合、(4) 環境音クリップで YIELD が出る割合。rail/data は選択に使わない。`yield_confirm_ticks` は 1 のまま。
+- 追加するテスト（テスト担当へ）: `labels_playing` の tick 境界（話し始めが tick の途中・ちょうど境目・クリップ末尾の外）、相槌・環境音に YIELD が出ない、`--head playing` が聞き取りの重み・較正・config を変えない、バンドルが `OptionCProbe` で読める。
+- `src/` は変えない見込み（再生中ヘッドの出力は `HEAD_CLASSES["playing"]` のまま）。
+
+### 順番
+1. テスト担当がテストを書く → 上の 3 つを実装 → 基本表を作る（GPU 不要）。
+2. 特徴抽出（gpu01-04 の全台の空きを `nvidia-smi` で見て分ける。再生中の表は約 2,000 クリップで、聞き取り表の約 3,500 クリップが 11 分だった実績から数分見込み）。使い終わったら出力と常駐を片付ける。
+3. 学習（1 本 6 分ほど。設定は `--onset-shift-ticks` 0/1、遅れの重み、シード違い）。
+4. rail_run で `interrupts`・`yield_real`・`eval_v2` を測り、G7（600 ms 以内）と G9 の割り込み検出・止まるまで・相槌の素通しが全部通るものを採る。
