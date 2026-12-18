@@ -284,3 +284,12 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 2. 特徴抽出（gpu01-04 の全台の空きを `nvidia-smi` で見て分ける。再生中の表は約 2,000 クリップで、聞き取り表の約 3,500 クリップが 11 分だった実績から数分見込み）。使い終わったら出力と常駐を片付ける。
 3. 学習（1 本 6 分ほど。設定は `--onset-shift-ticks` 0/1、遅れの重み、シード違い）。
 4. rail_run で `interrupts`・`yield_real`・`eval_v2` を測り、G7（600 ms 以内）と G9 の割り込み検出・止まるまで・相槌の素通しが全部通るものを採る。
+
+## 統合プローブの仕様の曖昧な点の決定（2026-12-18、実装前。テストとの食い違いは実装時にメインへ報告）
+テスト（`tests/test_integrated.py`・`tests/test_head_labels.py`）が決めた名前はそのまま採る: `ACT_BACKCHANNEL/WAIT/INITIATE/CONTINUE`（未使用トークン、ID は unused 番号 + 6）、`GAP_ALLOWED`（先頭が WAIT）、`probe.GAP = "gap"`、`DuplexSession.state`・`enter_gap()`、`ProbeResult.voice_kind`、`generate_voice(kind)`、`manifest_all.py` の 4 関数。
+1. **場の空き（GAP）の入り方**: 呼び出し側（server・rail_run）が `enter_gap()` を呼ぶ。入る出来事は 2 つだけ: (a) 返答の再生が最後まで終わった、(b) 利用者の話が閉じたがヘッドが SPEAK を出さなかった（話しかけない場面の G5 stay の入口）。どちらも再生・ヘッドの出力で決まる出来事で、無音の長さや時間では入らない。再生中は入れない（`RuntimeError`、テストどおり）。
+2. **GAP の出方**: 状態はヘッドの出力では動かない（テストどおり）。INITIATE / CONTINUE が出たら、本体に文を書かせて `enter_playing` へ進む（状態は PLAYING になる）。利用者が話し始めたときは、セッションが同じ tick の隠れ状態を聞き取りヘッドでも読み（2 回目の読み出し）、`ProbeResult.user_speech_heard`（聞き取りヘッドの LISTEN/SPEAK が `speech_onset_confirm_ticks` 続いたか）を返す。呼び出し側がそれを見て `leave_gap()`（新設）を呼び、状態が LISTENING に戻る。VAD・音量は使わず、判断は聞き取りヘッド。偽のプローブが 1 つの決定しか返さないテストでは `user_speech_heard` は偽のまま（状態は動かない）。
+3. **話が聞こえる前の相槌**: LISTENING で、そのスパンにまだ LISTEN を一度も出していない（`speech_seen_in_span` が偽）間の BACKCHANNEL は IDLE に倒す（聞こえていない話に相槌は打てない）。LISTEN 以降の BACKCHANNEL だけが `voice_kind="backchannel"` になり、状態は LISTENING のまま、相槌の声の再生中も聞き取りを続ける。
+4. **用語**: コード・クラス名・決定語は `INITIATE`、記録の `kind` と `voice_kind`・目標のデータ名は `initiative`（`rail/docs/run_format.md` のとおり）。対応は INITIATE → "initiative"、CONTINUE → "continuation"、BACKCHANNEL → "backchannel"、SPEAK → "reply"。
+5. **バンドル形式（統合版・分割版で共通）**: `probe_config.json` の `heads` に `listening`（IDLE/LISTEN/SPEAK/BACKCHANNEL）・`gap`（WAIT/INITIATE/CONTINUE）・`playing`（IDLE/LISTEN/YIELD）。重みは今と同じ `<状態>.<メンバー>.<層>`、較正は `gap_bias`・`logit_ema_alpha_gap` を足し、hysteresis は `backchannel_confirm_ticks`・`initiate_confirm_ticks`・`continue_confirm_ticks`（既定 1）を足す。`reserved_classes` は BACKCHANNEL が本物の出力になるので外す。出力数 3 の古いバンドルは `gap` 無しとして読め、GAP では常に WAIT（後方互換）。**統合版は、共有の幹で多目的に学習したあと、各状態のヘッドに幹の重みをコピーして書き出す**ので、実行側に統合版専用の読み込みは要らない（分割版と同じ形式で `rail_run` に並べられる）。
+6. **ラベルの関数**（`manifest_all.py`、テストが名前と引数を決めた）: `bc_points_ms`（`bc: true` の区切りの終わり）、`listening_labels`（反応点の前 240 ms〜後 480 ms の tick が BACKCHANNEL、話し終わり + 遅れ以降が SPEAK）、`gap_labels`（`natural_after_s` 以降が INITIATE / CONTINUE、stay は全 tick WAIT）、`onset_ms`、`drop_eval_overlap`。
