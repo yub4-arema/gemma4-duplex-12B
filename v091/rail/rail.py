@@ -663,9 +663,35 @@ def check_all(rail, st):
     check_goals(rail, st, [g for g in st["goals"] if "check" in g])
 
 
+PREMISE_HEAD = (
+    "# 運用前提\n\n"
+    "<!-- 開発者からの運用前提（使える計算資源、サブエージェントの分け方、触ってはいけない場所など）。\n"
+    "     AGENTS.md や計画メモ・AI のメモリと食い違う場合は、このファイルを正とする。\n"
+    "     承認の後は、人間の承認なしに変えられない。空のままでよい。 -->\n"
+)
+
+
+def premise_text(rail):
+    """rail/PREMISE.md から、ひな形の注釈と見出しを除いた本文を返す。空なら ""。"""
+    p = rail.root / "rail/PREMISE.md"
+    if not p.is_file():
+        return ""
+    try:
+        text = p.read_text("utf-8-sig")
+    except OSError:
+        return ""
+    body = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    lines = [x for x in body.splitlines() if x.strip() and x.strip() != "# 運用前提"]
+    return "\n".join(lines).strip()
+
+
+def premise_note(rail):
+    return "\n※ 運用前提あり: rail/PREMISE.md（未読なら確認。AGENTS.md やメモより優先）" if premise_text(rail) else ""
+
+
 def cmd_status(rail, a):
     st = rail.state()
-    print(view(rail, st).text())
+    print(view(rail, st).text() + premise_note(rail))
     bad = rail.problems(st)
     if bad:
         raise Refuse("\n" + violation_text(bad), 3)
@@ -675,7 +701,7 @@ def cmd_check(rail, a):
     st = rail.state()
     check_all(rail, st)
     v = view(rail, st)
-    print("\n" + v.text())
+    print("\n" + v.text() + premise_note(rail))
     if any(v.status(g) != ACHIEVED for g in st["goals"]):
         raise SystemExit(1)
 
@@ -692,6 +718,8 @@ def cmd_ask(rail, a):
     can = v.open_goals()
     print(f"{qid} を残しました。{a.goal} は「{v.status(v.goal(a.goal))}」です。")
     print(f"待たずに進められる目標: {'、'.join(can)}" if can else "ほかに進められる目標はありません。ここで止まってください。")
+    if note := premise_note(rail):
+        print(note.lstrip("\n"))
 
 
 def cmd_review(rail, a):
@@ -704,6 +732,8 @@ def cmd_review(rail, a):
         raise Refuse("検査に合格していないので、まだ確認は頼めません。", 1)
     rail.record("review", goal=a.goal, goal_hash=digest(goal), text=a.text)
     print(f"確認の依頼を残しました。{a.goal} は「{view(rail, st).status(goal)}」です。")
+    if note := premise_note(rail):
+        print(note.lstrip("\n"))
 
 
 def cmd_restore(rail, a):
@@ -765,7 +795,8 @@ def cmd_loop(rail, a):
         if not go:
             break
         print(f"\n--- {n}/{a.rounds} 回目 ---", flush=True)
-        prompt = f"rail/RULES.md を読み、進められる目標の研究を続けてください。今の状態:\n\n{text}\n"
+        read = "rail/RULES.md と rail/PREMISE.md を読み" if premise_text(rail) else "rail/RULES.md を読み"
+        prompt = f"{read}、進められる目標の研究を続けてください。今の状態:\n\n{text}{premise_note(rail)}\n"
         if a.say:
             prompt += f"\n人間からの指示: {a.say}\n"
         given = any("{status}" in x for x in cmd)
@@ -831,20 +862,6 @@ def cmd_approve(rail, a):
                      "目標に届いたかを確かめられていないので、検査コードを直してください。")
     rail.keep(files)
 
-    before = old["files"] if old else {}
-    if old:
-        print("\n== 前の承認との違い ==")
-    else:
-        size = sum((rail.root / r).stat().st_size for r in files)
-        print(f"\n== 最初の承認 ==\nrail/ の {len(files)} ファイル（{size:,} バイト）を守ります。控えは {rail.home} に取りました。")
-    for rel in sorted(before.keys() | files.keys()):
-        was, is_ = before.get(rel), files.get(rel)
-        if was == is_:
-            continue
-        print(f"{'変更' if was and is_ else '追加' if is_ else '削除'}: {rel}")
-        if (old and is_) or rel.startswith("rail/checks/"):
-            show_text(rail, was, is_)
-
     print("\n== 目標 ==")
     for g in goals:
         show_goal(g)
@@ -858,6 +875,20 @@ def cmd_approve(rail, a):
     for g in old["goals"] if old else []:
         if g["id"] not in [x["id"] for x in goals]:
             print(f"\n■ なくなる目標: {g['id']} {g['goal']}")
+    before = old["files"] if old else {}
+    if old:
+        print("\n== 前の承認との違い ==")
+    else:
+        size = sum((rail.root / r).stat().st_size for r in files)
+        print(f"\n== 最初の承認 ==\nrail/ の {len(files)} ファイル（{size:,} バイト）を守ります。控えは {rail.home} に取りました。")
+    for rel in sorted(before.keys() | files.keys()):
+        was, is_ = before.get(rel), files.get(rel)
+        if was == is_:
+            continue
+        print(f"{'変更' if was and is_ else '追加' if is_ else '削除'}: {rel}")
+        if (old and is_) or rel.startswith("rail/checks/") or (rel == "rail/PREMISE.md" and premise_text(rail)):
+            show_text(rail, was, is_)
+
     print("\n== 承認の前に見ること ==\n"
           "1. 「これは違う」の例が、この検査で不合格になるか（検査コードの間違いで落ちているだけではないか）\n"
           "2. 点数を検査コードが自分で測っているか。rail/ の外に書かれた点数や合否を信じていないか\n"
