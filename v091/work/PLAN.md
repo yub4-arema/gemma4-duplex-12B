@@ -50,7 +50,7 @@
 - 会話 40 組を v0.9.0 と v0.9.1 で録音して、Gemini に伏せて聴かせる。runner の対象外（blind_listen は後回し）。録音は TTS・再生の実機側が要る。
 
 ## 実行の道具（今回できたもの）
-- `v091/scripts/rail_run.py <kind>`: eval_v2・talks_test・yield_real・interrupts・initiative・continuation を流して `work/rail_runs/<kind>/` に run.json と clips.jsonl を書く。1 台のローカル GPU（RTX 5070 Ti）で、全部で約 25 分。重い学習は gpu02（GPU 10 台まで）。
+- `v091/scripts/rail_run.py <kind>`: eval_v2・talks_test・yield_real・interrupts・initiative・continuation を流して `work/rail_runs/<kind>/` に run.json と clips.jsonl を書く。1 台のローカル GPU（RTX 5070 Ti）で、全部で約 25 分。重い学習は gpu01-04（GPU 10 台まで）。
 - 判断はセッション（ヘッド）の出力そのまま。ランナーは音声を 240 ms ずつ入れ、サーバーと同じようにガード・返答・再生・停止を持ち回る。返答の再生時間は TTS を動かさず「1 秒 4.2 文字」で見積もる（run.json に記録）。返答の生成待ち時間はクリップの時間に足さない。
 - 新しい出力（相槌・話しかけ・続き）が入ったら、`rail_run.py` の `output_kind` が session の結果から種類を読む 1 か所になる。
 
