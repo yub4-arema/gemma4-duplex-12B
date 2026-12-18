@@ -355,3 +355,23 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
   - `g7`: `{"by_onset_ms": [{"range": "<500", "n", "median_stop_ms"}, {"range": "500-800", ...}, {"range": ">=800", ...}]}`。
   - `bundle`, `bundle_sha256`（run.json から）。
 - 判断（偏りを覚えたか）は人間が表を見て決める。しきい値は置かない。
+
+## gap に入る契機をヘッドの出力にする（仕様。2026-12-18、メインの指示。テスト担当のテストのあとで実装）
+- 目標の根拠: G3「判断は、すべてモデルの出力（本体か、本体の隠れ状態を読むヘッド）から出ている」。無音の長さ（`silence_from_ms` のような経過時間）で gap に入る今の rail_run は G3 に当たるので直す。評価の 10 秒の無音は場面として流す音声なので問題ない。
+- 入り方は 2 つだけにする。どちらもヘッドの出力か、再生の終わりという出来事で、時間は見ない。
+  1. **利用者の番のあと**（G5、`last_role=user`）: 聞き取り状態で、このスパンに LISTEN を 1 回でも聞いたあと、毎 tick、聞き取りヘッドと**同じ隠れ状態を gap ヘッドでも読む**（`user_speech_heard` の 2 度読みと同じ作り）。聞き取りヘッドの判断が SPEAK なら SPEAK が勝つ。そうでなく gap ヘッドの判断が `INITIATE` で `initiate_confirm_ticks` 続いたら、その tick に「話しかける」を返す（`voice_kind="initiative"`）。この状態で gap ヘッドの `CONTINUE` は無視する（続きは自分の話が途中で終わったあとにだけ意味がある）。LISTEN を一度も聞く前は gap ヘッドを読まない（環境音で話しかけない）。
+  2. **自分の返答の再生が終わったあと**（G6・G5 の `last_role=model`）: 再生が終わったという出来事で `enter_gap()`（今ある）に入る。以降は gap ヘッドの 3 出力（WAIT / INITIATE / CONTINUE）を読む。呼び手は再生の終わりだけで呼び、無音の長さは見ない。
+- `leave_gap` の条件（`user_speech_heard`）は今のまま。
+- rail_run: `last_role=user` の場面は、聞き取り状態のまま利用者の音声と 10 秒の無音を流し、INITIATE が返ったら話しかける。`silence_from_ms` で `enter_gap()` を呼ぶ処理は消す。`last_role=model` と continuation は、履歴の最後の返答を再生し終えた状態から始めて t=0 で `enter_gap()`（再生の終わりの出来事）。
+- 学習: gap ヘッドは聞き取り状態の隠れ状態でも使うので、**聞き取り状態の行すべてに gap のラベルを付ける**。g4・g8（decl・wait）は全 tick `WAIT`（話の途中・言いかけ・返事すべき一言で話しかけない）。g5 の `last_role=user` は今の `gap_labels`（`expect` と `natural_after_s`）。特徴は聞き取り状態で抽出済み（`work/all/feats_listen`、`feats_old`）なので、再抽出は要らない。`manifest_all.row_labels` に、行の `head` とは別に gap ラベルを返す関数（案: `gap_labels_for_row(row)`、聞き取りの行は全 tick WAIT、gap の行は今の `gap_labels`）を足し、`fit_all` は gap ヘッドを聞き取り・gap の両方の行で学習する。
+- テストの案（テスト担当へ。先に書く）:
+  - 聞き取り状態で、LISTEN のあとに gap ヘッドが INITIATE を `initiate_confirm_ticks` 回続けたら話しかける（`enter_gap()` なし、経過時間を引数に取らない）。confirm 未満では出ない。
+  - LISTEN を聞く前の INITIATE は無視する。聞き取りヘッドが SPEAK の tick は SPEAK が勝つ。この状態の CONTINUE は無視する。
+  - `enter_gap()` を呼んだあとの 3 出力は今のまま。再生が終わるまで `enter_gap()` は RuntimeError。
+  - AST: `rail_run.py` と `session.py` に `silence_from_ms` と経過時間の比較で `enter_gap` を呼ぶ処理がない。本体の隠れ状態を読むヘッドの出力以外から話しかける分岐がない（G3 の検査 `rail/checks/g3_no_vad.py` も通る）。
+  - 結合 FSM（ListeningGuard・server 層を含む）: 利用者の番のあとの INITIATE が、KV・`audio_tokens` の巻き戻しや P0-4 の非破棄と矛盾しない。
+- 注意: 今回の b_split・b_unified は、この契機で測っていない（rail_run が `silence_from_ms` で入った）。G5・G6 の数字は、直したあとに取り直す。
+
+## 追加の台本依頼（2026-12-18、メインの指示。作成済み。zip は `work/gemini_task/tofu_v091_more_request.zip`、git 外）
+- 4 点: (1) G5 の stay「考えながら話し、model が質問で返した」200 件（合図語なし・最後の model 発話が質問 70% 以上）、(2) G5 の speak「待」を含む 120 件（natural_after_s を 3 区間に 2 割以上ずつ、質問で終わらない半数以上）、(3) 評価と同じ話し方の長い話 300 件（kind 5 種を各 15〜25%、130〜180 字、3〜4 文、1 文 35 字以上、読点 0.012〜0.028/字、6〜9 区切り）、(4) G7 の onset_seg を散らした割り込み 200・相槌 200（6〜9 区切り、onset 1〜len−2、どの値も 25% 以下、1〜4 は 8% 以上、5 以上は 15% 以上）。
+- 検査機 `train/gemini_task/check_more.py`（`check_all.py` の部品を使う）が見るもの: 評価・既存台本との 8 文字の重なり（評価と、受け取り済みの台本のハッシュ）、重複、書き出し・終わりの偏り、合図語（待・静か・黙・見守・席を外・集中）と質問終わりの偏り、last_role の割合、話し方（文の長さ・読点・kind）、onset の散らばり。長い話の評価の話し方は、評価の長い話 94 本の字数・文数・読点密度・kind（story/feeling/flat/explain/think 各約 2 割）の集計から決めた（文面は依頼に入れていない）。
