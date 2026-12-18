@@ -17,7 +17,7 @@ def member_weights(rng, prefix, blocks=1, n_out=3):
     w = lambda *s: rng.standard_normal(s).astype(np.float32) * 0.3
     return {
         f"{prefix}.body.0.weight": w(H, D * blocks), f"{prefix}.body.0.bias": w(H),
-        f"{prefix}.body.1.weight": np.ones(H, np.float32), f"{prefix}.body.1.bias": np.zeros(H, np.float32),
+        f"{prefix}.body.1.weight": 1.0 + w(H), f"{prefix}.body.1.bias": w(H),  # 乱数（状態・種ごとに違う値。入れ替えの検査が定数に隠れない）
         f"{prefix}.head.0.weight": w(H1, H), f"{prefix}.head.0.bias": w(H1),
         f"{prefix}.head.2.weight": w(n_out, H1), f"{prefix}.head.2.bias": w(n_out),
     }

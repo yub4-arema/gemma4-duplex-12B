@@ -13,7 +13,8 @@ def tok(text, add_special=False, parse_special=False):
 
 
 def test_control_ids_are_distinct_and_decisions_consistent():
-    ids = [P.ACT_IDLE, P.EVT_LISTENING, P.EVT_PLAYING, P.ACT_SPEAK, P.ACT_LISTEN, P.ACT_YIELD]
+    ids = [P.ACT_IDLE, P.EVT_LISTENING, P.EVT_PLAYING, P.ACT_SPEAK, P.ACT_LISTEN, P.ACT_YIELD,
+           P.ACT_BACKCHANNEL, P.ACT_WAIT, P.ACT_INITIATE, P.ACT_CONTINUE]  # 新しい 4 つの割り当ては test_integrated が固定
     assert len(set(ids)) == len(ids)
     assert set(P.CONTROL_NAMES) == set(P.CONTROL_SLOTS) == set(ids)
     for allowed in (P.USER_TURN_ALLOWED, P.PLAYING_ALLOWED, P.YIELD_FOLLOWUP_ALLOWED):
