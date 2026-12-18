@@ -1011,6 +1011,110 @@ def run_manifest_audit(path: Path, root: Path = REPO_ROOT, sample: int = 20) -> 
     return audit_manifest(_read_jsonl(path), root=root, sample=sample)
 
 
+# ---------------------------------------------------------------------------
+# Gemini Task scripts (G4-G8): the 7 jsonl files of `train/gemini_task/PROMPT_all.md`
+# ---------------------------------------------------------------------------
+
+SCRIPT_FILES = (
+    "g8_decl", "g8_wait", "g4_talks", "g5_scenes", "g6_scenes", "g7_barge", "g7_backchannel",
+)
+
+
+def _script_pools(folder: Path) -> dict[str, list[dict]]:
+    """Spoken texts per file and role, as rows the T1-T6 checks read (`response_text`)."""
+    def rows_of(name: str) -> list[dict]:
+        p = folder / f"{name}.jsonl"
+        return _read_jsonl(p) if p.is_file() else []
+
+    def pool(items: list[tuple[str, str]]) -> list[dict]:
+        return [{"id": i, "response_text": t, "text_input": ""} for i, t in items if t and t.strip()]
+
+    pools: dict[str, list[dict]] = {}
+    pools["g8_decl"] = pool([(r["id"], r.get("text", "")) for r in rows_of("g8_decl")])
+    pools["g8_wait"] = pool([(r["id"], r.get("text", "")) for r in rows_of("g8_wait")])
+    pools["g4_talks"] = pool([(r["id"], "".join(s.get("text", "") for s in r.get("segments", []))) for r in rows_of("g4_talks")])
+    g5 = rows_of("g5_scenes")
+    for exp in ("speak", "stay"):
+        pools[f"g5_{exp}"] = pool([
+            (f"{r['id']}#{i}", h.get("text", "")) for r in g5 if r.get("expect") == exp
+            for i, h in enumerate(r.get("history", []))
+        ] + [(f"{r['id']}#f", r.get("user_final", "")) for r in g5 if r.get("expect") == exp])
+    g6 = rows_of("g6_scenes")
+    for exp in ("continue", "stay"):
+        pools[f"g6_{exp}"] = pool([
+            (f"{r['id']}#{i}", h.get("text", "")) for r in g6 if r.get("expect") == exp
+            for i, h in enumerate(r.get("history", []))
+        ])
+    pools["g7_barge_ai"] = pool([(r["id"], "".join(r.get("ai_segments", []))) for r in rows_of("g7_barge")])
+    pools["g7_barge_user"] = pool([(r["id"], r.get("user_text", "")) for r in rows_of("g7_barge")])
+    pools["g7_backchannel_ai"] = pool([(r["id"], "".join(r.get("ai_segments", []))) for r in rows_of("g7_backchannel")])
+    return pools
+
+
+def _check_script_leakage(pools: dict[str, list[dict]], ev: dict) -> dict:
+    """Sentences and content 8-grams shared with `rail/data` (the evaluation side)."""
+    ev_grams: set[str] = set()
+    for t in ev["texts"]:
+        ev_grams |= extract_char_ngrams(t)
+    sent, gram_hits, ending_only = [], [], 0
+    for name, rows in pools.items():
+        for r in rows:
+            t = r["response_text"]
+            if t in ev["texts"]:
+                sent.append(r["id"])
+            shared = extract_char_ngrams(t) & ev_grams
+            content = {g for g in shared if not is_ending_only_gram(g)}
+            ending_only += len(shared) - len(content)
+            if content:
+                gram_hits.append(r["id"])
+    return {
+        "pass": not (sent or gram_hits),
+        "sentence_overlap": len(sent),
+        "ngram8_overlap_texts": len(gram_hits),
+        "ngram8_ending_only_ignored": ending_only,
+        "examples": {"sentences": sent[:5], "ngram_ids": gram_hits[:5]},
+        "n_eval_texts": len(ev["texts"]),
+    }
+
+
+def _check_script_cross(folder: Path) -> dict:
+    """The same sentence must not serve two roles (g7 barge/backchannel AI text; g8 decl/wait)."""
+    def texts(name: str, f) -> set[str]:
+        p = folder / f"{name}.jsonl"
+        return {f(r) for r in _read_jsonl(p)} if p.is_file() else set()
+
+    barge = texts("g7_barge", lambda r: "".join(r.get("ai_segments", [])))
+    bc = texts("g7_backchannel", lambda r: "".join(r.get("ai_segments", [])))
+    decl = texts("g8_decl", lambda r: r.get("text", ""))
+    wait = texts("g8_wait", lambda r: r.get("text", ""))
+    stem = {d.rstrip("。！") for d in decl}
+    stem_hits = [w for w in wait if w.rstrip("、") in stem]
+    return {
+        "pass": not (barge & bc or decl & wait or stem_hits),
+        "g7_shared_ai_texts": len(barge & bc),
+        "g8_shared_texts": len(decl & wait),
+        "g8_wait_is_decl_minus_ending": len(stem_hits),
+    }
+
+
+def audit_scripts(folder: Path, ev: dict | None = None) -> tuple[dict, bool]:
+    """Anti-template blockers (T1-T6 per file and role), evaluation overlap and cross-file reuse."""
+    ev = ev if ev is not None else rail_eval_index()
+    pools = _script_pools(folder)
+    missing = [n for n in SCRIPT_FILES if not (folder / f"{n}.jsonl").is_file()]
+    checks: dict[str, dict] = {"S0_files": {"pass": not missing, "missing": missing}}
+    for name, rows in pools.items():
+        if rows:
+            checks[name] = {"n": len(rows), **{k: v for k, v in audit_anti_template(rows).items()}}
+    checks["S1_no_overlap_with_rail_data"] = _check_script_leakage(pools, ev)
+    checks["S2_cross_file_reuse"] = _check_script_cross(folder)
+    ok = all(
+        c["pass"] if "pass" in c else all(v["pass"] for k, v in c.items() if isinstance(v, dict) and "pass" in v)
+        for c in checks.values()
+    )
+    return {"folder": str(folder), "all_pass": ok, "checks": checks}, ok
+
+
 def run_audit(
     data_dir: Path = DATA_DIR, export_review: bool = True, builder: Path = BUILDER_PATH
 ) -> tuple[dict, bool]:
@@ -1336,7 +1440,14 @@ def main() -> int:
     ap.add_argument("--text-only", action="store_true", help="Run only T1-T6, T10, T11 and print JSON")
     ap.add_argument("--manifest", type=Path, default=None, help="Audit a head-training manifest.jsonl instead")
     ap.add_argument("--sample", type=int, default=20, help="Rows of the meaning-check sample (manifest)")
+    ap.add_argument("--scripts", type=Path, default=None, help="Audit a Gemini Task script folder (g8/g4/g5/g6/g7 jsonl)")
     args = ap.parse_args()
+
+    if args.scripts is not None:
+        report, ok = audit_scripts(args.scripts)
+        sys.stdout.reconfigure(encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if ok else 1
 
     if args.manifest is not None:
         report, ok = run_manifest_audit(args.manifest, sample=args.sample)
