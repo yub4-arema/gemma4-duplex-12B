@@ -164,7 +164,7 @@ def need(mod, name):
     return getattr(mod, name)
 
 
-GAP_CLASSES = ("ACT_WAIT", "ACT_INITIATE", "ACT_CONTINUE")
+GAP_CLASSES = ("ACT_WAIT", "ACT_INITIATE", "ACT_CONTINUE", "ACT_USER")  # 4 つ目は利用者の声（tests/test_gap_user.py）
 LISTEN4 = ("ACT_IDLE", "ACT_LISTEN", "ACT_SPEAK", "ACT_BACKCHANNEL")
 
 
@@ -181,7 +181,7 @@ def test_each_state_scores_only_its_own_outputs(tmp_path):
     p = PR.OptionCProbe(make_bundle(tmp_path / "i"))
     keys = {st: set(p.step(st, frames())) for st in (PR.LISTENING, PR.PLAYING, gap)}
     assert keys[PR.LISTENING] == {ACT_IDLE, ACT_LISTEN, ACT_SPEAK, need(P, "ACT_BACKCHANNEL")}
-    assert keys[gap] == {need(P, "ACT_WAIT"), need(P, "ACT_INITIATE"), need(P, "ACT_CONTINUE")}
+    assert keys[gap] == {need(P, "ACT_WAIT"), need(P, "ACT_INITIATE"), need(P, "ACT_CONTINUE"), need(P, "ACT_USER")}
     assert keys[PR.PLAYING] == {ACT_IDLE, ACT_LISTEN, ACT_YIELD}
     # 相槌は聞き取り中にだけ、YIELD は再生中にだけある。
     assert need(P, "ACT_BACKCHANNEL") not in keys[PR.PLAYING] | keys[gap]

@@ -411,3 +411,14 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 3. **確認間隔を長くする案は効かない**: LISTEN が全 tick の 4〜5 割続くので、`speech_onset_confirm_ticks` を 2〜3 にしても抜ける（時間で決めるのも G3 に当たる）。やらない。
 - 付随: 抜けたあとの聞き取り状態で CONTINUE を無視する今の仕様は変えない（続きは自分の話のあとだけ）。直すのは抜ける側。
 - 学習側（src ではない）: USER を足す場合の教師は、`listen` 表の gap 行（initiative speak/stay の声の部分、g7b の割り込み系）から作れる。追加台本の特徴がそろってからまとめて学習し直すのがよい。
+
+## 案 1（gap ヘッドの ACT_USER）のテスト（2026-12-18、test 担当。実装はまだない）
+- 場所: `tests/test_gap_user.py`（新規 23 件）。あわせて `tests/test_probe.py`（gap の出力が 4 つ）と `tests/test_protocol.py`（ACT_USER を ID の集合に入れる）の 3 件を新仕様に直した。実装前は新規 17 件を含む 20 件が落ち、残りは通る（旧バンドルの互換と G3 の静的検査は今も通る）。
+- 実装が満たす点:
+  - `protocol.ACT_USER = 19`（`<unused13>`）。`CONTROL_NAMES`・`CONTROL_SLOTS` に入れる。`GAP_ALLOWED` は 3 つのまま（ACT_USER は判断ではなく観測。gap で USER が勝った tick の `decision` は `ACT_WAIT`、`voice_kind` は None）。
+  - `probe.HEAD_CLASSES[GAP] = (WAIT, INITIATE, CONTINUE, USER)`。3 出力の gap ヘッドと gap ヘッド無しのバンドルは今のまま読め、`step(GAP)` に ACT_USER は無い。順番違い・別の語・5 出力は拒否。
+  - session の gap: `step(GAP)` に ACT_USER があれば聞き取りヘッドを読まず（`_observe` の二度読みをやめる）、gap の 4 出力から gap_bias 付きの argmax を取る。USER が `speech_onset_confirm_ticks` 続いたら `user_speech_heard`。他の出力で連続は 0。USER の tick は INITIATE・CONTINUE の連続も切る。`enter_gap`・`leave_gap` で連続を 0 に戻す。
+  - ACT_USER が無いヘッドでは今の二度読みに戻る。聞き取り状態（LISTEN の後に gap ヘッドを読む経路）では ACT_USER を無視する。
+  - 評価の 10 秒の無音: 聞き取りヘッドが全 tick LISTEN でも gap を抜けず、gap ヘッドの CONTINUE が出る（`rail_run.stream` で確認）。
+  - G3: 音量・無音・時間の名前の設定や、ACT_USER と数値の比較を足さない。
+- 学習側（src ではない、テストは未作成）: 教師の USER ラベル（gap 行の利用者の声の tick）、`fit_all` の 4 出力化、`manifest_all` のラベル。実装の形が決まってから足す。
