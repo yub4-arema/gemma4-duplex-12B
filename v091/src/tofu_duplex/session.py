@@ -381,6 +381,9 @@ class DuplexSession:
         self._gap_streak: tuple[int, int] = (ACT_WAIT, 0)  # (output, consecutive ticks)
         self._gap_heard_streak: int = 0
         self._gap_listen_scores: dict[int, float] | None = None
+        self._listen_gap_scores: dict[int, float] | None = None  # the gap head's smoothed scores of this tick, read in listening after speech was heard
+        self._initiate_streak: int = 0
+        self._listen_gap_prev: dict[int, float] | None = None
 
         self._turn_start: int = 0
         self._audio_pos: int = 0
@@ -510,6 +513,9 @@ class DuplexSession:
         self._gap_streak = (ACT_WAIT, 0)
         self._gap_heard_streak = 0
         self._gap_listen_scores = None
+        self._listen_gap_scores = None
+        self._listen_gap_prev = None
+        self._initiate_streak = 0
         if self.probe is not None:
             self.probe.reset_state()
         if prefix_in_kv:
@@ -562,6 +568,16 @@ class DuplexSession:
                 self._gap_listen_scores = heard if prev is None or alpha >= 1.0 else {t: alpha * v + (1.0 - alpha) * prev[t] for t, v in heard.items()}
                 said = pick_decision(self._gap_listen_scores, tuple(heard), self._bias_for(False))
                 self._gap_heard_streak = self._gap_heard_streak + 1 if said in (ACT_LISTEN, ACT_SPEAK, ACT_BACKCHANNEL) else 0
+            self._listen_gap_scores = None
+            if self._span_state == LISTENING and self.speech_seen_in_span:
+                # After the first LISTEN the same hidden states go to the gap head too: whether to speak up is the head's call.
+                gap = self.probe.step(GAP, embeddings[start:end])
+                prev = self._listen_gap_prev
+                alpha = self.cfg.logit_ema_alpha_gap
+                self._listen_gap_prev = gap if prev is None or alpha >= 1.0 else {t: alpha * v + (1.0 - alpha) * prev[t] for t, v in gap.items()}
+                self._listen_gap_scores = self._listen_gap_prev
+            elif self._span_state == LISTENING:
+                self._listen_gap_prev = None
             start, end = end, end + step
 
     def _smooth(self, scores: dict[int, float], state: str | bool) -> dict[int, float]:
@@ -942,7 +958,7 @@ class DuplexSession:
             if self._listen_onset_streak >= max(1, int(self.cfg.speech_onset_confirm_ticks)):
                 self.speech_seen_in_span = True
             self._resume_span_after_probe()
-            return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
+            return self._initiate_or(ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens), raw_dec, summary, audio_tokens)
 
         if dec == ACT_IDLE:
             self._speak_streak = 0
@@ -959,7 +975,7 @@ class DuplexSession:
 
             # P0-4: never drop user speech already heard in this span. The probe alone ends a turn.
             self._resume_span_after_probe()
-            return ProbeResult(ACT_LISTEN, raw_dec, summary, dropped_idle=False, audio_tokens_in_turn=audio_tokens)
+            return self._initiate_or(ProbeResult(ACT_LISTEN, raw_dec, summary, dropped_idle=False, audio_tokens_in_turn=audio_tokens), raw_dec, summary, audio_tokens)
 
         # ACT_SPEAK: require consecutive ticks if speak_confirm_ticks > 1; otherwise leave probe tail in KV.
         self._listen_onset_streak = 0
@@ -970,6 +986,22 @@ class DuplexSession:
         self._speak_streak = 0
         self._seal_span_for_reply()
         return ProbeResult(ACT_SPEAK, raw_dec, summary, audio_tokens_in_turn=audio_tokens, voice_kind="reply")
+
+    def _initiate_or(self, quiet: ProbeResult, raw_dec: int, summary: dict[int, float], audio_tokens: int) -> ProbeResult:
+        """In listening, after speech was heard and with no reply asked for: the gap head's INITIATE (enough ticks in a row) speaks up.
+
+        Only the head's output counts here, never the length of the quiet. CONTINUE is ignored: it needs a talk of the model's own that was cut."""
+        scores = self._listen_gap_scores
+        allowed = tuple(t for t in (ACT_WAIT, ACT_INITIATE) if scores is not None and t in scores)
+        if ACT_INITIATE not in allowed:
+            self._initiate_streak = 0  # no gap head (or a head without that output): nothing to say
+            return quiet
+        said = pick_decision(scores, allowed, self._bias_for(GAP))
+        self._initiate_streak = self._initiate_streak + 1 if said == ACT_INITIATE else 0
+        if self._initiate_streak < max(1, int(self.cfg.initiate_confirm_ticks)):
+            return quiet
+        self._initiate_streak = 0
+        return ProbeResult(ACT_INITIATE, raw_dec, summary, audio_tokens_in_turn=audio_tokens, voice_kind=_VOICE_KIND_OF[ACT_INITIATE])
 
     def _gap_result(self, dec: int, raw_dec: int, summary: dict[int, float], audio_tokens: int) -> ProbeResult:
         """One tick in the gap: the head's WAIT / INITIATE / CONTINUE (consecutive ticks if the confirmation asks for it)."""
@@ -1235,7 +1267,10 @@ class DuplexSession:
         set_embeddings = getattr(self.engine, "set_embeddings", None)
         if set_embeddings is not None:
             set_embeddings(False)
-        self._close_span_with_tail(tail, compute_last_logits=True)
+        # The last token is decoded on its own to reach the logits: the same KV as closing with logits, and the first token to write
+        # then comes from that decode (an engine that reads logits only from a decode call needs this too).
+        self._close_span_with_tail(tail[:-1], compute_last_logits=False)
+        self._decode_tokens(tail[-1:], compute_last_logits=True)
 
     def enter_playing(
         self,
