@@ -102,6 +102,8 @@ def main() -> None:
     src, out = Path(args[0]).resolve(), Path(args[1]).resolve()
     limit = int(sys.argv[sys.argv.index("--limit") + 1]) if "--limit" in sys.argv else None
     only = set(sys.argv[sys.argv.index("--only") + 1].split(",")) if "--only" in sys.argv else None
+    more = "--set" in sys.argv and sys.argv[sys.argv.index("--set") + 1] == "more"  # the follow-up scripts (m5, m4, m7): the same shapes as g5, g4, g7
+    n_g4, n_scenes, n_g7 = (("m4_talks_eval_style",), (("m5_stay_think", "initiative"), ("m5_speak_wait", "initiative")), (("m7_barge", "yield"), ("m7_backchannel", "backchannel"))) if more else (("g4_talks",), (("g5_scenes", "initiative"), ("g6_scenes", "continuation")), (("g7_barge", "yield"), ("g7_backchannel", "backchannel")))
     (out / "wav").mkdir(parents=True, exist_ok=True)
     skip_spk, _, _ = M.excluded()
     names = sorted(p.name.removesuffix(".voice.gguf") for p in VOICES.glob("spk_tr_*.voice.gguf"))
@@ -143,7 +145,7 @@ def main() -> None:
                 return []
             return [json.loads(l) for l in (src / f"{name}.jsonl").read_text(encoding="utf-8-sig").splitlines() if l.strip()][:limit]
 
-        for name, kind, reply in (("g8_decl", "short_reply", True), ("g8_wait", "short_wait", False)):
+        for name, kind, reply in (() if more else (("g8_decl", "short_reply", True), ("g8_wait", "short_wait", False))):
             for it in items(name):
                 rng = np.random.default_rng(zlib.crc32(it["id"].encode()))
                 try:
@@ -158,7 +160,7 @@ def main() -> None:
                              "end_ms": lead_in + speech.size / 16.0, "reply": reply, "bc_ms": []})
             print(name, len(rows), f"{time.time() - t0:.0f}s", flush=True)
 
-        for it in items("g4_talks"):
+        for it in [x for n in n_g4 for x in items(n)]:
             import manifest_all as MA
 
             rng = np.random.default_rng(zlib.crc32(it["id"].encode()))
@@ -182,7 +184,7 @@ def main() -> None:
                          "end_ms": ends[-1] - float(pause.size) / 16.0, "reply": True, "bc_ms": MA.bc_points_ms(it["segments"], ends)})
         print("g4", len(rows), f"{time.time() - t0:.0f}s", flush=True)
 
-        for name, gap_kind, hits in (("g5_scenes", "initiative", ("speak",)), ("g6_scenes", "continuation", ("continue",))):
+        for name, gap_kind in n_scenes:
             for it in items(name):
                 rng = np.random.default_rng(zlib.crc32(it["id"].encode()))
                 last_role = "model" if name == "g6_scenes" else it["last_role"]
@@ -211,7 +213,7 @@ def main() -> None:
                              "history": _pairs(hist), "cut": it.get("cut")})
             print(name, len(rows), f"{time.time() - t0:.0f}s", flush=True)
 
-        for name, label_kind in (("g7_barge", "yield"), ("g7_backchannel", "backchannel")):
+        for name, label_kind in n_g7:
             for it in items(name):
                 segs = it["ai_segments"]
                 if not 1 <= it["onset_seg"] <= len(segs) - 2:
