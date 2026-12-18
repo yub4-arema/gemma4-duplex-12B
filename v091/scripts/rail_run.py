@@ -32,9 +32,15 @@ REPO = ROOT.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from tofu_duplex import audio_dsp as dsp  # noqa: E402
+from tofu_duplex.probe import GAP  # noqa: E402
 from tofu_duplex.protocol import (  # noqa: E402
+    ACT_BACKCHANNEL,
+    ACT_CONTINUE,
     ACT_IDLE,
+    ACT_INITIATE,
+    ACT_LISTEN,
     ACT_SPEAK,
+    ACT_WAIT,
     ACT_YIELD,
     AUDIO_FRAME_SAMPLES,
     EVT_LISTENING,
@@ -154,6 +160,16 @@ class Driver:
             self.guard.pause()
         return gen.text
 
+    def voice(self, kind: str) -> str:
+        """Write the line the head asked for. A backchannel keeps listening; an initiative or a continuation starts playing."""
+        s = self.s
+        gen = s.generate_voice(kind)
+        if kind != "backchannel":
+            s.enter_playing(user_turn_text=None, user_audio_n_tokens=None, ai_text=gen.text)
+            if self.guard:
+                self.guard.pause()
+        return gen.text
+
     def stop_playback(self, spoken: str, by_yield: bool) -> None:
         s = self.s
         carried = s.transition_playing_to_listening(spoken_prefix=spoken, triggered_by_yield=by_yield)
@@ -167,9 +183,34 @@ class Driver:
             self.guard.reset()
 
 
+_VOICE_OF = {ACT_SPEAK: "reply", ACT_BACKCHANNEL: "backchannel", ACT_INITIATE: "initiative", ACT_CONTINUE: "continuation"}
+
+
 def output_kind(res) -> str:
-    """The session's name for a voice it started. Today's src has only the reply."""
-    return str(getattr(res, "voice_kind", None) or "reply")
+    """The session's name for a voice it started, checked against the decision that started it.
+
+    A SPEAK with no kind is a reply (the sessions before the integrated probe). A new output with no kind, or a kind that
+    does not belong to the decision, is an error: it is never written down as a reply."""
+    want = _VOICE_OF.get(res.decision)
+    if want is None:
+        raise ValueError(f"decision {res.decision} starts no voice")
+    kind = getattr(res, "voice_kind", None)
+    if kind is None:
+        if res.decision == ACT_SPEAK:
+            return "reply"
+        raise ValueError(f"decision {res.decision} came with no voice kind")
+    if kind != want:
+        raise ValueError(f"voice kind {kind!r} does not belong to decision {res.decision} ({want!r})")
+    return kind
+
+
+def tick_code(decision: int) -> int:
+    """What run_format.md records for a tick: 9 / 12 / 14 / 15 only. A backchannel is still listening (14); the gap outputs are 9."""
+    if decision == ACT_BACKCHANNEL:
+        return ACT_LISTEN
+    if decision in (ACT_WAIT, ACT_INITIATE, ACT_CONTINUE):
+        return ACT_IDLE
+    return int(decision)
 
 
 def play_ms(text: str, chars_per_s: float) -> float:
@@ -207,8 +248,13 @@ def pair_turns(history: list[dict]) -> list[tuple[str, str]]:
     return out
 
 
-def stream(drv: Driver, pcm: np.ndarray, stop_on: int | None, replies: bool, chars_per_s: float, ticks: list[int], outputs: list[dict]) -> None:
-    """Feed the clip tick by tick. A SPEAK starts a reply (played for its estimated length, a YIELD or the end of it ends it)."""
+def stream(drv: Driver, pcm: np.ndarray, stop_on: int | None, replies: bool, chars_per_s: float, ticks: list[int], outputs: list[dict],
+           gap_from_ms: float | None = None) -> None:
+    """Feed the clip tick by tick. A SPEAK starts a reply (played for its estimated length, a YIELD or the end of it ends it).
+
+    The runner stands in for the client in telling the session that nobody is talking (`enter_gap`): when a reply (or any
+    voice) has finished playing, and from `gap_from_ms` (the scene's own silence starts there). What the model does in the
+    gap is its own: a WAIT, an INITIATE or a CONTINUE, and `user_speech_heard` (the listening head) ends the gap."""
     s = drv.s
     play_until = None
     spoken_full = ""
@@ -218,11 +264,24 @@ def stream(drv: Driver, pcm: np.ndarray, stop_on: int | None, replies: bool, cha
         if s.playing and play_until is not None and t > play_until:
             drv.stop_playback(spoken_full, by_yield=False)
             play_until = None
+            s.enter_gap()
+        elif gap_from_ms is not None and t > gap_from_ms and s.state == "listening":
+            s.enter_gap()
         was_playing = s.playing
         res = drv.step(ch)
         if res is None:
             continue
-        ticks.append(int(res.decision))
+        ticks.append(tick_code(res.decision))
+        if res.decision == ACT_BACKCHANNEL:
+            text = drv.voice("backchannel")
+            outputs.append({"t_ms": t, "kind": output_kind(res), "text": text, "audio_ms": play_ms(text, chars_per_s)})
+        elif res.decision in (ACT_INITIATE, ACT_CONTINUE):
+            text = drv.voice(res.voice_kind)
+            dur = play_ms(text, chars_per_s)
+            outputs.append({"t_ms": t, "kind": output_kind(res), "text": text, "audio_ms": dur})
+            play_until, spoken_full, started = t + dur, text, t
+        elif res.user_speech_heard and s.state == GAP:
+            s.leave_gap()
         if not was_playing and res.decision == ACT_SPEAK:
             if replies:
                 text = drv.reply(res.audio_tokens_in_turn, pcm.size)
@@ -298,7 +357,7 @@ def run_eval_v2(rig: Rig, args, emit, done: set[str]) -> None:
             res = drv.step(ch)
             if res is None:
                 continue
-            ticks.append(int(res.decision))
+            ticks.append(tick_code(res.decision))
             if (not playing and res.decision == ACT_SPEAK) or (playing and res.decision == ACT_YIELD):
                 break
         emit(r["id"], sha_file(wav), r["audio_sha256"], ticks, [])
@@ -314,7 +373,7 @@ def run_eval_v2(rig: Rig, args, emit, done: set[str]) -> None:
             res = sess.step_audio(ch, auto=True)
             if res is None:
                 continue
-            ticks.append(int(res.decision))
+            ticks.append(tick_code(res.decision))
             if res.decision == ACT_SPEAK:
                 sess.start()
         emit("ambient", sha_file(wav), amb["audio_sha256"], ticks, [])
@@ -356,7 +415,10 @@ def run_scenes(kind: str):
             sess = text_scene(rig, DEFAULT_TALK_PROMPT, pair_turns(r["history"]), playing_last=False)
             ticks: list[int] = []
             outs: list[dict] = []
-            stream(Driver(sess, True), load_pcm(wav, 6000 + idx), None, True, args.chars_per_s, ticks, outs)
+            # A scene that ends on the model's own words (a continuation scene, or the model spoke last) starts in the gap;
+            # one that ends on the user's utterance enters it where the scene's own silence starts.
+            gap_from = 0.0 if kind == "continuation" or r.get("last_role") == "model" else float(r["silence_from_ms"])
+            stream(Driver(sess, True), load_pcm(wav, 6000 + idx), None, True, args.chars_per_s, ticks, outs, gap_from_ms=gap_from)
             emit(r["id"], sha_file(wav), r["audio_sha256"], ticks, outs)
 
     return run

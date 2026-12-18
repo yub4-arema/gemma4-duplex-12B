@@ -30,6 +30,11 @@ EVT_PLAYING = 11     # <unused5>
 ACT_SPEAK = 12       # <unused6>
 ACT_LISTEN = 14      # <unused8>
 ACT_YIELD = 15       # <unused9>
+# Integrated probe (G4-G6): backchannel while listening, and the outputs of the gap state (nobody is talking).
+ACT_BACKCHANNEL = 13  # <unused7>
+ACT_WAIT = 16         # <unused10>
+ACT_INITIATE = 17     # <unused11>
+ACT_CONTINUE = 18     # <unused12>
 
 AUDIO_SAMPLE_RATE = 16000
 AUDIO_FRAME_SAMPLES = 640
@@ -43,6 +48,10 @@ CONTROL_SLOTS: dict[int, str] = {
     ACT_SPEAK: "<unused6>",
     ACT_LISTEN: "<unused8>",
     ACT_YIELD: "<unused9>",
+    ACT_BACKCHANNEL: "<unused7>",
+    ACT_WAIT: "<unused10>",
+    ACT_INITIATE: "<unused11>",
+    ACT_CONTINUE: "<unused12>",
 }
 
 CONTROL_NAMES: dict[int, str] = {
@@ -52,14 +61,19 @@ CONTROL_NAMES: dict[int, str] = {
     ACT_SPEAK: "ACT_SPEAK",
     ACT_LISTEN: "ACT_LISTEN",
     ACT_YIELD: "ACT_YIELD",
+    ACT_BACKCHANNEL: "ACT_BACKCHANNEL",
+    ACT_WAIT: "ACT_WAIT",
+    ACT_INITIATE: "ACT_INITIATE",
+    ACT_CONTINUE: "ACT_CONTINUE",
 }
 
-ALLOWED_DECISION_IDS: frozenset[int] = frozenset({ACT_IDLE, ACT_SPEAK, ACT_LISTEN, ACT_YIELD})
+ALLOWED_DECISION_IDS: frozenset[int] = frozenset({ACT_IDLE, ACT_SPEAK, ACT_LISTEN, ACT_YIELD, ACT_BACKCHANNEL, ACT_WAIT, ACT_INITIATE, ACT_CONTINUE})
 ALLOWED_EVENT_IDS: frozenset[int] = frozenset({EVT_LISTENING, EVT_PLAYING})
 
-USER_TURN_ALLOWED: tuple[int, ...] = (ACT_SPEAK, ACT_LISTEN, ACT_IDLE)
+USER_TURN_ALLOWED: tuple[int, ...] = (ACT_SPEAK, ACT_LISTEN, ACT_IDLE, ACT_BACKCHANNEL)
 PLAYING_ALLOWED: tuple[int, ...] = (ACT_LISTEN, ACT_YIELD, ACT_IDLE)
 YIELD_FOLLOWUP_ALLOWED: tuple[int, ...] = (ACT_SPEAK, ACT_LISTEN)
+GAP_ALLOWED: tuple[int, ...] = (ACT_WAIT, ACT_INITIATE, ACT_CONTINUE)  # nobody is talking; WAIT (do nothing) is the tie-break side
 
 BASE_FORBIDDEN_GEN_IDS: tuple[int, ...] = tuple(
     [0, 2, 3, 4, 5]
@@ -248,6 +262,26 @@ class PromptBuilder:
         if self.native:
             return [TURN_END, *self.nl_ids, TURN_START, *self.user_nl_ids, BOA_ID]
         return [TURN_END, *self.nl_ids, TURN_START, *self.user_nl_ids, EVT_PLAYING, *self.nl_ids, BOA_ID]
+
+    def build_voice_tail_ids(self, instruction: str) -> list[int]:
+        """Close an open user audio span and ask for a short voice line (`instruction` is a text turn after the audio turn).
+
+        Used for a backchannel: the span stays the user's turn, and the instruction follows it as its own turn."""
+        return [
+            EOA_ID,
+            TURN_END,
+            *self.nl_ids,
+            TURN_START,
+            *self.user_nl_ids,
+            *self.tokenize_plain(instruction),
+            TURN_END,
+            *self.nl_ids,
+            TURN_START,
+            *self.model_nl_ids,
+            CHANNEL_START,
+            *self.thought_nl_ids,
+            CHANNEL_END,
+        ]
 
     def build_text_turn_open_ids(self, user_text: str) -> list[int]:
         """Build text-input turn IDs ending at `<channel|>` ready for direct response generation."""

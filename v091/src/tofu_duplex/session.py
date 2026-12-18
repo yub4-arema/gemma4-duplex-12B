@@ -10,11 +10,15 @@ from typing import Any, Callable, Protocol, Sequence
 import numpy as np
 
 from . import audio_dsp as dsp
-from .probe import LISTENING, PLAYING, OptionCProbe
+from .probe import GAP, LISTENING, PLAYING, OptionCProbe
 from .protocol import (
+    ACT_BACKCHANNEL,
+    ACT_CONTINUE,
     ACT_IDLE,
+    ACT_INITIATE,
     ACT_LISTEN,
     ACT_SPEAK,
+    ACT_WAIT,
     ACT_YIELD,
     ALLOWED_DECISION_IDS,
     AUDIO_FRAME_SAMPLES,
@@ -23,6 +27,7 @@ from .protocol import (
     EOA_ID,
     EVT_LISTENING,
     EVT_PLAYING,
+    GAP_ALLOWED,
     MAX_AUDIO_SPAN_TOKENS,
     PLAYING_ALLOWED,
     STEP_FRAMES,
@@ -96,6 +101,9 @@ class SessionConfig:
     # Causal EMA of the decision scores over the ticks of one span (1.0 = off).
     logit_ema_alpha_listening: float = 1.0
     logit_ema_alpha_playing: float = 1.0
+    # Gap state (nobody is talking): its own calibration and EMA.
+    gap_bias: dict[int, float] | None = None
+    logit_ema_alpha_gap: float = 1.0
     ctx_soft_limit: int = 6400
     # Why trim down to a lower mark: every trim re-decodes the whole remaining history, audio included.
     # Dropping one turn per turn at the limit repeated that cost on every following turn.
@@ -107,6 +115,21 @@ class SessionConfig:
     speech_onset_confirm_ticks: int = 1
     speak_confirm_ticks: int = 1
     yield_confirm_ticks: int = 1
+    backchannel_confirm_ticks: int = 1
+    initiate_confirm_ticks: int = 1
+    continue_confirm_ticks: int = 1
+    # Resource cap of a voice line that is not a reply (a backchannel is one short phrase).
+    max_backchannel_tokens: int = 40
+
+
+# The instruction that follows the audio (or the quiet) when the head asked for a voice line. It states the situation
+# and the size of the line only; what to say is the model's own (no phrase is given or chosen from a list).
+VOICE_INSTRUCTIONS = {
+    "backchannel": "（いま相手の話を聞いている途中です。話を遮らないように、声に出して相づちを一言だけ返してください。質問や長い返事はしません。）",
+    "initiative": "（相手がしばらく黙っています。自分から一言、自然に話しかけてください。）",
+    "continuation": "（直前の自分の発言には続きがあります。同じ調子で、続きを自然に話してください。すでに言った部分は繰り返しません。）",
+}
+_VOICE_KIND_OF = {ACT_SPEAK: "reply", ACT_BACKCHANNEL: "backchannel", ACT_INITIATE: "initiative", ACT_CONTINUE: "continuation"}
 
 
 @dataclass
@@ -118,6 +141,10 @@ class ProbeResult:
     logits_summary: dict[int, float]
     dropped_idle: bool = False
     audio_tokens_in_turn: int = 0
+    # "reply" / "backchannel" / "initiative" / "continuation" when the head asked for a voice; None otherwise.
+    voice_kind: str | None = None
+    # Gap state only: the listening head (read a second time on the same tick) heard the user start to talk.
+    user_speech_heard: bool = False
 
 
 @dataclass
@@ -349,6 +376,11 @@ class DuplexSession:
         self._playing_speech_run: int = 0
         self._playing_speech_confirmed: bool = False
         self._yield_awaiting_stop: bool = False
+        self._gap: bool = False
+        self._bc_streak: int = 0
+        self._gap_streak: tuple[int, int] = (ACT_WAIT, 0)  # (output, consecutive ticks)
+        self._gap_heard_streak: int = 0
+        self._gap_listen_scores: dict[int, float] | None = None
 
         self._turn_start: int = 0
         self._audio_pos: int = 0
@@ -402,6 +434,43 @@ class DuplexSession:
             self._history_audio[id(updated)] = _CachedAudio(updated, record.audio_id, record.frames, record.asr_text)
         self.history[idx] = updated
 
+    @property
+    def state(self) -> str:
+        """The FSM state the head reads: playback decides it (and the caller's `enter_gap`), never the audio or the clock."""
+        if self.playing:
+            return PLAYING
+        return GAP if self._gap else LISTENING
+
+    def enter_gap(self) -> None:
+        """Nobody is talking: a reply finished playing, or a user turn closed without the head asking for a reply.
+
+        The caller calls this on those events. The open span keeps hearing the room; the gap head decides whether to speak."""
+        if self.playing:
+            raise RuntimeError("Cannot enter the gap while a reply is playing")
+        self._gap = True
+        self._span_state = GAP
+        self._span_scores = None
+        self._speak_streak = 0
+        self._bc_streak = 0
+        self._gap_streak = (ACT_WAIT, 0)
+        self._gap_heard_streak = 0
+        self._gap_listen_scores = None
+        if self.probe is not None:
+            self.probe.reset_state()
+
+    def leave_gap(self) -> None:
+        """Back to listening (the caller saw `user_speech_heard`). The audio of the gap stays in the user's open span."""
+        if not self._gap:
+            raise RuntimeError("Not in the gap")
+        self._gap = False
+        self._span_state = LISTENING
+        self._span_scores = None
+        self._gap_streak = (ACT_WAIT, 0)
+        self._gap_heard_streak = 0
+        self._gap_listen_scores = None
+        if self.probe is not None:
+            self.probe.reset_state()
+
     def listening_pcm(self) -> np.ndarray:
         """Return the audio of the current user utterance, excluding dropped and playback-time audio."""
         if not self._listening_frames:
@@ -436,6 +505,11 @@ class DuplexSession:
         self._active_span_tokens = 0
         self._span_state = PLAYING if evt_id == EVT_PLAYING else LISTENING
         self._span_scores = None
+        self._gap = False
+        self._bc_streak = 0
+        self._gap_streak = (ACT_WAIT, 0)
+        self._gap_heard_streak = 0
+        self._gap_listen_scores = None
         if self.probe is not None:
             self.probe.reset_state()
         if prefix_in_kv:
@@ -479,18 +553,28 @@ class DuplexSession:
         start, end = 0, n_frames % step or step
         while start < n_frames:
             scores = self.probe.step(self._span_state, embeddings[start:end])
-            self._span_scores = self._smooth(scores, self._span_state == PLAYING)
+            self._span_scores = self._smooth(scores, self._span_state)
+            if self._span_state == GAP:
+                # Who is talking is the listening head's call (a second read of the same hidden states), not the volume.
+                heard = self.probe.step(LISTENING, embeddings[start:end])
+                prev = self._gap_listen_scores
+                alpha = self.cfg.logit_ema_alpha_listening
+                self._gap_listen_scores = heard if prev is None or alpha >= 1.0 else {t: alpha * v + (1.0 - alpha) * prev[t] for t, v in heard.items()}
+                said = pick_decision(self._gap_listen_scores, tuple(heard), self._bias_for(False))
+                self._gap_heard_streak = self._gap_heard_streak + 1 if said in (ACT_LISTEN, ACT_SPEAK, ACT_BACKCHANNEL) else 0
             start, end = end, end + step
 
-    def _smooth(self, scores: dict[int, float], playing: bool) -> dict[int, float]:
-        alpha = self.cfg.logit_ema_alpha_playing if playing else self.cfg.logit_ema_alpha_listening
+    def _smooth(self, scores: dict[int, float], state: str | bool) -> dict[int, float]:
+        state = PLAYING if state is True else LISTENING if state is False else state
+        alpha = {PLAYING: self.cfg.logit_ema_alpha_playing, GAP: self.cfg.logit_ema_alpha_gap}.get(state, self.cfg.logit_ema_alpha_listening)
         prev = self._span_scores
         if prev is None or alpha >= 1.0:
             return scores
         return {tid: alpha * val + (1.0 - alpha) * prev[tid] for tid, val in scores.items()}
 
-    def _bias_for(self, playing: bool) -> dict[int, float]:
-        bias = self.cfg.playing_bias if playing else self.cfg.listening_bias
+    def _bias_for(self, playing: bool | str) -> dict[int, float]:
+        state = PLAYING if playing is True else LISTENING if playing is False else playing
+        bias = {PLAYING: self.cfg.playing_bias, GAP: self.cfg.gap_bias}.get(state, self.cfg.listening_bias)
         return self.cfg.decision_bias if bias is None else bias
 
     def _close_span_with_tail(self, tail_ids: Sequence[int], compute_last_logits: bool = True) -> int:
@@ -738,21 +822,23 @@ class DuplexSession:
             tail = self.prompt.build_probe_tail_ids()
             self._close_span_with_tail(tail, compute_last_logits=True)
             logits: Any = self.engine.get_last_logits()
-            alpha = self.cfg.logit_ema_alpha_playing if self.playing else self.cfg.logit_ema_alpha_listening
+            alpha = self.cfg.logit_ema_alpha_playing if self.playing else self.cfg.logit_ema_alpha_gap if self._gap else self.cfg.logit_ema_alpha_listening
             if alpha < 1.0:
                 ids = sorted(ALLOWED_DECISION_IDS)
-                logits = self._smooth({tid: float(logits[tid]) for tid in ids}, self.playing)
+                logits = self._smooth({tid: float(logits[tid]) for tid in ids}, self.state)
                 self._span_scores = logits
             self._last_saved_audio_tokens = saved_audio_tokens
         else:
             logits = self._span_scores
+            # A head of an older bundle has fewer outputs (no BACKCHANNEL): only what it scores can be picked.
+            allowed = tuple(t for t in allowed if t in logits) or tuple(allowed)
         summary = _extract_logits_summary(logits, allowed)
         if _scores_are_finite(logits, allowed):
-            raw_dec = pick_decision(logits, allowed, self._bias_for(self.playing))
+            raw_dec = pick_decision(logits, allowed, self._bias_for(self.state))
         else:
             # Why not let `pick_decision` see NaN: it returns `allowed[0]`, which is `ACT_SPEAK`.
             # Why not IDLE after speech: the span would be read as ended.
-            raw_dec = ACT_LISTEN if not self.playing and self.speech_seen_in_span else ACT_IDLE
+            raw_dec = ACT_WAIT if self._gap else ACT_LISTEN if not self.playing and self.speech_seen_in_span else ACT_IDLE
             # NaN stays in the EMA and in the recurrent state until both are cleared.
             self._span_scores = None
             if self.probe is not None:
@@ -808,7 +894,7 @@ class DuplexSession:
         else:
             pre_len = len(self._listening_frames)
             self._listening_frames.extend(frames)
-            allowed = YIELD_FOLLOWUP_ALLOWED if self._yield_followup_pending else USER_TURN_ALLOWED
+            allowed = GAP_ALLOWED if self._gap else YIELD_FOLLOWUP_ALLOWED if self._yield_followup_pending else USER_TURN_ALLOWED
 
         self._push_frames(frames, observe=True)
         dec, raw_dec, summary = self._probe_current_span(allowed, force_decision=force_decision, auto=auto)
@@ -834,7 +920,22 @@ class DuplexSession:
                 self._yield_awaiting_stop = True
             return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
+        if self._gap:
+            return self._gap_result(dec, raw_dec, summary, audio_tokens)
+
         # EVT_LISTENING state machine
+        if dec == ACT_BACKCHANNEL and not self.speech_seen_in_span:
+            dec = ACT_IDLE  # nothing has been heard in this span yet: there is nothing to acknowledge
+        if dec == ACT_BACKCHANNEL:
+            self._speak_streak = 0
+            self._listen_onset_streak = max(self._listen_onset_streak, 1)
+            self._bc_streak += 1
+            self._resume_span_after_probe()
+            if self._bc_streak < max(1, int(self.cfg.backchannel_confirm_ticks)):
+                return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
+            self._bc_streak = 0
+            return ProbeResult(ACT_BACKCHANNEL, raw_dec, summary, audio_tokens_in_turn=audio_tokens, voice_kind="backchannel")
+        self._bc_streak = 0
         if dec == ACT_LISTEN:
             self._speak_streak = 0
             self._listen_onset_streak += 1
@@ -868,7 +969,22 @@ class DuplexSession:
             return ProbeResult(ACT_LISTEN, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
         self._speak_streak = 0
         self._seal_span_for_reply()
-        return ProbeResult(ACT_SPEAK, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
+        return ProbeResult(ACT_SPEAK, raw_dec, summary, audio_tokens_in_turn=audio_tokens, voice_kind="reply")
+
+    def _gap_result(self, dec: int, raw_dec: int, summary: dict[int, float], audio_tokens: int) -> ProbeResult:
+        """One tick in the gap: the head's WAIT / INITIATE / CONTINUE (consecutive ticks if the confirmation asks for it)."""
+        if dec not in GAP_ALLOWED:
+            dec = ACT_WAIT  # a decision of another state (LISTEN, IDLE ...) means "nothing to say" here
+        confirm = {ACT_INITIATE: self.cfg.initiate_confirm_ticks, ACT_CONTINUE: self.cfg.continue_confirm_ticks}.get(dec, 1)
+        last, n = self._gap_streak
+        n = n + 1 if dec == last and dec != ACT_WAIT else 1 if dec != ACT_WAIT else 0
+        self._gap_streak = (dec, n)
+        heard = self._gap_heard_streak >= max(1, int(self.cfg.speech_onset_confirm_ticks)) and self._gap_listen_scores is not None
+        self._resume_span_after_probe()
+        if dec == ACT_WAIT or n < max(1, int(confirm)):
+            return ProbeResult(ACT_WAIT, raw_dec, summary, audio_tokens_in_turn=audio_tokens, user_speech_heard=heard)
+        self._gap_streak = (ACT_WAIT, 0)
+        return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens, voice_kind=_VOICE_KIND_OF[dec], user_speech_heard=heard)
 
     def _run_in_gen_playing_probe(
         self,
@@ -949,6 +1065,7 @@ class DuplexSession:
         on_clause: Callable[[str], None] | None = None,
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
         on_token: Callable[[str], None] | None = None,
+        max_tokens: int | None = None,
     ) -> GenerateResult:
         gen_tokens: list[int] = []
         clause_buf = ""
@@ -973,7 +1090,8 @@ class DuplexSession:
             first_clause_sent = True
             return True
 
-        while len(gen_tokens) < self.cfg.max_voice_tokens:
+        limit_tokens = self.cfg.max_voice_tokens if max_tokens is None else max_tokens
+        while len(gen_tokens) < limit_tokens:
             logits = cur_logits if cur_logits is not None else self.engine.get_last_logits()
             cur_logits = None
             tok = _sample_reply_token(
@@ -1064,6 +1182,61 @@ class DuplexSession:
             on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm, on_token=on_token
         )
 
+    def generate_voice(
+        self,
+        kind: str | None,
+        on_clause: Callable[[str], None] | None = None,
+        on_token: Callable[[str], None] | None = None,
+    ) -> GenerateResult:
+        """Let the model write the line the head asked for: a backchannel, an initiative, or the rest of its own talk.
+
+        The line is the model's own sampling after a short instruction about the situation (`VOICE_INSTRUCTIONS`); no phrase
+        is given and none is chosen from a list. A backchannel borrows the KV and gives the open span back, so listening
+        goes on. An initiative or a continuation is written the way a reply is: `enter_playing` commits it.
+        """
+        if kind not in VOICE_INSTRUCTIONS:
+            raise ValueError(f"Unknown voice kind {kind!r}; expected one of {sorted(VOICE_INSTRUCTIONS)} (a reply is `generate_reply`)")
+        if self.playing:
+            raise RuntimeError("A voice line cannot be asked for while a reply is playing")
+        instruction = VOICE_INSTRUCTIONS[kind]
+        if kind == "backchannel":
+            if not self.engine.in_audio_span or self._gap or not self.speech_seen_in_span:
+                raise RuntimeError("A backchannel needs an open listening span that has heard speech")
+            saved_pos, saved_tokens = self._audio_pos, self.engine.audio_span_tokens
+            self._close_with_instruction(instruction)
+            result = self._generate_tokens_loop(on_clause=on_clause, on_token=on_token, max_tokens=self.cfg.max_backchannel_tokens)
+            self._rollback(saved_pos)
+            self.engine.in_audio_span = True
+            self.engine.audio_span_tokens = saved_tokens
+            self._audio_pos = self.engine.checkpoint()
+            return result
+        if self.engine.in_audio_span:
+            if self.speech_seen_in_span:
+                # The user spoke in this span: it stays their turn, and the instruction follows it.
+                self._close_with_instruction(instruction)
+            else:
+                # Only the quiet of the gap is in the span: drop it and ask as a text turn.
+                self._rollback(self._turn_start)
+                self._decode_tokens(self.prompt.build_text_turn_open_ids(instruction), compute_last_logits=True)
+        else:
+            self._sync_history_prefix()
+            self._turn_start = self.engine.checkpoint()
+            self._decode_tokens(self.prompt.build_text_turn_open_ids(instruction), compute_last_logits=True)
+        self._reset_playing_speech()
+        return self._generate_tokens_loop(on_clause=on_clause, on_token=on_token)
+
+    def _close_with_instruction(self, instruction: str) -> None:
+        """Close the open span with the instruction turn after it and reach the logits of the first token to write."""
+        tail = self.prompt.build_voice_tail_ids(instruction)
+        if self.probe is None:
+            self._close_span_with_tail(tail, compute_last_logits=False)
+            self._decode_tokens([ACT_SPEAK], compute_last_logits=True)
+            return
+        set_embeddings = getattr(self.engine, "set_embeddings", None)
+        if set_embeddings is not None:
+            set_embeddings(False)
+        self._close_span_with_tail(tail, compute_last_logits=True)
+
     def enter_playing(
         self,
         user_turn_text: str | None,
@@ -1077,6 +1250,12 @@ class DuplexSession:
             self._rollback(self._turn_start)
         # Audio that arrived while the reply was being generated belongs to this playback.
         heard_in_generation = [] if self.playing else list(self._playing_frames)
+        if user_turn_text is None and user_audio_n_tokens is None:
+            # A line the model started on its own (an initiative or a continuation).
+            if self._listening_frames and self.speech_seen_in_span:
+                user_audio_n_tokens = self._span_audio_total  # the user spoke before the gap: that audio is their turn
+            else:
+                user_turn_text = ""  # nothing was said: an empty user turn, as the text scenes do
         turn = HistoryTurn(
             user_text=user_turn_text,
             user_audio_n_tokens=user_audio_n_tokens,

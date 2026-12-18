@@ -19,11 +19,22 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from .protocol import ACT_IDLE, ACT_LISTEN, ACT_SPEAK, ACT_YIELD, CONTROL_NAMES
+from .protocol import (
+    ACT_BACKCHANNEL,
+    ACT_CONTINUE,
+    ACT_IDLE,
+    ACT_INITIATE,
+    ACT_LISTEN,
+    ACT_SPEAK,
+    ACT_WAIT,
+    ACT_YIELD,
+    CONTROL_NAMES,
+)
 
 LISTENING = "listening"
 PLAYING = "playing"
-STATE_NAMES = (LISTENING, PLAYING)
+GAP = "gap"  # nobody is talking (after a reply or a user turn that got no reply): WAIT / INITIATE / CONTINUE
+STATE_NAMES = (LISTENING, PLAYING, GAP)
 
 BUNDLE_VERSION = 1
 CONFIG_FILE = "probe_config.json"
@@ -33,16 +44,20 @@ FEATURE_BLOCKS = {"last1": 1, "pool6_mean_last": 2, "pool6_mean_last_delta": 3}
 ARCHITECTURES = ("mlp", "gru", "tcn")
 NORMS = ("ln", "l2", "zs", "none")
 HEAD_CLASSES = {
-    LISTENING: ("ACT_IDLE", "ACT_LISTEN", "ACT_SPEAK"),
+    LISTENING: ("ACT_IDLE", "ACT_LISTEN", "ACT_SPEAK", "ACT_BACKCHANNEL"),
     PLAYING: ("ACT_IDLE", "ACT_LISTEN", "ACT_YIELD"),
+    GAP: ("ACT_WAIT", "ACT_INITIATE", "ACT_CONTINUE"),
 }
-# Metadata only: named in the bundle so a v09.2 head can claim the slot; nothing emits it yet.
-RESERVED_CLASSES = {LISTENING: ("ACT_BACKCHANNEL",), PLAYING: ()}
+# Bundles of v0.9.0 have a 3-output listening head and no gap head: they still load (GAP then always says WAIT).
+LEGACY_LISTENING_CLASSES = ("ACT_IDLE", "ACT_LISTEN", "ACT_SPEAK")
+RESERVED_CLASSES: dict[str, tuple[str, ...]] = {}  # BACKCHANNEL became a real output
+_LEGACY_WAIT_MARGIN = 20.0  # log-probability gap of WAIT over the others in the head-less GAP of an old bundle
 
 _ACT_IDS = {name: tid for tid, name in CONTROL_NAMES.items() if name.startswith("ACT_")}
 _HEAD_IDS = {
-    LISTENING: (ACT_IDLE, ACT_LISTEN, ACT_SPEAK),
+    LISTENING: (ACT_IDLE, ACT_LISTEN, ACT_SPEAK, ACT_BACKCHANNEL),
     PLAYING: (ACT_IDLE, ACT_LISTEN, ACT_YIELD),
+    GAP: (ACT_WAIT, ACT_INITIATE, ACT_CONTINUE),
 }
 _LN_EPS = 1e-5
 _TCN_KERNEL = 3
@@ -103,7 +118,7 @@ def _linear(weight: np.ndarray, x: np.ndarray, bias: np.ndarray) -> np.ndarray:
 class _Group:
     """Ensemble members sharing architecture, width and input norm, evaluated as one batch."""
 
-    def __init__(self, members: Sequence[dict[str, Any]], weights: Sequence[dict[str, np.ndarray]]) -> None:
+    def __init__(self, members: Sequence[dict[str, Any]], weights: Sequence[dict[str, np.ndarray]], n_classes: int) -> None:
         first = members[0]
         self.arch: str = first["arch"]
         self.norm: str = first["norm"]
@@ -146,7 +161,6 @@ class _Group:
                     (w, stack(f"convs.{i}.bias"), stack(f"norms.{i}.weight"), stack(f"norms.{i}.bias"))
                 )
             self.out_w, self.out_b = stack("head.weight"), stack("head.bias")
-        n_classes = len(_HEAD_IDS[LISTENING])
         if self.out_w.shape[1] != n_classes or self.out_b.shape[1:] != (n_classes,):
             raise ValueError(f"Probe members must output {n_classes} classes, got {self.out_w.shape[1]}")
 
@@ -200,7 +214,8 @@ class _Group:
 class _Head:
     """One FSM state's ensemble plus its causal streaming state."""
 
-    def __init__(self, spec: dict[str, Any], weights: Any, prefix: str, feature_mode: str, dim: int) -> None:
+    def __init__(self, spec: dict[str, Any], weights: Any, prefix: str, feature_mode: str, dim: int, n_classes: int) -> None:
+        self.n_classes = n_classes
         self.feature_mode = feature_mode
         self.dim = dim
         members = spec["members"]
@@ -227,7 +242,7 @@ class _Head:
                         f"Probe member {head_prefix} expects {in_dim} inputs, but feature_mode "
                         f"{feature_mode!r} with embedding_dim {dim} gives {dim * FEATURE_BLOCKS[feature_mode]}"
                     )
-            self.groups.append(_Group([members[i] for i in indices], tensors))
+            self.groups.append(_Group([members[i] for i in indices], tensors, n_classes))
         self.reset()
 
     def reset(self) -> None:
@@ -252,7 +267,7 @@ class _Head:
             raise ValueError(f"Expected emb_frames [n>=1, {self.dim}], got {frames.shape}")
         if not np.isfinite(frames).all():
             # Why not run the members: "zs" clipping turns Inf into finite scores, and NaN would stay in their state.
-            return np.full(len(_HEAD_IDS[LISTENING]), np.nan, dtype=np.float32)
+            return np.full(self.n_classes, np.nan, dtype=np.float32)
         feats = self._features(frames)
         logits = []
         for i, group in enumerate(self.groups):
@@ -277,13 +292,15 @@ class OptionCProbe:
         self.embedding_dim = int(config["embedding_dim"])
         self.listening_bias = parse_bias(config.get("listening_bias")) or {}
         self.playing_bias = parse_bias(config.get("playing_bias")) or {}
+        self.gap_bias = parse_bias(config.get("gap_bias")) or {}
         self.logit_ema_alpha_listening = float(config.get("logit_ema_alpha_listening", 1.0))
         self.logit_ema_alpha_playing = float(config.get("logit_ema_alpha_playing", 1.0))
+        self.logit_ema_alpha_gap = float(config.get("logit_ema_alpha_gap", 1.0))
         self.hysteresis: dict[str, int] = {k: int(v) for k, v in config.get("hysteresis", {}).items()}
-        for alpha in (self.logit_ema_alpha_listening, self.logit_ema_alpha_playing):
+        for alpha in (self.logit_ema_alpha_listening, self.logit_ema_alpha_playing, self.logit_ema_alpha_gap):
             if not 0.0 < alpha <= 1.0:  # also false for NaN
                 raise ValueError(f"Probe EMA alpha must be in (0, 1], got {alpha}")
-        if not np.isfinite([*self.listening_bias.values(), *self.playing_bias.values()]).all():
+        if not np.isfinite([*self.listening_bias.values(), *self.playing_bias.values(), *self.gap_bias.values()]).all():
             raise ValueError("Probe calibration bias must be finite")
 
         with np.load(self.bundle_dir / WEIGHTS_FILE, allow_pickle=False) as weights:
@@ -291,11 +308,19 @@ class OptionCProbe:
                 if not np.isfinite(weights[key]).all():
                     raise ValueError(f"Probe weights {key!r} contain NaN or Inf")
             self._heads: dict[str, _Head] = {}
+            self._head_ids: dict[str, tuple[int, ...]] = {}
             for name in STATE_NAMES:
-                spec = config["heads"][name]
-                if tuple(spec["classes"]) != HEAD_CLASSES[name]:
+                spec = config["heads"].get(name)
+                if spec is None:
+                    if name != GAP:
+                        raise ValueError(f"Probe bundle has no head {name!r}")
+                    continue  # an old bundle: GAP always says WAIT
+                classes = tuple(spec["classes"])
+                legacy = name == LISTENING and classes == LEGACY_LISTENING_CLASSES
+                if classes != HEAD_CLASSES[name] and not legacy:
                     raise ValueError(f"Head {name!r} must output {HEAD_CLASSES[name]}, got {spec['classes']}")
-                self._heads[name] = _Head(spec, weights, name, self.feature_mode, self.embedding_dim)
+                self._head_ids[name] = _HEAD_IDS[name][: len(classes)]
+                self._heads[name] = _Head(spec, weights, name, self.feature_mode, self.embedding_dim, len(classes))
 
     def session_config_overrides(self) -> dict[str, Any]:
         """Calibration and hysteresis of this bundle as `SessionConfig` keyword arguments."""
@@ -304,11 +329,16 @@ class OptionCProbe:
             "playing_bias": dict(self.playing_bias),
             "logit_ema_alpha_listening": self.logit_ema_alpha_listening,
             "logit_ema_alpha_playing": self.logit_ema_alpha_playing,
+            "gap_bias": dict(self.gap_bias),
+            "logit_ema_alpha_gap": self.logit_ema_alpha_gap,
         }
         for key, field_name in (
             ("onset_confirm_ticks", "speech_onset_confirm_ticks"),
             ("speak_confirm_ticks", "speak_confirm_ticks"),
             ("yield_confirm_ticks", "yield_confirm_ticks"),
+            ("backchannel_confirm_ticks", "backchannel_confirm_ticks"),
+            ("initiate_confirm_ticks", "initiate_confirm_ticks"),
+            ("continue_confirm_ticks", "continue_confirm_ticks"),
         ):
             if key in self.hysteresis:
                 out[field_name] = self.hysteresis[key]
@@ -317,11 +347,16 @@ class OptionCProbe:
     def reset_state(self, state_name: str | None = None) -> None:
         """Forget the streaming state of one head (`"listening"` / `"playing"`), or of both."""
         for name in STATE_NAMES if state_name is None else (state_name,):
-            self._heads[name].reset()
+            if name in self._heads:
+                self._heads[name].reset()
 
     def step(self, state_name: str, emb_frames: np.ndarray) -> dict[int, float]:
+        if state_name not in self._heads:  # GAP of an old bundle: nothing to say, whatever the audio
+            if state_name != GAP:
+                raise KeyError(state_name)
+            return {tid: (0.0 if tid == ACT_WAIT else -_LEGACY_WAIT_MARGIN) for tid in _HEAD_IDS[GAP]}
         scores = self._heads[state_name].step(emb_frames)
-        return {tid: float(v) for tid, v in zip(_HEAD_IDS[state_name], scores)}
+        return {tid: float(v) for tid, v in zip(self._head_ids[state_name], scores)}
 
     def step_listening(self, emb_frames: np.ndarray) -> dict[int, float]:
         return self.step(LISTENING, emb_frames)
@@ -407,8 +442,8 @@ def export_torch_probe_to_npz(
                 arrays[f"{name}.{i}.{key}"] = tensor.detach().cpu().numpy().astype(np.float32)
         heads[name] = {
             "architecture": specs[0]["arch"] if len(specs) == 1 else "ensemble",
-            "classes": list(HEAD_CLASSES[name]),
-            "reserved_classes": list(RESERVED_CLASSES[name]),
+            "classes": list(LEGACY_LISTENING_CLASSES if name == LISTENING else HEAD_CLASSES[name]),  # the v2 candidates have 3 listening outputs
+            "reserved_classes": list(RESERVED_CLASSES.get(name, ())),
             "members": specs,
         }
 
