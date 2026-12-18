@@ -1015,40 +1015,52 @@ def run_manifest_audit(path: Path, root: Path = REPO_ROOT, sample: int = 20) -> 
 # Gemini Task scripts (G4-G8): the 7 jsonl files of `train/gemini_task/PROMPT_all.md`
 # ---------------------------------------------------------------------------
 
-SCRIPT_FILES = (
-    "g8_decl", "g8_wait", "g4_talks", "g5_scenes", "g6_scenes", "g7_barge", "g7_backchannel",
-)
+SCRIPT_SETS = {
+    "all": ("g8_decl", "g8_wait", "g4_talks", "g5_scenes", "g6_scenes", "g7_barge", "g7_backchannel"),
+    "more": ("m5_stay_think", "m5_speak_wait", "m4_talks_eval_style", "m7_barge", "m7_backchannel"),
+}
+SCRIPT_FILES = SCRIPT_SETS["all"]
+_TALK_FILES = ("g4_talks", "m4_talks_eval_style")
+_SCENE_FILES = ("g5_scenes", "m5_stay_think", "m5_speak_wait")
+_BARGE_FILES = ("g7_barge", "m7_barge")
+_BC_FILES = ("g7_backchannel", "m7_backchannel")
+
+
+def _script_rows(folder: Path, name: str) -> list[dict]:
+    p = folder / f"{name}.jsonl"
+    return _read_jsonl(p) if p.is_file() else []
 
 
 def _script_pools(folder: Path) -> dict[str, list[dict]]:
     """Spoken texts per file and role, as rows the T1-T6 checks read (`response_text`)."""
-    def rows_of(name: str) -> list[dict]:
-        p = folder / f"{name}.jsonl"
-        return _read_jsonl(p) if p.is_file() else []
-
     def pool(items: list[tuple[str, str]]) -> list[dict]:
         return [{"id": i, "response_text": t, "text_input": ""} for i, t in items if t and t.strip()]
 
     pools: dict[str, list[dict]] = {}
-    pools["g8_decl"] = pool([(r["id"], r.get("text", "")) for r in rows_of("g8_decl")])
-    pools["g8_wait"] = pool([(r["id"], r.get("text", "")) for r in rows_of("g8_wait")])
-    pools["g4_talks"] = pool([(r["id"], "".join(s.get("text", "") for s in r.get("segments", []))) for r in rows_of("g4_talks")])
-    g5 = rows_of("g5_scenes")
-    for exp in ("speak", "stay"):
-        pools[f"g5_{exp}"] = pool([
-            (f"{r['id']}#{i}", h.get("text", "")) for r in g5 if r.get("expect") == exp
-            for i, h in enumerate(r.get("history", []))
-        ] + [(f"{r['id']}#f", r.get("user_final", "")) for r in g5 if r.get("expect") == exp])
-    g6 = rows_of("g6_scenes")
+    for n in ("g8_decl", "g8_wait"):
+        pools[n] = pool([(r["id"], r.get("text", "")) for r in _script_rows(folder, n)])
+    for n in _TALK_FILES:
+        pools[n] = pool([(r["id"], "".join(x.get("text", "") for x in r.get("segments", []))) for r in _script_rows(folder, n)])
+    for n in _SCENE_FILES:
+        rows = _script_rows(folder, n)
+        for exp in ("speak", "stay"):
+            pools[f"{n}_{exp}"] = pool([
+                (f"{r['id']}#{i}", h.get("text", "")) for r in rows if r.get("expect") == exp
+                for i, h in enumerate(r.get("history", []))
+            ] + [(f"{r['id']}#f", r.get("user_final", "")) for r in rows if r.get("expect") == exp])
+    rows = _script_rows(folder, "g6_scenes")
     for exp in ("continue", "stay"):
         pools[f"g6_{exp}"] = pool([
-            (f"{r['id']}#{i}", h.get("text", "")) for r in g6 if r.get("expect") == exp
+            (f"{r['id']}#{i}", h.get("text", "")) for r in rows if r.get("expect") == exp
             for i, h in enumerate(r.get("history", []))
         ])
-    pools["g7_barge_ai"] = pool([(r["id"], "".join(r.get("ai_segments", []))) for r in rows_of("g7_barge")])
-    pools["g7_barge_user"] = pool([(r["id"], r.get("user_text", "")) for r in rows_of("g7_barge")])
-    pools["g7_backchannel_ai"] = pool([(r["id"], "".join(r.get("ai_segments", []))) for r in rows_of("g7_backchannel")])
-    return pools
+    for n in _BARGE_FILES:
+        rows = _script_rows(folder, n)
+        pools[f"{n}_ai"] = pool([(r["id"], "".join(r.get("ai_segments", []))) for r in rows])
+        pools[f"{n}_user"] = pool([(r["id"], r.get("user_text", "")) for r in rows])
+    for n in _BC_FILES:
+        pools[f"{n}_ai"] = pool([(r["id"], "".join(r.get("ai_segments", []))) for r in _script_rows(folder, n)])
+    return {k: v for k, v in pools.items() if v}
 
 
 def _check_script_leakage(pools: dict[str, list[dict]], ev: dict) -> dict:
@@ -1078,15 +1090,15 @@ def _check_script_leakage(pools: dict[str, list[dict]], ev: dict) -> dict:
 
 
 def _check_script_cross(folder: Path) -> dict:
-    """The same sentence must not serve two roles (g7 barge/backchannel AI text; g8 decl/wait)."""
-    def texts(name: str, f) -> set[str]:
-        p = folder / f"{name}.jsonl"
-        return {f(r) for r in _read_jsonl(p)} if p.is_file() else set()
+    """The same sentence must not serve two roles (g7/m7 barge vs backchannel AI text; g8 decl vs wait)."""
+    def ai(names) -> set[str]:
+        return {"".join(r.get("ai_segments", [])) for n in names for r in _script_rows(folder, n)}
 
-    barge = texts("g7_barge", lambda r: "".join(r.get("ai_segments", [])))
-    bc = texts("g7_backchannel", lambda r: "".join(r.get("ai_segments", [])))
-    decl = texts("g8_decl", lambda r: r.get("text", ""))
-    wait = texts("g8_wait", lambda r: r.get("text", ""))
+    def txt(n: str) -> set[str]:
+        return {r.get("text", "") for r in _script_rows(folder, n)}
+
+    barge, bc = ai(_BARGE_FILES), ai(_BC_FILES)
+    decl, wait = txt("g8_decl"), txt("g8_wait")
     stem = {d.rstrip("。！") for d in decl}
     stem_hits = [w for w in wait if w.rstrip("、") in stem]
     return {
@@ -1097,17 +1109,44 @@ def _check_script_cross(folder: Path) -> dict:
     }
 
 
-def audit_scripts(folder: Path, ev: dict | None = None) -> tuple[dict, bool]:
-    """Anti-template blockers (T1-T6 per file and role), evaluation overlap and cross-file reuse."""
-    ev = ev if ev is not None else rail_eval_index()
+def _check_script_prior(pools: dict[str, list[dict]], prior: list[Path], n: int = 12) -> dict:
+    """Sentences and content n-grams (default 12) that already appear in earlier received scripts."""
+    def grams(text: str) -> set[str]:
+        t = re.sub(r"[、。！？\s]", "", text)
+        return {t[i : i + n] for i in range(len(t) - n + 1)}
+
+    seen_texts: set[str] = set()
+    seen: set[str] = set()
+    for pr in prior:
+        for rows in _script_pools(pr).values():
+            for r in rows:
+                seen_texts.add(r["response_text"])
+                seen |= {g for g in grams(r["response_text"]) if not is_ending_only_gram(g)}
+    hits = sorted({
+        r["id"].split("#")[0] for rows in pools.values() for r in rows
+        if r["response_text"] in seen_texts or any(g in seen for g in grams(r["response_text"]) if not is_ending_only_gram(g))
+    })
+    return {"pass": not hits, "n_rows": len(hits), "ids": hits[:200]}
+
+
+def audit_scripts(folder: Path, ev: dict | None = None, prior: list[Path] | None = None) -> tuple[dict, bool]:
+    """Anti-template blockers (T1-T6 per file and role), evaluation overlap and cross-file reuse.
+
+    `prior`: folders of earlier received scripts. A sentence or a 12-gram (punctuation ignored, not only endings)
+    copied from them fails S3. The bar is 12, not 8: the same collocations recur across scripts of one domain.
+    """
+    ev = dict(ev if ev is not None else rail_eval_index())
     pools = _script_pools(folder)
-    missing = [n for n in SCRIPT_FILES if not (folder / f"{n}.jsonl").is_file()]
+    in_use = [ns for ns in SCRIPT_SETS.values() if any((folder / f"{n}.jsonl").is_file() for n in ns)] or [SCRIPT_FILES]
+    missing = [n for ns in in_use for n in ns if not (folder / f"{n}.jsonl").is_file()]
     checks: dict[str, dict] = {"S0_files": {"pass": not missing, "missing": missing}}
     for name, rows in pools.items():
         if rows:
             checks[name] = {"n": len(rows), **{k: v for k, v in audit_anti_template(rows).items()}}
     checks["S1_no_overlap_with_rail_data"] = _check_script_leakage(pools, ev)
     checks["S2_cross_file_reuse"] = _check_script_cross(folder)
+    if prior:
+        checks["S3_no_copy_of_prior_scripts"] = _check_script_prior(pools, prior)
     ok = all(
         c["pass"] if "pass" in c else all(v["pass"] for k, v in c.items() if isinstance(v, dict) and "pass" in v)
         for c in checks.values()
@@ -1440,11 +1479,12 @@ def main() -> int:
     ap.add_argument("--text-only", action="store_true", help="Run only T1-T6, T10, T11 and print JSON")
     ap.add_argument("--manifest", type=Path, default=None, help="Audit a head-training manifest.jsonl instead")
     ap.add_argument("--sample", type=int, default=20, help="Rows of the meaning-check sample (manifest)")
-    ap.add_argument("--scripts", type=Path, default=None, help="Audit a Gemini Task script folder (g8/g4/g5/g6/g7 jsonl)")
+    ap.add_argument("--scripts", type=Path, default=None, help="Audit a Gemini Task script folder (g8/g4/g5/g6/g7 or m5/m4/m7 jsonl)")
+    ap.add_argument("--prior", type=Path, action="append", default=[], help="Earlier script folder to check overlap against (repeatable)")
     args = ap.parse_args()
 
     if args.scripts is not None:
-        report, ok = audit_scripts(args.scripts)
+        report, ok = audit_scripts(args.scripts, prior=args.prior)
         sys.stdout.reconfigure(encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if ok else 1

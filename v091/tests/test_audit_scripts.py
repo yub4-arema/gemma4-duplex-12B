@@ -120,3 +120,44 @@ def test_wait_made_by_cutting_decl_fails(tmp_path):
         f["g8_wait"][0]["text"] = f["g8_decl"][0]["text"].rstrip("。") 
     rep, ok = run(tmp_path, m)
     assert not ok and rep["checks"]["S2_cross_file_reuse"]["g8_wait_is_decl_minus_ending"] == 1
+
+
+def build_more(tmp: Path, mutate=None) -> Path:
+    u = UTTER
+    files = {
+        "m5_stay_think": [
+            {"id": f"m5s_{i}", "expect": "stay", "last_role": "model", "user_final": "",
+             "history": [{"role": "user", "text": u[i]}, {"role": "model", "text": u[6 + i]}]} for i in range(4)],
+        "m5_speak_wait": [
+            {"id": f"m5k_{i}", "expect": "speak", "last_role": "model", "user_final": "",
+             "history": [{"role": "user", "text": u[12 + i]}, {"role": "model", "text": u[16 + i]}]} for i in range(4)],
+        "m4_talks_eval_style": [{"id": f"m4_{i}", "segments": [{"text": u[20 + i] + "。", "bc": False}]} for i in range(4)],
+        "m7_barge": [{"id": f"m7b_{i}", "ai_segments": [u[i][:20] + "、", u[i][20:] + "。"], "user_text": u[10 + i]} for i in range(4)],
+        "m7_backchannel": [{"id": f"m7c_{i}", "ai_segments": [u[14 + i][:20] + "、", u[14 + i][20:] + "。"], "bc_text": "うん"} for i in range(4)],
+    }
+    if mutate:
+        mutate(files)
+    for n, rows in files.items():
+        write(tmp, n, rows)
+    return tmp
+
+
+def test_more_set_passes_and_missing_file_is_named(tmp_path):
+    rep, ok = A.audit_scripts(build_more(tmp_path), ev=EV)
+    assert ok and not failed(rep), failed(rep)
+    (tmp_path / "m7_barge.jsonl").unlink()
+    rep, ok = A.audit_scripts(tmp_path, ev=EV)
+    assert not ok and rep["checks"]["S0_files"]["missing"] == ["m7_barge"]
+
+
+def test_copy_of_earlier_script_fails(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir(), new.mkdir()
+    build(old)
+    def m(f):
+        f["m4_talks_eval_style"][0]["segments"] = [{"text": UTTER[12] + "。", "bc": False}]  # same as g4_talks[0]
+    build_more(new, m)
+    rep, ok = A.audit_scripts(new, ev=EV, prior=[old])
+    assert not ok and rep["checks"]["S3_no_copy_of_prior_scripts"]["ids"] and "m4_0" in rep["checks"]["S3_no_copy_of_prior_scripts"]["ids"]
+    rep, ok = A.audit_scripts(new, ev=EV)
+    assert ok
