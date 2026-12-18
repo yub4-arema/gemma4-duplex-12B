@@ -221,3 +221,62 @@ def test_excluded_covers_rail_data_speakers_texts_and_audio():
     assert ev["speakers"] <= spk
     assert ev["hashes"] <= hashes
     assert {t for t in ev["texts"] if t in txt} or not txt
+
+
+# ---------------------------------------------------------------- manifest.main の --extra / --wait-open-only
+def _run_manifest_main(tmp_path, monkeypatch, extra_rows, flags=(), hashes=frozenset()):
+    import json
+
+    for r in extra_rows:
+        p = tmp_path / r["audio"]
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(r["id"].encode())
+    extra = tmp_path / "rows.jsonl"
+    extra.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in extra_rows), encoding="utf-8")
+    out = tmp_path / "out.jsonl"
+    monkeypatch.setattr(M, "ROOT", tmp_path)
+    monkeypatch.setattr(M, "excluded", lambda: ({"spk_eval"}, {"評価の文です。"}, set(hashes)))
+    monkeypatch.setattr(M, "prev_rows", lambda spk, txt: [])
+    monkeypatch.setattr(M, "v09_rows", lambda spk, txt, n, seed: [])
+    monkeypatch.setattr(M.random.Random, "sample", lambda self, pop, k: list(pop)[:k])  # 目視用の抜き取り（24 件）が少数の表で落ちないように
+    monkeypatch.setattr(sys, "argv", ["manifest.py", str(out), "--extra", str(extra), *flags])
+    M.main()
+    return [json.loads(l) for l in out.read_text(encoding="utf-8").splitlines()]
+
+
+def _extra_row(i, text, kind, reply, speaker="spk_tr_1"):
+    return {"id": f"x{i}", "src": "head_gemini", "kind": kind, "audio": f"wav/x{i}.wav", "split": "train", "speaker": speaker,
+            "text": text, "lead_ms": 500.0, "end_ms": 2500.0, "reply": reply, "n_ticks": 20, "system": None, "history": [],
+            "audio_sha256": "stale"}
+
+
+def test_manifest_extra_rows_drop_excluded_speaker_and_text_and_strip_hash(tmp_path, monkeypatch):
+    rows = [
+        _extra_row(1, "駅前のパン屋さんが来月で閉まると聞きました。", "short_reply", True),
+        _extra_row(2, "窓の外で猫が鳴いていて眠れませんでした。", "short_reply", True, speaker="spk_eval"),
+        _extra_row(3, "評価の文です。", "short_reply", True),
+    ]
+    out = _run_manifest_main(tmp_path, monkeypatch, rows)
+    assert [r["id"] for r in out] == ["x1"]
+    assert "audio_sha256" not in out[0]
+
+
+def test_manifest_wait_open_only_drops_only_finished_no_reply_clips(tmp_path, monkeypatch):
+    rows = [
+        _extra_row(1, "ちょっと待ってね、えっと。", "short_wait", False),
+        _extra_row(2, "どうしようかなあ、うーん、", "short_wait", False),
+        _extra_row(3, "いいお天気ですね。", "short_reply", True),
+        _extra_row(4, "昨日見た映画がとても良かったです。", "short_wait", False),
+    ]
+    kept = {r["id"] for r in _run_manifest_main(tmp_path, monkeypatch, rows, ["--wait-open-only"])}
+    assert kept == {"x2", "x3"}
+    kept_all = {r["id"] for r in _run_manifest_main(tmp_path, monkeypatch, rows)}
+    assert kept_all == {"x1", "x2", "x3", "x4"}
+
+
+def test_manifest_rejects_extra_audio_that_is_rail_audio(tmp_path, monkeypatch):
+    import hashlib
+
+    rows = [_extra_row(1, "駅前のパン屋さんが来月で閉まると聞きました。", "short_reply", True)]
+    with pytest.raises(SystemExit):
+        _run_manifest_main(tmp_path, monkeypatch, rows, hashes={hashlib.sha256(b"x1").hexdigest()})
