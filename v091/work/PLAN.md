@@ -449,3 +449,9 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
   - `fit_all.require_taught_outputs(state, counts)`: 出力のどれかの正例が 0 件、または出力の数と合わないとき ValueError（クラス名を含める）。`main` が学習（`train_net`）より前、書き出し（`write_text`・`savez`・`mkdir`）より前に呼ぶ（AST で順序を確認）。USER の正例がない学習表では 4 出力のヘッドを書き出さない。
   - `fit_all.replay_gap` の戻りに `user_hit`（onset 以降に USER が出た利用者行の割合）・`user_early`（onset より前に出た割合）・`user_false`（onset のない行で USER が出た割合）を足す。確認 tick が効く。利用者の行が 0 でも割り算で落ちない。`USER_FALSE_MAX = 0.05` を定数にし、`main` の gap の bias 選択が使う。
 - USER の正例は gap 状態での再抽出（GPU、補助担当）から作る。行には `user_onset_ms` を持たせ、台本は合成の時の話し始めの値を入れる（audit_dataset の対象）。
+
+## USER の正例の材料と学習の状況（2026-12-18 夜、code 担当）
+- 作ったもの: `work/all/manifest_ugap.jsonl`（471 行）と `work/all/feats_ugap/f_w0..3.npz`（471 クリップ、形は表と一致、gpu02 で `extract.py --state gap`、一時物は削除済み）。材料は g7 の割り込み 471 本（synth 272・synth_more 199。val 17）を、モデルの話の後の gap 状態（`enter_gap`）で聞いた特徴。`user_onset_ms` は合成の `lead_ms`（2619〜6000 ms、中央 6000）。全行が `expect=stay`、`gap_kind=initiative`。
+- A1 の 5 点との照合（満たさないので作り直しの計画を報告する。学習は止めている）: (1) 沈黙と声の継ぎ目はなし（元から 1 本の音）。クロスフェードの要件は別の作り方になる。 (2) 非音声の WAIT 負例なし。 (3) ラベルは onset 以降の全 tick が USER（テストの仕様）。 (4) 履歴の最後の返答は 471/471 が文末（。！？）で終わる完結形で、途中で切れた形は 0。 (5) onset は 2619〜6000 ms に偏り、短い沈黙（1 tick）がない。
+- 統合版の学習: 手元で流してメモリ 17.7 GB を使い、メインが止めた（`bundles/u_unified` は未作成）。gpu02 の `/data/t2511162/tofu-llm/.venv`（torch 2.11 cu128、CUDA 可）なら fit_all を回せる。特徴・表は約 4 GB の転送が要る。
+- テストと食い違う点（変えていない）: `test_head_labels::test_signatures_…`（gap_labels の引数に user_onset_ms がない）と、`test_head_playing::test_playing_options_…[extract.py]`（`--state` の choices に gap がない）。どちらも新しい仕様と古い検査の食い違い。
