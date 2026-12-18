@@ -246,3 +246,10 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 - `probe.py`: 聞き取りヘッドの出力に BACKCHANNEL を足す（`RESERVED_CLASSES` を実際の出力へ）。場の空きのヘッド出力 `{WAIT, INITIATE, CONTINUE}` を足す。バンドルの形式は後方互換（出力数 3 のバンドルはそのまま読める）。
 - `session.py`: BACKCHANNEL が出たら状態は LISTEN のまま、本体に相槌を書かせる。場の空きで INITIATE / CONTINUE が出たら本体に文を書かせる。
 - `rail_run.py`: `output_kind` が上の出力を読む（test 担当の持ち物なので、依頼だけ出す）。
+
+### G4・G5・G6 の現状値の取り直し（2026-12-18、p1、今の src・ガードなし）
+- `rail_run.py initiative` / `continuation` を p1 で 1 本ずつ流し（ロック付きの `work/chain_t.sh`、終了後に常駐なし）、`work/rail_runs_p1/` に置いた。採点は rail の検査のコピー（`work/baseline_checks_p1`、記録の置き場と採用バンドルだけ p1 に変更）。G4 は既存の `rail_runs_p1/talks_test`。
+- G4: 相槌 0/66、相槌の区間内 0/0、本返答の奪取 3/66（4.5%、線の 10% 以下は通る。以前の基準 15/66 から p1 で減った）。
+- G5: 話しかけ 0/30、黙る場面で話しかけ 0/30、最後に話した割合の差 0。
+- G6: 続き 0/30（512 トークン切れ 0/18）、完結で続ける 0/30。
+- 読み取り: 今の src は相槌・話しかけ・続きの出力を持たないので 0 は想定どおり。G4 の奪取 10% 以下は p1 の聞き取りヘッドで既に通る。残りは新しい出力（BACKCHANNEL・INITIATE・CONTINUE）を足す作業で、テスト担当のテスト待ち。
