@@ -455,3 +455,17 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 - A1 の 5 点との照合（満たさないので作り直しの計画を報告する。学習は止めている）: (1) 沈黙と声の継ぎ目はなし（元から 1 本の音）。クロスフェードの要件は別の作り方になる。 (2) 非音声の WAIT 負例なし。 (3) ラベルは onset 以降の全 tick が USER（テストの仕様）。 (4) 履歴の最後の返答は 471/471 が文末（。！？）で終わる完結形で、途中で切れた形は 0。 (5) onset は 2619〜6000 ms に偏り、短い沈黙（1 tick）がない。
 - 統合版の学習: 手元で流してメモリ 17.7 GB を使い、メインが止めた（`bundles/u_unified` は未作成）。gpu02 の `/data/t2511162/tofu-llm/.venv`（torch 2.11 cu128、CUDA 可）なら fit_all を回せる。特徴・表は約 4 GB の転送が要る。
 - テストと食い違う点（変えていない）: `test_head_labels::test_signatures_…`（gap_labels の引数に user_onset_ms がない）と、`test_head_playing::test_playing_options_…[extract.py]`（`--state` の choices に gap がない）。どちらも新しい仕様と古い検査の食い違い。
+
+## USER 正例の作り直し: 合成の道具の仕様と、非音声の資産の調査（2026-12-18 夜、code 担当。止めて報告）
+### 変えた src（test 担当への連絡）に入れる案（新しい合成の道具。テストが先。コードなし）
+- 場所の案: `train/head/synth_gap_user.py`（既存の `synth_all.py` の TTS 呼び出し `synth.speak`・`synth_dsp` の部品を使う）。材料は `work/gemini_task/all_train_dropcheck/g7_barge.jsonl`（`ai_segments`・`onset_seg`・`user_text`）と、その追加分（m7）の学習分。val と評価に関わる id・話者（spk_ev）は使わない。
+- 1 本の台本から 1 行を作る（行 = 履歴 1 ターン + gap の音声）:
+  - 履歴の最後のモデルの返答: `cut="full"` は `ai_segments` 全部、`cut="mid"` は `onset_seg` の区切りの終わりまで（`"".join(ai_segments[:onset_seg+1])`）。約半数ずつ（id のハッシュで決める）。
+  - 音声 = 沈黙（`gap_silence_ms`、1 tick = 240 ms から 6000 ms まで一様。台本の id から決まる種で固定）→ 利用者の声（`user_text` の文だけを spk_tr_* で合成。切り出さない）。全体に同じ背景ノイズを重ね、沈黙と声の継ぎ目は 20 ms のクロスフェード。
+  - `user_onset_ms` = 沈黙の長さ（クロスフェードの始まり）で、合成の時の値をそのまま行に書く。行に `cut`・`gap_silence_ms`・`seed` を持たせる。
+- 非音声の負例は同じ形の沈黙に非音声（声なし）を置く。全 tick WAIT（`user_onset_ms=None`）。
+- テストの案: (1) 同じ台本・同じ種で行がバイト単位で同じ。(2) `cut="mid"` の履歴は `onset_seg` の区切りまでで、`full` はそれより長い。 (3) 沈黙の長さが 240〜6000 ms に散る（1 tick 以下が 1 割以上など、分布の下限を持つ）。(4) 継ぎ目の前後 20 ms で振幅の段差が小さい（クロスフェード）。(5) 背景ノイズは沈黙と声の全体に同じ（継ぎ目で平均レベルが変わらない）。(6) `user_onset_ms` は沈黙の長さ以上・行の末尾以下で、`gap_labels` が通る。(7) val・評価の id、spk_ev、`rail/data` の音を使わない（AST・id の検査）。(8) 声を持つ負例の行がない。
+### 非音声の資産（打鍵音・咳・物音）の調査結果: 学習用として使えるものが見つからない
+- v08_1・v08・v091・v09 の下と sol の `~/tofu_assets`・gpu02 の `/data/t2511162` を探した（名前に cough・keyboard・noise・esc50・musan・audioset を含むもの）。実音の非音声コーパスは 0 件。
+- 候補（実音ではない）: (a) `v09/work/option_c_v4/wavs/train/v4_train_noise_listen_*`（160）・`v4_train_noise_play_*`（260）。中身は `build_aug.py` の `noise_bed`（pink・brown ノイズ、-90〜-45 dBFS）で、咳・打鍵音ではない。sol の `~/tofu_assets/data/option_c_v4_wavs`（5640 ファイル、同じ物）にもある。v09 は読み取りの再利用の許可の対象外（AGENTS.md の列挙は v08_1/data・v08_1/work/tts・v08/data/common_voice_ja・v08_1/models）。 (b) `ambient_5min.wav`（sol の `data/duplex_v2_wavs/eval_v2/`）は評価の音（使わない）。 (c) `v08/data/common_voice_ja` は声。
+- 作る場合の選択肢（判断はメイン）: 非音声を (i) 公開コーパス（ESC-50・MUSAN の noise など。ライセンスは CC BY-NC・CC BY 系で、使ってよいか要確認）を sol/gpu02 側へ直接ダウンロードする、(ii) 合成（ノイズのバースト・インパルス）で作る（機械テンプレにはあたらないが実音ではない）、(iii) 今回は負例なしで進める。
