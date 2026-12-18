@@ -469,3 +469,14 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 - v08_1・v08・v091・v09 の下と sol の `~/tofu_assets`・gpu02 の `/data/t2511162` を探した（名前に cough・keyboard・noise・esc50・musan・audioset を含むもの）。実音の非音声コーパスは 0 件。
 - 候補（実音ではない）: (a) `v09/work/option_c_v4/wavs/train/v4_train_noise_listen_*`（160）・`v4_train_noise_play_*`（260）。中身は `build_aug.py` の `noise_bed`（pink・brown ノイズ、-90〜-45 dBFS）で、咳・打鍵音ではない。sol の `~/tofu_assets/data/option_c_v4_wavs`（5640 ファイル、同じ物）にもある。v09 は読み取りの再利用の許可の対象外（AGENTS.md の列挙は v08_1/data・v08_1/work/tts・v08/data/common_voice_ja・v08_1/models）。 (b) `ambient_5min.wav`（sol の `data/duplex_v2_wavs/eval_v2/`）は評価の音（使わない）。 (c) `v08/data/common_voice_ja` は声。
 - 作る場合の選択肢（判断はメイン）: 非音声を (i) 公開コーパス（ESC-50・MUSAN の noise など。ライセンスは CC BY-NC・CC BY 系で、使ってよいか要確認）を sol/gpu02 側へ直接ダウンロードする、(ii) 合成（ノイズのバースト・インパルス）で作る（機械テンプレにはあたらないが実音ではない）、(iii) 今回は負例なしで進める。
+
+## 学習側の正則化・割り込みの ignore・USER 3 tick・USER 正例の合成道具のテスト（2026-12-18、test 担当。実装はまだない）
+- `tests/test_head_regularization.py`（決めた名前は冒頭の docstring）。実装が満たす点:
+  - fit_all: 定数 `INPUT_DROPOUT_RANGE=(0.3,0.5)`・`BOTTLENECK_RANGE=(64,128)`・`NOISE_REL_RANGE=(0.05,0.17)`・`DEFAULT_*`（dropout 0.3・bottleneck 96・noise 0.10・weight decay 0.05、上限 1.0）。`check_reg` が範囲外を ValueError（引数名入り）にし、main が学習前に呼ぶ。CLI `--input-dropout --bottleneck --noise-rel --weight-decay`（既定は定数から）。
+  - `add_feature_noise(x, rel, rng)`: tick のベクトルごとに相対 L2 = rel。0 のベクトル（詰め物）は 0 のまま。`build_net(states, bottleneck=, input_dropout=, noise_rel=)` は noise を `net.training` のときだけ加える。eval・`ensemble_lp`・書き出しは決定的で、設定は重みに残らない。`train_net(..., weight_decay=)` は AdamW へ。
+  - ボトルネックは GRU と本体の線形層の出力次元で、`member_spec(bottleneck)` が probe_config の hidden に書く。実行時（probe.py）はそのまま読める（torch の eval の出力と一致するテストあり）。
+  - torch が要る 8 件は `importorskip` で飛ぶ（手元は torch なし。gpu 側の venv で回して確かめる）。
+  - PLAYING: `manifest_all.IGNORE=-100`。yield 行は話し始めの tick を IGNORE、次の tick から YIELD（`shift_ticks` が 0 でも 1 でも同じ）。相槌・環境音の行は今のまま。`manifest.labels_playing` は変えない。旧 `test_head_all` の yield の行ラベルの比較は、相槌の行へ直した。
+- `tests/test_gap_user_train.py`: gap の USER は onset の tick から `USER_LABEL_TICKS=3` tick だけ、その後ろは `IGNORE`（行の終わりで打ち切り、沈黙の長さに依らない）。行に継ぎ目の情報（`silence_ms`・`prev_reply_complete` など）があってもラベルは onset だけで決まる。古い検査 2 件（`gap_labels` の `user_onset_ms`、extract の `--state gap`）は新しい仕様に合わせて直した。
+- `tests/test_synth_gap_user.py`（15 件、TTS・torch なし）: `plan_row`・`splice_with_noise`・`build_row`・`eligible_scripts`（冒頭に名前）。沈黙は 240〜10000 ms で両端も出る。cut は full/mid が約半々。継ぎ目は 20 ms の線形フェードで、背景ノイズはクリップ全体に 1 回。`user_onset_ms` は合成の沈黙の長さで、声のない行は None・全 WAIT。val と評価の id を外す。
+- 決めた解釈: 目標で決まる 3 点（yield の YIELD 位置は shift に依らない、weight decay の既定を 0.05 に強める、ノイズ・dropout は train のみ）。方針判断で止めたものはなし。
