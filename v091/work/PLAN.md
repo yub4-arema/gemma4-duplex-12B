@@ -391,3 +391,23 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 - 理由（clips.jsonl の集計）: G6 の continue 30 場面で出たのは、`continuation` が 4、`initiative` が 19（c は 3 と 12）。**gap ヘッドが INITIATE と CONTINUE を取り違えている**（どちらも話すが、種類が違う）。d の選んだ bias は INITIATE +2・CONTINUE +2 で、同点なら INITIATE が勝つ。重みの上限や bias で動かせる差ではなく、特徴の側で見分けがついていない。さらに continue の 23/30・stay の 25/30 で、1〜2 tick 目に聞き取りヘッドが LISTEN を出して gap を抜けている（c も同じ）。
 - G5 の黙る側: stay/user 8/15・stay/model 6/15（c は 7/15・7/15）。last_is_question の stay 4 場面中 2 が話す。合図語の場面は評価に 0 件。前の分析（学習の stay は合図語入り、評価の stay は合図なし）のまま。
 - 次の一手: (1) 追加台本（G5 の stay 200・speak「待」120）の特徴がそろったら統合ヘッドを学習し直し、gap を聞き取り・gap の両方で学習する（G5 の黙る側が主）。(2) G6 は台本の側の問題。continue と initiative（model が話したあと黙る場面）の hidden を見分ける材料がない。追加依頼に「モデルの話が途中で切れた形」と「完結した形」を同じ話題で対にした場面を足す案（test・Gemini 担当の台本）と、gap 抜け（1〜2 tick で LISTEN）の原因の確認（src。テストが先）を挙げる。
+
+## gap を 1〜2 tick で抜ける原因（調査のみ、src は変えていない。2026-12-18、code 担当）
+### 原因
+- 抜ける出来事は `rail_run.stream` の `res.user_speech_heard and s.state == GAP` → `leave_gap()`。`user_speech_heard` は `session._observe` が gap の間、**同じ隠れ状態を聞き取りヘッドでも読み**（`probe.step(LISTENING, …)`）、LISTEN・SPEAK・BACKCHANNEL が `speech_onset_confirm_ticks`（既定 1）tick 続いたときに立つ。
+- d_split の continuation 60 場面では 48 場面（continue 23/30・stay 25/30）で 1〜3 tick 目に LISTEN が出て抜け、そのあと 20〜35 tick（5〜8 秒）LISTEN が続く（tick 列は `LLLL…` で、場面の音は -58 dBFS の室内ノイズだけ）。抜けた場面は聞き取り状態になるので、**CONTINUE は無視され（`_initiate_or`）、INITIATE だけが出る**。これが「continue 場面で initiative 19・continuation 4」の中身。抜けなかった 12 場面では continuation が 1.4〜1.7 秒で出ている。
+- 聞き取りヘッドの重みは b・c・d で同一（配列を比較して確認）。変わったのは gap ヘッドだけなので、原因は gap の学習ではなく**聞き取りヘッドが gap の沈黙を IDLE と読めない**こと。
+- CPU で再現した（GPU なし）。d_split の聞き取りヘッドを、学習用の gap 行の特徴（`work/all/feats_listen`、gap_kind 付きの 4 群・各約 300 行）に、session と同じ EMA 0.7・bias で流した。continuation の行（沈黙だけ）で、先頭 3 tick に LISTEN 系が出る行は continue 側 90%・stay 側 85%（最初に出る tick は 0 が約 4 割、1〜2 が約 4 割）、全 tick の 39〜51% が LISTEN 系。rail_run の割合（48/60）と合う。つまり学習の行でも同じで、評価とのずれではない。
+- なぜ: 聞き取りヘッドは「聞き取り状態の隠れ状態」（話の途中の沈黙を含む）で学習した。gap の沈黙（モデルの自分の話の直後で、`enter_gap` が聞き取りヘッドの状態も `reset_state()` する先頭の数 tick）は、一度も IDLE の教師として見ていない。その場面で LISTEN に倒れる。確認間隔が 1 tick で、EMA も 0.7 と軽いので、1 tick で抜ける。
+- 直接の比較はできていない点: b_split の 17:05 の測定は契機を直す前の src で、tick 列に LISTEN が 1 つしかない。なぜ b では抜けなかったかは、GPU を使わずには確かめられていない（聞き取りヘッドの重みは同じなので、src の差か rail_run の差と推測。未確認）。
+
+### 変えた src（test 担当への連絡）に入れる案（まだ書いていない。テストが先）
+1. **gap の「利用者が話した」を聞き取りヘッドの二度読みから、gap ヘッド自身の出力にする**（本命、src）。gap ヘッドの出力に 4 つ目（例 `ACT_USER`）を足し、`user_speech_heard` はそれが `speech_onset_confirm_ticks` 続いたときだけ立てる。聞き取りヘッドを gap で読まない。教師は、gap 行の利用者の声の tick = USER、沈黙の tick = WAIT/INITIATE/CONTINUE（今のまま）。評価の「10 秒の無音」の中で抜けないことを確かめるテストを先に書く案:
+   - gap 状態で、沈黙の隠れ状態を与え続けても（聞き取りヘッドが LISTEN と読む特徴を与える模擬ヘッドでよい）、`leave_gap` が要る出来事は gap ヘッドの USER だけで、`user_speech_heard` が立たない。
+   - USER が確認 tick 続いたら立つ。確認未満では立たない。
+   - 聞き取りヘッドの出力は gap の `user_speech_heard` に影響しない（AST で `probe.step(LISTENING` が gap の分岐から消えている）。
+   - 旧バンドル（gap ヘッドに USER がない）では、聞き取りヘッドの二度読みに戻る（互換）。
+2. **src を変えない代替**: 聞き取りヘッドを、gap の行の沈黙 tick を IDLE、利用者の声の tick を LISTEN として学習し直す（`fit_all` の聞き取りに gap 行を足す）。ただし聞き取りヘッドは G4・G8 の本体で、触ると G8 の数字（途中の返事 40/94 など）が動く。本命の 1 より危険。やるなら G4・G8 を取り直す前提。
+3. **確認間隔を長くする案は効かない**: LISTEN が全 tick の 4〜5 割続くので、`speech_onset_confirm_ticks` を 2〜3 にしても抜ける（時間で決めるのも G3 に当たる）。やらない。
+- 付随: 抜けたあとの聞き取り状態で CONTINUE を無視する今の仕様は変えない（続きは自分の話のあとだけ）。直すのは抜ける側。
+- 学習側（src ではない）: USER を足す場合の教師は、`listen` 表の gap 行（initiative speak/stay の声の部分、g7b の割り込み系）から作れる。追加台本の特徴がそろってからまとめて学習し直すのがよい。
