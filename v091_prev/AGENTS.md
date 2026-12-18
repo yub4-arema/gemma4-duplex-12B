@@ -27,5 +27,5 @@ v0.9.1 の作業規則。[../AGENTS.md](../AGENTS.md) と食い違うときは�
 
 ## 環境
 - 推論: `.\v091\scripts\start_talk.ps1`（Python は `.venv`）
-- 重い計算は `gpu02`（`ssh -J sol t2511162@gpu02.ced.cei.uec.ac.jp`）。投入前に `nvidia-smi` で空きを確認し、`/data/t2511162/tofu-llm-v091/` に隔離する。
+- 重い計算は gpu01-04（例: `ssh -J sol t2511162@gpu04.ced.cei.uec.ac.jp`）。1 台に入れなければ別の台を使う。投入前に `nvidia-smi` で空きを確認し、`/data/t2511162/tofu-llm-v091/` に隔離する。
 - 読み取り専用の資産: `v09/work/probe_bundles/option_c_v4`、`v09/data/duplex_v2`、`v09/work/talk_logs`、`~/models/` の GGUF と mmproj。
