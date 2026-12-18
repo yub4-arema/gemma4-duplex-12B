@@ -78,9 +78,9 @@ def test_row_labels_dispatches_by_head_and_uses_script_values_only():
     gap = {"head": "gap", "n_ticks": 30, "silence_from_ms": 2400.0, "expect": "speak", "natural_after_s": 3.5, "gap_kind": "initiative"}
     assert ma.row_labels(gap) == ma.gap_labels(30, 2400.0, "speak", 3.5, "initiative")
     assert ma.row_labels({**gap, "expect": "stay", "natural_after_s": None}) == [0] * 30
-    play = {"head": "playing", "n_ticks": 10, "lead_ms": 1200.0, "label_kind": "yield"}
-    assert ma.row_labels(play) == M.labels_playing(10, 1200.0, "yield", 0)
-    assert ma.row_labels({**play, "shift_ticks": 1}) == M.labels_playing(10, 1200.0, "yield", 1)
+    play = {"head": "playing", "n_ticks": 10, "lead_ms": 1200.0, "label_kind": "backchannel"}  # 割り込み（yield）の行は test_head_regularization.py
+    assert ma.row_labels(play) == M.labels_playing(10, 1200.0, "backchannel", 0)
+    assert ma.row_labels({**play, "shift_ticks": 1}) == M.labels_playing(10, 1200.0, "backchannel", 1)
     with pytest.raises(ValueError):
         ma.row_labels({**play, "head": "nod"})
     # 行に文・話者・無音の長さがあっても、ラベルは変わらない
