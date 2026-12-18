@@ -987,19 +987,19 @@ class DuplexSession:
         self._seal_span_for_reply()
         return ProbeResult(ACT_SPEAK, raw_dec, summary, audio_tokens_in_turn=audio_tokens, voice_kind="reply")
 
-    def _initiate_or(self, quiet: ProbeResult, raw_dec: int, summary: dict[int, float], audio_tokens: int) -> ProbeResult:
+    def _initiate_or(self, pending: ProbeResult, raw_dec: int, summary: dict[int, float], audio_tokens: int) -> ProbeResult:
         """In listening, after speech was heard and with no reply asked for: the gap head's INITIATE (enough ticks in a row) speaks up.
 
-        Only the head's output counts here, never the length of the quiet. CONTINUE is ignored: it needs a talk of the model's own that was cut."""
+        Only the head's output counts here, never how long it has been. CONTINUE is ignored: it needs a talk of the model's own that was cut."""
         scores = self._listen_gap_scores
         allowed = tuple(t for t in (ACT_WAIT, ACT_INITIATE) if scores is not None and t in scores)
         if ACT_INITIATE not in allowed:
             self._initiate_streak = 0  # no gap head (or a head without that output): nothing to say
-            return quiet
+            return pending
         said = pick_decision(scores, allowed, self._bias_for(GAP))
         self._initiate_streak = self._initiate_streak + 1 if said == ACT_INITIATE else 0
         if self._initiate_streak < max(1, int(self.cfg.initiate_confirm_ticks)):
-            return quiet
+            return pending
         self._initiate_streak = 0
         return ProbeResult(ACT_INITIATE, raw_dec, summary, audio_tokens_in_turn=audio_tokens, voice_kind=_VOICE_KIND_OF[ACT_INITIATE])
 
