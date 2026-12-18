@@ -7,29 +7,32 @@ import numpy as np
 import pytest
 
 from tofu_duplex import probe as PR
-from tofu_duplex.protocol import ACT_IDLE, ACT_LISTEN, ACT_SPEAK, ACT_YIELD
+from tofu_duplex import protocol as P
+from tofu_duplex.protocol import ACT_IDLE, ACT_LISTEN, ACT_SPEAK, ACT_YIELD, CONTROL_NAMES
 
 D, H, H1 = 8, 6, 5
 
 
-def member_weights(rng, prefix, blocks=1):
+def member_weights(rng, prefix, blocks=1, n_out=3):
     w = lambda *s: rng.standard_normal(s).astype(np.float32) * 0.3
     return {
         f"{prefix}.body.0.weight": w(H, D * blocks), f"{prefix}.body.0.bias": w(H),
         f"{prefix}.body.1.weight": np.ones(H, np.float32), f"{prefix}.body.1.bias": np.zeros(H, np.float32),
         f"{prefix}.head.0.weight": w(H1, H), f"{prefix}.head.0.bias": w(H1),
-        f"{prefix}.head.2.weight": w(3, H1), f"{prefix}.head.2.bias": w(3),
+        f"{prefix}.head.2.weight": w(n_out, H1), f"{prefix}.head.2.bias": w(n_out),
     }
 
 
-def make_bundle(path, mode="last1", seed=0, **cfg_over):
+def make_bundle(path, mode="last1", seed=0, classes=None, **cfg_over):
+    """`classes`: {状態: クラス名の並び}。省略すると今の HEAD_CLASSES。出力数はクラス数に合わせる。"""
     rng = np.random.default_rng(seed)
     blocks = PR.FEATURE_BLOCKS[mode]
     weights = {}
     heads = {}
-    for st in PR.STATE_NAMES:
-        weights.update(member_weights(rng, f"{st}.0", blocks))
-        heads[st] = {"classes": list(PR.HEAD_CLASSES[st]), "members": [{"arch": "mlp", "norm": "ln", "hidden": H}]}
+    for st in (classes or PR.HEAD_CLASSES):
+        cl = list((classes or PR.HEAD_CLASSES)[st])
+        weights.update(member_weights(rng, f"{st}.0", blocks, n_out=len(cl)))
+        heads[st] = {"classes": cl, "members": [{"arch": "mlp", "norm": "ln", "hidden": H}]}
     cfg = {"version": PR.BUNDLE_VERSION, "feature_mode": mode, "embedding_dim": D, "heads": heads, **cfg_over}
     path.mkdir(parents=True, exist_ok=True)
     (path / PR.CONFIG_FILE).write_text(json.dumps(cfg), encoding="utf-8")
@@ -46,11 +49,16 @@ def frames(seed=0, n=6):
     return np.random.default_rng(seed).standard_normal((n, D)).astype(np.float32)
 
 
+def ids_of(state):
+    """HEAD_CLASSES の名前から決定語の ID を引く（クラスが増えても同じ書き方で確かめる）。"""
+    return {tid for tid, name in CONTROL_NAMES.items() if name in PR.HEAD_CLASSES[state]}
+
+
 def test_scores_are_finite_and_keyed_by_state(probe):
     s = probe.step(PR.LISTENING, frames())
-    assert set(s) == {ACT_IDLE, ACT_LISTEN, ACT_SPEAK} and all(np.isfinite(v) for v in s.values())
+    assert set(s) == ids_of(PR.LISTENING) >= {ACT_IDLE, ACT_LISTEN, ACT_SPEAK} and all(np.isfinite(v) for v in s.values())
     p = probe.step_playing(frames())
-    assert set(p) == {ACT_IDLE, ACT_LISTEN, ACT_YIELD}
+    assert set(p) == ids_of(PR.PLAYING) == {ACT_IDLE, ACT_LISTEN, ACT_YIELD}
     assert probe.step_listening(frames()).keys() == s.keys()
 
 
@@ -145,3 +153,85 @@ def test_nan_weights_and_wrong_classes_and_wrong_dim_are_rejected(tmp_path):
     (d / PR.CONFIG_FILE).write_text(json.dumps(cfg), encoding="utf-8")
     with pytest.raises(ValueError):
         PR.OptionCProbe(d)
+
+
+# ---------------------------------------------------------------- 統合プローブ（G4〜G6）: 状態ごとに有効な出力だけ
+# 仕様（work/PLAN.md「統合プローブの設計」）:
+#   聞き取り中 {IDLE, LISTEN, SPEAK, BACKCHANNEL} / 場の空き(GAP) {WAIT, INITIATE, CONTINUE} / 再生中 {IDLE, LISTEN, YIELD}
+# 名前は protocol.ACT_BACKCHANNEL・ACT_WAIT・ACT_INITIATE・ACT_CONTINUE、probe.GAP。
+def need(mod, name):
+    assert hasattr(mod, name), f"{mod.__name__}.{name} がまだない（統合プローブの仕様）"
+    return getattr(mod, name)
+
+
+GAP_CLASSES = ("ACT_WAIT", "ACT_INITIATE", "ACT_CONTINUE")
+LISTEN4 = ("ACT_IDLE", "ACT_LISTEN", "ACT_SPEAK", "ACT_BACKCHANNEL")
+
+
+def test_head_classes_of_the_integrated_probe():
+    gap = need(PR, "GAP")
+    assert PR.HEAD_CLASSES[PR.LISTENING] == LISTEN4
+    assert PR.HEAD_CLASSES[gap] == GAP_CLASSES
+    assert PR.HEAD_CLASSES[PR.PLAYING] == ("ACT_IDLE", "ACT_LISTEN", "ACT_YIELD")  # 再生中に相槌・話しかけは出ない
+    assert tuple(PR.STATE_NAMES) == (PR.LISTENING, PR.PLAYING, gap)
+
+
+def test_each_state_scores_only_its_own_outputs(tmp_path):
+    gap = need(PR, "GAP")
+    p = PR.OptionCProbe(make_bundle(tmp_path / "i"))
+    keys = {st: set(p.step(st, frames())) for st in (PR.LISTENING, PR.PLAYING, gap)}
+    assert keys[PR.LISTENING] == {ACT_IDLE, ACT_LISTEN, ACT_SPEAK, need(P, "ACT_BACKCHANNEL")}
+    assert keys[gap] == {need(P, "ACT_WAIT"), need(P, "ACT_INITIATE"), need(P, "ACT_CONTINUE")}
+    assert keys[PR.PLAYING] == {ACT_IDLE, ACT_LISTEN, ACT_YIELD}
+    # 相槌は聞き取り中にだけ、YIELD は再生中にだけある。
+    assert need(P, "ACT_BACKCHANNEL") not in keys[PR.PLAYING] | keys[gap]
+    assert ACT_YIELD not in keys[PR.LISTENING] | keys[gap]
+
+
+def test_gap_head_output_depends_only_on_embeddings(tmp_path):
+    gap = need(PR, "GAP")
+    a = PR.OptionCProbe(make_bundle(tmp_path / "a", seed=3))
+    b = PR.OptionCProbe(make_bundle(tmp_path / "b", seed=3))
+    assert [a.step(gap, frames(i)) for i in range(5)] == [b.step(gap, frames(i)) for i in range(5)]
+    a.reset_state(gap)
+    b.reset_state()
+    assert a.step(gap, frames(0)) == b.step(gap, frames(0))
+
+
+def test_gap_state_has_no_clock_or_volume_input():
+    import inspect
+
+    gap = need(PR, "GAP")
+    for fn in (PR.OptionCProbe.step, PR.OptionCProbe.reset_state):
+        names = set(inspect.signature(fn).parameters) - {"self"}
+        assert names <= {"state_name", "emb_frames"}, names  # 経過時間・音量・秒数を受け取る口が無い
+    assert gap in PR.STATE_NAMES
+
+
+def test_old_three_output_bundle_still_loads(tmp_path):
+    """後方互換: 聞き取り 3 出力・場の空きなしの旧バンドル（v0.9.0 の option_c_v4 の形）がそのまま読める。"""
+    old = {PR.LISTENING: ("ACT_IDLE", "ACT_LISTEN", "ACT_SPEAK"), PR.PLAYING: ("ACT_IDLE", "ACT_LISTEN", "ACT_YIELD")}
+    p = PR.OptionCProbe(make_bundle(tmp_path / "old", classes=old))
+    assert set(p.step(PR.LISTENING, frames())) == {ACT_IDLE, ACT_LISTEN, ACT_SPEAK}
+    assert set(p.step(PR.PLAYING, frames())) == {ACT_IDLE, ACT_LISTEN, ACT_YIELD}
+    with pytest.raises(ValueError):  # 場の空きのヘッドが無いのに読ませたら、黙って別の状態の値を返さない
+        p.step(need(PR, "GAP"), frames())
+
+
+def test_gap_head_with_wrong_classes_is_rejected(tmp_path):
+    gap = need(PR, "GAP")
+    for bad in (("ACT_WAIT", "ACT_CONTINUE", "ACT_INITIATE"), ("ACT_WAIT", "ACT_INITIATE"), ("ACT_IDLE", "ACT_INITIATE", "ACT_CONTINUE")):
+        cl = {**PR.HEAD_CLASSES, gap: bad}
+        with pytest.raises(ValueError):
+            PR.OptionCProbe(make_bundle(tmp_path / "-".join(bad), classes=cl))
+
+
+def test_session_overrides_accept_gap_bias(tmp_path):
+    gap = need(PR, "GAP")
+    p = PR.OptionCProbe(make_bundle(tmp_path / "g", gap_bias={"ACT_INITIATE": -1.0}))
+    o = p.session_config_overrides()
+    from tofu_duplex.session import SessionConfig
+
+    SessionConfig(**o)  # 場の空きの bias を持ち込んでも SessionConfig が受け取る
+    assert o["gap_bias"] == {need(P, "ACT_INITIATE"): -1.0}
+    assert gap in PR.STATE_NAMES
