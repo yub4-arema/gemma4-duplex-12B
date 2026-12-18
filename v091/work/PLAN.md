@@ -413,7 +413,7 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 - 学習側（src ではない）: USER を足す場合の教師は、`listen` 表の gap 行（initiative speak/stay の声の部分、g7b の割り込み系）から作れる。追加台本の特徴がそろってからまとめて学習し直すのがよい。
 
 ## 案 1（gap ヘッドの ACT_USER）のテスト（2026-12-18、test 担当。実装はまだない）
-- 場所: `tests/test_gap_user.py`（新規 23 件）。あわせて `tests/test_probe.py`（gap の出力が 4 つ）と `tests/test_protocol.py`（ACT_USER を ID の集合に入れる）の 3 件を新仕様に直した。実装前は新規 17 件を含む 20 件が落ち、残りは通る（旧バンドルの互換と G3 の静的検査は今も通る）。
+- 場所: `tests/test_gap_user.py`（新規 24 件）。あわせて `tests/test_probe.py`（gap の出力が 4 つ）と `tests/test_protocol.py`（ACT_USER を ID の集合に入れる）の 3 件を新仕様に直した。実装前は新規 17 件を含む 20 件が落ち、残りは通る（旧バンドルの互換と G3 の静的検査は今も通る）。
 - 実装が満たす点:
   - `protocol.ACT_USER = 19`（`<unused13>`）。`CONTROL_NAMES`・`CONTROL_SLOTS` に入れる。`GAP_ALLOWED` は 3 つのまま（ACT_USER は判断ではなく観測。gap で USER が勝った tick の `decision` は `ACT_WAIT`、`voice_kind` は None）。
   - `probe.HEAD_CLASSES[GAP] = (WAIT, INITIATE, CONTINUE, USER)`。3 出力の gap ヘッドと gap ヘッド無しのバンドルは今のまま読め、`step(GAP)` に ACT_USER は無い。順番違い・別の語・5 出力は拒否。
@@ -427,3 +427,17 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 - 学習表（`work/all/`、git 外。前回の `manifest_listen/play.jsonl`・`feats_listen/play` は触っていない）: `synth_more/rows.jsonl` 1015 行に `drop_eval_overlap` をかけて 1015 行すべて残った（評価との話者・音声・8 文字の重なり 0、前回の表との id 衝突 0）。`manifest_more_listen.jsonl` 617（talks 297・gap の m5_stay_think 200・m5_speak_wait 120）、`manifest_more_play.jsonl` 398（m7_barge 199・m7_backchannel 199）。
 - 特徴抽出: gpu02 の GPU 2〜9（8 本。再生中 4・聞き取り 4）、約 4 分（モデル読み込み込み）。現在の `src` と `extract.py` をそのまま使った（前回と同じ手順。gap の行は前回どおり `--state listening`）。出力は `feats_more_listen/f_w0..3.npz`（617 クリップ）・`feats_more_play/f_w0..3.npz`（398 クリップ）。全クリップについて tick 数 × 7680 の形を表と照合して一致。失敗した行 0。`fit_all` は `f_w*.npz` を glob するので、ディレクトリを足せばそのまま読める（コードは変えていない）。
 - 片付け: gpu02 の作業場所 `/data/t2511162/tofu_more`（音声 488 MB・特徴・コード）を消し、extract のプロセス 0、GPU 全 10 枚が空き（15 MiB）なのを確認。既存の `/data/t2511162/tofu-llm-v091`（env2・venv・models）は前任以前のもので、今回は読むだけに使って残した。
+
+## ACT_USER の src 実装（2026-12-18、code 担当）
+### 変えた src（test 担当への連絡）
+- `protocol.py`: `ACT_USER = 19`（`<unused13>`）を `CONTROL_SLOTS`・`CONTROL_NAMES` に足した。`GAP_ALLOWED`・`ALLOWED_DECISION_IDS` は変えていない（観測であって判断ではない）。
+- `probe.py`: `HEAD_CLASSES[GAP]` を 4 出力（WAIT, INITIATE, CONTINUE, USER）にし、3 出力の gap ヘッド（`LEGACY_GAP_CLASSES`）は読める。gap ヘッド無しの旧バンドルの `step(GAP)` は 3 つ（USER なし）。
+- `session.py`: gap の `_observe` は、`step(GAP)` に USER があれば聞き取りヘッドを読まず、gap の 4 出力から `gap_bias` 付きの argmax を取り、USER が `speech_onset_confirm_ticks` 続いたら `user_speech_heard`。USER が無ければ今の二度読み。`_probe_current_span` は gap で USER を選択肢に足すだけで、勝っても `_gap_result` が WAIT にする。
+- テスト: 全 439 件のうち 438 件が通る。`test_gap_user.py::test_runner_leaves_the_gap_only_on_the_gap_heads_user_output` の 1 件は、**テストの側が仕様と食い違っている**（テストは変えていない）: 最後の `assert not [c for c in heads.calls if c[1] == PR.LISTENING and c[0] < 7]` は tick 0 の聞き取りヘッド（`listening={0: ACT_SPEAK}`、返答を始める SPEAK を出すために読む）を数えて落ちる。gap に入る前の tick 0 の読みは当然あるので、`c[0] < 7` ではなく `first_gap` 以降（上の `test_runner_stays_in_the_gap_…` と同じ書き方）が正しい。
+
+### 学習側 4 出力化の形の案（テストが先。まだコードなし）
+- 事実: 今の 3 出力の gap の教師の行には、**gap 状態で利用者が話し始める行が 1 つもない**。`listen` 表の gap 行は、last_role=user の声（聞き取り状態で始まる）、last_role=model・continuation の沈黙だけ。USER を正例にできるのは、gap 状態（モデルの返答の直後に `enter_gap`）で、沈黙のあとに利用者が話し始める行で、これは特徴の再抽出（GPU、補助担当）が要る。聞き取り状態の行の声の tick を流用するのは、隠れ状態の分布が違う（gap の沈黙の直後）ので避ける。
+- 行の案: gap 行に `user_onset_ms`（沈黙の後に利用者が話し始める位置、なければ null）を持たせる。台本は G5・G6 の last_role=model・continuation の既存の沈黙 + 実声（`g7b` 等の利用者の声）を後ろにつなぐ形で、機械テンプレは使わず、声は既存の実コーパス・合成を使う（`audit_dataset` の対象）。
+- `manifest_all.gap_labels(n_ticks, silence_from_ms, expect, natural_after_s, kind, user_onset_ms=None)`: `user_onset_ms` 以降の tick は `USER`（ラベル 3）、それ以前は今の WAIT/INITIATE/CONTINUE。`user_onset_ms` がある行の `expect` は stay（話しかけ・続きは利用者が話し始める前だけ見る）。テスト案: USER は onset 以降の全 tick・以前は変わらない、onset が行の範囲外なら ValueError、onset のない行のラベルは今と同一。
+- `fit_all`: `HEAD_CLASSES[GAP]` が 4 なので k=4 になる（今は USER を一度も教えないまま 4 出力で学習・書き出される）。`replay_gap` に「USER を聞いたら抜ける」指標（正例の hit と、沈黙で USER が出る false）を足す。USER の重みは WAIT と同様に上限 20（`fit_all.py` の gap 重み上限の変更は効かなかったので戻した。USER の件数が少ないときだけ上げる）。
+- 受け入れの見方: 評価前に、学習用の gap 行の沈黙（continuation・last_role=model）に USER が出る割合（今、聞き取りヘッドの LISTEN 系は先頭 3 tick の 85〜90%）が 5% 以下かを CPU で確認してから rail_run に進む。
