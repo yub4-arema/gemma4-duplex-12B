@@ -293,3 +293,30 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 4. **用語**: コード・クラス名・決定語は `INITIATE`、記録の `kind` と `voice_kind`・目標のデータ名は `initiative`（`rail/docs/run_format.md` のとおり）。対応は INITIATE → "initiative"、CONTINUE → "continuation"、BACKCHANNEL → "backchannel"、SPEAK → "reply"。
 5. **バンドル形式（統合版・分割版で共通）**: `probe_config.json` の `heads` に `listening`（IDLE/LISTEN/SPEAK/BACKCHANNEL）・`gap`（WAIT/INITIATE/CONTINUE）・`playing`（IDLE/LISTEN/YIELD）。重みは今と同じ `<状態>.<メンバー>.<層>`、較正は `gap_bias`・`logit_ema_alpha_gap` を足し、hysteresis は `backchannel_confirm_ticks`・`initiate_confirm_ticks`・`continue_confirm_ticks`（既定 1）を足す。`reserved_classes` は BACKCHANNEL が本物の出力になるので外す。出力数 3 の古いバンドルは `gap` 無しとして読め、GAP では常に WAIT（後方互換）。**統合版は、共有の幹で多目的に学習したあと、各状態のヘッドに幹の重みをコピーして書き出す**ので、実行側に統合版専用の読み込みは要らない（分割版と同じ形式で `rail_run` に並べられる）。
 6. **ラベルの関数**（`manifest_all.py`、テストが名前と引数を決めた）: `bc_points_ms`（`bc: true` の区切りの終わり）、`listening_labels`（反応点の前 240 ms〜後 480 ms の tick が BACKCHANNEL、話し終わり + 遅れ以降が SPEAK）、`gap_labels`（`natural_after_s` 以降が INITIATE / CONTINUE、stay は全 tick WAIT）、`onset_ms`、`drop_eval_overlap`。
+
+## G7 の結果（2026-12-18、y0・y1、今の src・ガードなし）と次の学習の仕様
+- 表: `manifest.py --head playing`（v09 の再生中側 1333 クリップ。yield 609・相槌 431・環境音 293。評価と同じ話者・文・音声・8-gram と変分法ログを除いた）。特徴抽出はローカル GPU（約 8 分、`extract.py --state playing`）。学習は gpu04（`/data/t2511162/tofu_fit` に torch 2.8.0+cu128 を `--target` で入れた。gpu の driver が cu130 に非対応のため cu128 を指定）、6 メンバー × 30 エポック × 2 本が数分。
+- y0（話し始めを含む tick から YIELD）、y1（1 tick ずらす）。val の選択はどちらも相槌の誤停止が 40% 前後で高い（v09 の相槌クリップに「会員登録って、お金かからない？」のような質問の形が混ざる）。
+| バンドル | G7 止まるまでの中央値（66 件、線 600 ms） | 相槌で止まる（参考、60 件） |
+|---|---|---|
+| v0.9.0（基準） | 607 ms | 16/60 |
+| y0 | 560.4 ms（合格） | 30/60 |
+| y1 | 527.5 ms（合格） | 21/60 |
+- 読み取り: onset 揃えのラベルで G7 は通った。y1 のほうが速く、相槌で止まる数も y0 より少ない。ただし相槌で止まる数は基準より増えた（G9 の「相槌の素通し 85% 以上」に効く可能性）。G9 の eval_v2 を測って採否を決める。
+- 注意（近道）: 相槌クリップの質問形は G7 の not_done（相槌で止まる）を押し上げる原因になりうる。Gemini の台本（g7_backchannel）は質問にしない検査を入れてあるので、台本を足すと改善する見込み。
+- 後始末: gpu04 の `/data/t2511162/tofu_fit/`（work 以下の特徴量・バンドル・pylib）は次の学習が済むまで残し、使い終えたら消す。
+
+### 次: Gemini の台本（`work/gemini_task/all_train_dropcheck/`、除いた 31 件を引いた版）を使う学習の仕様（テスト担当へ。コードはテストのあと）
+- 近道の確認（test 担当の指摘）: G5 は「待って」が黙る側 74 件・話しかける側 1 件、最後の model 発話が質問で終わるのが話しかける側 162 件・黙る側 8 件。G6 は limit の最短 372 字・end の最長 347 字で長さで分かれ、natural_after_s が 0.8〜2.2 秒に偏る。G7 は onset_seg が 1〜3 のみで 2 が 69%。学習・評価の結果を読むときに、次を必ず見る（偏りを覚えただけなら、評価の stay/speak の入れ替えで落ちる）:
+  - G5: 評価 60 場面の stay・speak が「待って」・質問の語尾に引っ張られていないか（stay で話しかけた場面の最後の発話に質問・「待って」があるか集計）。
+  - G6: 評価の continue/stay のうち、長さが逆（長い stay・短い continue）の場面の正答率を別に出す。
+  - G7: onset の位置（先頭からの時刻）別の止まるまでを出す。評価の話し始め 304〜893 ms は学習の onset が 0.3〜6 秒に散るよう合成で混ぜる（下の synth）。
+  近道が疑われたら、検査機に条件を入れた追加依頼を出す案: G5 に「待って」を含む話しかける場面と質問で終わる黙る場面を各 60 件以上、G6 に長い stay（350〜520 字の完結）と短い continue（60〜200 字の mid）を各 100 件以上、natural_after_s を 0.5〜6.0 の全域に散らす（4 区間それぞれ 15% 以上）、G7 の onset_seg を 1〜7 に散らす（どれも 30% 以下）。
+- `train/head/synth_all.py`（新設）: 7 ファイルを学習用の声（評価の話者を除く）で合成して行を書く。行の形は `manifest.py` と同じに `head`（`listening` / `gap` / `playing`）と台本の値を足す。
+  - g8_decl（SPEAK）・g8_wait（LISTEN のみ）: 今の synth.py と同じ（話の前 300〜900 ms、後ろの無音 700〜1600 ms）。
+  - g4_talks: 区間ごとに別々に合成して連結し、区間の境の時刻（`seg_end_ms`）を記録する（`bc_points_ms` の入力）。
+  - g5_scenes / g6_scenes: `last_role == user` なら `user_final` を合成、model なら無音。続けて 10 秒の無音を置く。`silence_from_ms` を記録する。`history` は場面の履歴（g6 は最後の model 発話を再生済みの履歴として）。
+  - g7_barge / g7_backchannel: 利用者の言葉を合成し、先頭に環境音を置いて話し始めを `onset_ms(seg_start_ms, onset_seg)`（AI の区間の前までの 1 秒 4.2 文字の見積もり、0.3〜6 秒に収める）にする。
+- `train/head/extract.py`: `--state gap`（`enter_gap()` の後、利用者の最後の発話と無音を流す）と、listening の BACKCHANNEL 用の特徴は今の `--state listening` のまま使える（同じ隠れ状態）。
+- `train/head/fit_all.py`（新設）: 分割版 = 状態ごとに別のヘッド 3 本（既存の `fit.py` の `swap_head` を使って 1 つのバンドルにまとめる）、統合版 = 幹を共有して 3 状態の出力を同時に学習し、書き出しは各状態へ幹の重みをコピー（実行側は同じ形式）。ラベルは `manifest_all.py`（テスト済みの仕様）から。G9 の回帰防止は v09 の学習側を 3 割混ぜる。
+- 評価: 分割版・統合版それぞれを `rail_run` の全種で測り、G4〜G9 の合否を表にする（近道の確認も添える）。
