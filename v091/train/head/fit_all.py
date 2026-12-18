@@ -76,7 +76,7 @@ def net_arrays(net) -> tuple[dict, dict]:
     return trunk, heads
 
 
-def load_rows(tables: list[str], torch):
+def load_rows(tables: list[str], torch, shift_ticks: int = 1):
     import manifest_all as MA
 
     items = []
@@ -95,6 +95,8 @@ def load_rows(tables: list[str], torch):
                 r = {**r, "head": "playing" if "label_kind" in r else "listening"}
             x = store[r["id"]]
             r = {**r, "n_ticks": x.shape[0]}
+            if r["head"] == "playing":
+                r.setdefault("shift_ticks", shift_ticks)  # y1: the first YIELD tick is one tick after the one that holds the onset
             items.append((r, x, torch.tensor(MA.row_labels(r), dtype=torch.long)))
     return items
 
@@ -184,26 +186,26 @@ def replay_gap(val, lps, alpha, bias, confirm):
 
 
 def replay_listening4(val, lps, alpha, bias, bc_confirm):
-    """G8 numbers with fit.replay, and the backchannel numbers of the talks (hit = a BACKCHANNEL near a flagged point)."""
+    """G8 numbers with fit.replay, and G4's: share of talks with a backchannel, share of backchannels inside a window (the
+    flagged point -240..+480 ms), and backchannels on short clips (where none is due)."""
     import fit as F8
 
     base = F8.replay(val, lps, alpha, bias)
-    hit = pts = false_clips = talks = rep_bc = rep_n = 0
+    got = talks = hit = miss = on_short = short_n = 0
     for (r, x, y), lp in zip(val, lps):
         d = decide(lp, alpha, bias, 1)
-        bc = np.flatnonzero(d == 3)
-        keep = np.array([n for n in bc if (d[max(0, n - bc_confirm + 1) : n + 1] == 3).all()], dtype=int) if len(bc) else bc
+        keep = np.array([n for n in np.flatnonzero(d == 3) if (d[max(0, n - bc_confirm + 1) : n + 1] == 3).all()], dtype=int)
         if r["kind"] == "talks":
             talks += 1
-            for p in r.get("bc_ms") or []:
-                pts += 1
-                hit += bool(((keep + 1) * TICK_MS >= p - 240.0).any() and ((keep + 1) * TICK_MS <= p + 480.0).any()) if len(keep) else 0
-            outside = [n for n in keep if not any(p - 240.0 <= (n + 1) * TICK_MS <= p + 480.0 for p in r.get("bc_ms") or [])]
-            false_clips += bool(outside)
+            got += bool(len(keep))
+            for n in keep:
+                inside = any(p - 240.0 <= (n + 1) * TICK_MS <= p + 480.0 for p in r.get("bc_ms") or [])
+                hit += inside
+                miss += not inside
         elif r["kind"] in ("short_reply", "short_wait"):
-            rep_n += 1
-            rep_bc += bool(len(keep))
-    return {**base, "bc_hit": hit / max(1, pts), "bc_false": false_clips / max(1, talks), "bc_on_short": rep_bc / max(1, rep_n)}
+            short_n += 1
+            on_short += bool(len(keep))
+    return {**base, "bc_got": got / max(1, talks), "bc_in_zone": hit / max(1, hit + miss), "bc_on_short": on_short / max(1, short_n)}
 
 
 def main() -> None:
@@ -217,6 +219,7 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--bc-weight", type=float, default=3.0)
+    ap.add_argument("--onset-shift-ticks", type=int, default=1)
     args = ap.parse_args()
 
     import torch
@@ -225,15 +228,16 @@ def main() -> None:
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     states = args.states.split(",")
-    items = load_rows(args.table, torch)
+    items = load_rows(args.table, torch, args.onset_shift_ticks)
     rng = np.random.default_rng(args.seed)
     val, train = [], []
     for it in items:
         (val if it[0].get("split") == "val" else train).append(it)
-    for s in states:  # a tenth of the rows with no validation split of their own
+    for s in states:  # top the validation up to a tenth of the state's rows (the held-out ones are not trained on)
         mine = [it for it in train if it[0]["head"] == s]
-        if not any(it[0]["head"] == s for it in val) and mine:
-            held = {mine[i][0]["id"] for i in rng.choice(len(mine), max(1, len(mine) // 10), replace=False)}
+        need = (len(mine) + sum(it[0]["head"] == s for it in val)) // 10 - sum(it[0]["head"] == s for it in val)
+        if need > 0 and mine:
+            held = {mine[i][0]["id"] for i in rng.choice(len(mine), need, replace=False)}
             val += [it for it in train if it[0]["id"] in held]
             train = [it for it in train if it[0]["id"] not in held]
     print({s: (sum(it[0]["head"] == s for it in train), sum(it[0]["head"] == s for it in val)) for s in states}, flush=True)
@@ -268,14 +272,15 @@ def main() -> None:
             alpha = 0.7
             for ib in (0.0, 1.0):
                 for sb in (-4.0, -3.0, -2.0, -1.0, 0.0):
-                    for bb in (-4.0, -3.0, -2.0, -1.0, 0.0):
-                        r = replay_listening4(vs, lps, alpha, np.array([ib, 0.0, sb, bb]), 1)
-                        score = r["mid"] + max(0.0, 0.9 - r["reply"]) + r["wait"] + max(0.0, (r["lat_ms"] or 1e4) - 400.0) / 1000.0 \
-                            + (1.0 - r["bc_hit"]) + args.bc_weight * (r["bc_false"] + r["bc_on_short"])
-                        if best is None or score < best[0]:
-                            best = (score, {"ACT_IDLE": ib, "ACT_LISTEN": 0.0, "ACT_SPEAK": sb, "ACT_BACKCHANNEL": bb}, r)
+                    for bb in (-9.0, -7.0, -5.5, -4.0, -3.0, -2.0, -1.0, 0.0):
+                        for bconf in (1, 2):
+                            r = replay_listening4(vs, lps, alpha, np.array([ib, 0.0, sb, bb]), bconf)
+                            score = r["mid"] + max(0.0, 0.9 - r["reply"]) + r["wait"] + max(0.0, (r["lat_ms"] or 1e4) - 400.0) / 1000.0 \
+                                + args.bc_weight * (max(0.0, 0.75 - r["bc_got"]) + max(0.0, 0.85 - r["bc_in_zone"]) + r["bc_on_short"])
+                            if best is None or score < best[0]:
+                                best = (score, {"ACT_IDLE": ib, "ACT_LISTEN": 0.0, "ACT_SPEAK": sb, "ACT_BACKCHANNEL": bb}, {**r, "bc_confirm": bconf})
             cfg["listening_bias"], cfg["logit_ema_alpha_listening"] = best[1], alpha
-            hyst["backchannel_confirm_ticks"] = 1
+            hyst["backchannel_confirm_ticks"] = best[2]["bc_confirm"]
         elif s == "gap":
             alpha = 0.7
             for ib in (-1.0, 0.0, 1.0):
