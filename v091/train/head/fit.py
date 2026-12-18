@@ -219,10 +219,10 @@ def main_playing(args, dev: str) -> None:
     lps = [ensemble_logp(members, x, dev) for _, x, _ in val]
     best = None
     for ib in (0.0, 0.5, 1.0, 1.5, 2.0):
-        for yb in (-3.0, -2.5, -2.0, -1.5, -1.25, -1.0, -0.5, 0.0, 0.5):
+        for yb in (-12.0, -9.0, -7.0, -5.0, -4.0, -3.0, -2.5, -2.0, -1.5, -1.25, -1.0, -0.5, 0.0, 0.5):
             r = replay_playing(val, lps, args.alpha, np.array([ib, 0.0, yb]))
             # what G7 asks: a fast stop (median lag), no stop on a backchannel or room sound, and no clip that never stops
-            score = (r["lag_ms"] if r["lag_ms"] is not None else 1e4) / 1000.0 + 3.0 * max(0.0, r["bc_stop"] - 0.05) + 5.0 * r["ambient_stop"] + 3.0 * r["miss"] + 3.0 * r["early"]
+            score = (r["lag_ms"] if r["lag_ms"] is not None else 1e4) / 1000.0 + args.bc_weight * max(0.0, r["bc_stop"] - 0.05) + 5.0 * r["ambient_stop"] + 3.0 * r["miss"] + 3.0 * r["early"]
             print(f"idle_bias {ib:5.2f} yield_bias {yb:5.2f}", {k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items()}, f"score {score:.3f}", flush=True)
             if best is None or score < best[0]:
                 best = (score, ib, yb, r)
@@ -257,6 +257,7 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--head", choices=["listening", "playing"], default="listening", help="which head to train: listening (IDLE/LISTEN/SPEAK) or playing (IDLE/LISTEN/YIELD, G7)")
     ap.add_argument("--onset-shift-ticks", type=int, default=0, help="playing only: YIELD (LISTEN in a backchannel clip) starts this many whole ticks after the tick that holds the onset")
+    ap.add_argument("--bc-weight", type=float, default=3.0, help="playing only: weight of the backchannel clips that stop the reply (above 5%) in the bias score")
     ap.add_argument("--alpha", type=float, default=None, help="EMA of the scores (default 0.7 listening, 1.0 playing: no smoothing, as v0.9.0)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--wait-repeat", type=int, default=1, help="how many times the trailing-off short turns (no reply due) enter an epoch")
