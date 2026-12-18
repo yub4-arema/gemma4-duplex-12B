@@ -230,7 +230,8 @@ def test_runner_leaves_the_gap_only_on_the_gap_heads_user_output():
     sess, outs = _stream(heads, 14)
     assert [o["kind"] for o in outs] == ["reply"] and sess.state == PR.LISTENING and CountingSession.entered == 1
     assert [c for c in heads.calls if c[1] == PR.LISTENING and c[0] >= 8], "抜けた後は聞き取りヘッドが読まれる"
-    assert not [c for c in heads.calls if c[1] == PR.LISTENING and c[0] < 7]
+    first_gap = min(k for k, s in heads.calls if s == GAP)
+    assert not [c for c in heads.calls if c[1] == PR.LISTENING and first_gap <= c[0] < 7], "gap の間に聞き取りヘッドを読んだ"
 
 
 # ---------------------------------------------------------------- G3: 時計・音量の名前・数値比較を足さない

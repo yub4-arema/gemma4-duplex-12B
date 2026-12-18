@@ -441,3 +441,11 @@ G9 は v0.9.0 の測り方どおりガードなしの素のセッション。G4�
 - `manifest_all.gap_labels(n_ticks, silence_from_ms, expect, natural_after_s, kind, user_onset_ms=None)`: `user_onset_ms` 以降の tick は `USER`（ラベル 3）、それ以前は今の WAIT/INITIATE/CONTINUE。`user_onset_ms` がある行の `expect` は stay（話しかけ・続きは利用者が話し始める前だけ見る）。テスト案: USER は onset 以降の全 tick・以前は変わらない、onset が行の範囲外なら ValueError、onset のない行のラベルは今と同一。
 - `fit_all`: `HEAD_CLASSES[GAP]` が 4 なので k=4 になる（今は USER を一度も教えないまま 4 出力で学習・書き出される）。`replay_gap` に「USER を聞いたら抜ける」指標（正例の hit と、沈黙で USER が出る false）を足す。USER の重みは WAIT と同様に上限 20（`fit_all.py` の gap 重み上限の変更は効かなかったので戻した。USER の件数が少ないときだけ上げる）。
 - 受け入れの見方: 評価前に、学習用の gap 行の沈黙（continuation・last_role=model）に USER が出る割合（今、聞き取りヘッドの LISTEN 系は先頭 3 tick の 85〜90%）が 5% 以下かを CPU で確認してから rail_run に進む。
+
+## 学習側 4 出力化のテスト（2026-12-18、test 担当。実装はまだない）
+- 1 件落ちていた `test_gap_user.py::test_runner_leaves_the_gap_only_on_the_gap_heads_user_output` は code 担当の指摘のとおり、テストの側の誤りだった（tick 0 の gap に入る前の聞き取りヘッドの読みまで数えていた）。`first_gap` 以降で数える形に直した（隣のテストと同じ）。
+- 場所: `tests/test_gap_user_train.py`（17 件、torch なしで回る。実装前は全部落ちる）。決めた名前:
+  - `manifest_all.USER = 3`。`gap_labels(..., user_onset_ms=None)`: onset を含む tick から最後まで USER、それ以前は今のまま。onset なしは今と同一。`expect="speak"`・範囲外（0 以下・行の終わりより後）・沈黙の始まりより前の onset は ValueError。`row_labels`・`gap_labels_for_row` が行の `user_onset_ms` を渡す。onset は場面の値だけ（沈黙・音量・経過で決めない）。
+  - `fit_all.require_taught_outputs(state, counts)`: 出力のどれかの正例が 0 件、または出力の数と合わないとき ValueError（クラス名を含める）。`main` が学習（`train_net`）より前、書き出し（`write_text`・`savez`・`mkdir`）より前に呼ぶ（AST で順序を確認）。USER の正例がない学習表では 4 出力のヘッドを書き出さない。
+  - `fit_all.replay_gap` の戻りに `user_hit`（onset 以降に USER が出た利用者行の割合）・`user_early`（onset より前に出た割合）・`user_false`（onset のない行で USER が出た割合）を足す。確認 tick が効く。利用者の行が 0 でも割り算で落ちない。`USER_FALSE_MAX = 0.05` を定数にし、`main` の gap の bias 選択が使う。
+- USER の正例は gap 状態での再抽出（GPU、補助担当）から作る。行には `user_onset_ms` を持たせ、台本は合成の時の話し始めの値を入れる（audit_dataset の対象）。
