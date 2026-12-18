@@ -35,6 +35,7 @@ ACT_BACKCHANNEL = 13  # <unused7>
 ACT_WAIT = 16         # <unused10>
 ACT_INITIATE = 17     # <unused11>
 ACT_CONTINUE = 18     # <unused12>
+ACT_USER = 19         # <unused13>  the gap head's observation "the user is talking" (never a decision)
 
 AUDIO_SAMPLE_RATE = 16000
 AUDIO_FRAME_SAMPLES = 640
@@ -52,6 +53,7 @@ CONTROL_SLOTS: dict[int, str] = {
     ACT_WAIT: "<unused10>",
     ACT_INITIATE: "<unused11>",
     ACT_CONTINUE: "<unused12>",
+    ACT_USER: "<unused13>",
 }
 
 CONTROL_NAMES: dict[int, str] = {
@@ -65,6 +67,7 @@ CONTROL_NAMES: dict[int, str] = {
     ACT_WAIT: "ACT_WAIT",
     ACT_INITIATE: "ACT_INITIATE",
     ACT_CONTINUE: "ACT_CONTINUE",
+    ACT_USER: "ACT_USER",
 }
 
 ALLOWED_DECISION_IDS: frozenset[int] = frozenset({ACT_IDLE, ACT_SPEAK, ACT_LISTEN, ACT_YIELD, ACT_BACKCHANNEL, ACT_WAIT, ACT_INITIATE, ACT_CONTINUE})

@@ -26,6 +26,7 @@ from .protocol import (
     ACT_INITIATE,
     ACT_LISTEN,
     ACT_SPEAK,
+    ACT_USER,
     ACT_WAIT,
     ACT_YIELD,
     CONTROL_NAMES,
@@ -46,8 +47,9 @@ NORMS = ("ln", "l2", "zs", "none")
 HEAD_CLASSES = {
     LISTENING: ("ACT_IDLE", "ACT_LISTEN", "ACT_SPEAK", "ACT_BACKCHANNEL"),
     PLAYING: ("ACT_IDLE", "ACT_LISTEN", "ACT_YIELD"),
-    GAP: ("ACT_WAIT", "ACT_INITIATE", "ACT_CONTINUE"),
+    GAP: ("ACT_WAIT", "ACT_INITIATE", "ACT_CONTINUE", "ACT_USER"),
 }
+LEGACY_GAP_CLASSES = ("ACT_WAIT", "ACT_INITIATE", "ACT_CONTINUE")  # a gap head without the USER output (c_split, d_split)
 # Bundles of v0.9.0 have a 3-output listening head and no gap head: they still load (GAP then always says WAIT).
 LEGACY_LISTENING_CLASSES = ("ACT_IDLE", "ACT_LISTEN", "ACT_SPEAK")
 RESERVED_CLASSES: dict[str, tuple[str, ...]] = {}  # BACKCHANNEL became a real output
@@ -57,7 +59,7 @@ _ACT_IDS = {name: tid for tid, name in CONTROL_NAMES.items() if name.startswith(
 _HEAD_IDS = {
     LISTENING: (ACT_IDLE, ACT_LISTEN, ACT_SPEAK, ACT_BACKCHANNEL),
     PLAYING: (ACT_IDLE, ACT_LISTEN, ACT_YIELD),
-    GAP: (ACT_WAIT, ACT_INITIATE, ACT_CONTINUE),
+    GAP: (ACT_WAIT, ACT_INITIATE, ACT_CONTINUE, ACT_USER),
 }
 _LN_EPS = 1e-5
 _TCN_KERNEL = 3
@@ -317,6 +319,7 @@ class OptionCProbe:
                     continue  # an old bundle: GAP always says WAIT
                 classes = tuple(spec["classes"])
                 legacy = name == LISTENING and classes == LEGACY_LISTENING_CLASSES
+                legacy = legacy or (name == GAP and classes == LEGACY_GAP_CLASSES)
                 if classes != HEAD_CLASSES[name] and not legacy:
                     raise ValueError(f"Head {name!r} must output {HEAD_CLASSES[name]}, got {spec['classes']}")
                 self._head_ids[name] = _HEAD_IDS[name][: len(classes)]
@@ -354,7 +357,7 @@ class OptionCProbe:
         if state_name not in self._heads:  # GAP of an old bundle: nothing to say, whatever the audio
             if state_name != GAP:
                 raise KeyError(state_name)
-            return {tid: (0.0 if tid == ACT_WAIT else -_LEGACY_WAIT_MARGIN) for tid in _HEAD_IDS[GAP]}
+            return {tid: (0.0 if tid == ACT_WAIT else -_LEGACY_WAIT_MARGIN) for tid in _HEAD_IDS[GAP][:3]}
         scores = self._heads[state_name].step(emb_frames)
         return {tid: float(v) for tid, v in zip(self._head_ids[state_name], scores)}
 

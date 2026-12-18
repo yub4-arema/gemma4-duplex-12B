@@ -18,6 +18,7 @@ from .protocol import (
     ACT_INITIATE,
     ACT_LISTEN,
     ACT_SPEAK,
+    ACT_USER,
     ACT_WAIT,
     ACT_YIELD,
     ALLOWED_DECISION_IDS,
@@ -381,6 +382,7 @@ class DuplexSession:
         self._gap_streak: tuple[int, int] = (ACT_WAIT, 0)  # (output, consecutive ticks)
         self._gap_heard_streak: int = 0
         self._gap_listen_scores: dict[int, float] | None = None
+        self._gap_user_head = False  # the gap head has its own ACT_USER output (else the listening head is read a second time)
         self._listen_gap_scores: dict[int, float] | None = None  # the gap head's smoothed scores of this tick, read in listening after speech was heard
         self._initiate_streak: int = 0
         self._listen_gap_prev: dict[int, float] | None = None
@@ -458,6 +460,7 @@ class DuplexSession:
         self._gap_streak = (ACT_WAIT, 0)
         self._gap_heard_streak = 0
         self._gap_listen_scores = None
+        self._gap_user_head = False
         if self.probe is not None:
             self.probe.reset_state()
 
@@ -471,6 +474,7 @@ class DuplexSession:
         self._gap_streak = (ACT_WAIT, 0)
         self._gap_heard_streak = 0
         self._gap_listen_scores = None
+        self._gap_user_head = False
         if self.probe is not None:
             self.probe.reset_state()
 
@@ -513,6 +517,7 @@ class DuplexSession:
         self._gap_streak = (ACT_WAIT, 0)
         self._gap_heard_streak = 0
         self._gap_listen_scores = None
+        self._gap_user_head = False
         self._listen_gap_scores = None
         self._listen_gap_prev = None
         self._initiate_streak = 0
@@ -561,13 +566,19 @@ class DuplexSession:
             scores = self.probe.step(self._span_state, embeddings[start:end])
             self._span_scores = self._smooth(scores, self._span_state)
             if self._span_state == GAP:
-                # Who is talking is the listening head's call (a second read of the same hidden states), not the volume.
-                heard = self.probe.step(LISTENING, embeddings[start:end])
-                prev = self._gap_listen_scores
-                alpha = self.cfg.logit_ema_alpha_listening
-                self._gap_listen_scores = heard if prev is None or alpha >= 1.0 else {t: alpha * v + (1.0 - alpha) * prev[t] for t, v in heard.items()}
-                said = pick_decision(self._gap_listen_scores, tuple(heard), self._bias_for(False))
-                self._gap_heard_streak = self._gap_heard_streak + 1 if said in (ACT_LISTEN, ACT_SPEAK, ACT_BACKCHANNEL) else 0
+                # Who is talking is the head's call, not the volume. A gap head with its own ACT_USER output says it itself;
+                # one without reads the listening head on the same hidden states (a second read).
+                self._gap_user_head = ACT_USER in self._span_scores
+                if self._gap_user_head:
+                    said = pick_decision(self._span_scores, tuple(self._span_scores), self._bias_for(GAP))
+                    self._gap_heard_streak = self._gap_heard_streak + 1 if said == ACT_USER else 0
+                else:
+                    heard = self.probe.step(LISTENING, embeddings[start:end])
+                    prev = self._gap_listen_scores
+                    alpha = self.cfg.logit_ema_alpha_listening
+                    self._gap_listen_scores = heard if prev is None or alpha >= 1.0 else {t: alpha * v + (1.0 - alpha) * prev[t] for t, v in heard.items()}
+                    said = pick_decision(self._gap_listen_scores, tuple(heard), self._bias_for(False))
+                    self._gap_heard_streak = self._gap_heard_streak + 1 if said in (ACT_LISTEN, ACT_SPEAK, ACT_BACKCHANNEL) else 0
             self._listen_gap_scores = None
             if self._span_state == LISTENING and self.speech_seen_in_span:
                 # After the first LISTEN the same hidden states go to the gap head too: whether to speak up is the head's call.
@@ -848,6 +859,8 @@ class DuplexSession:
             logits = self._span_scores
             # A head of an older bundle has fewer outputs (no BACKCHANNEL): only what it scores can be picked.
             allowed = tuple(t for t in allowed if t in logits) or tuple(allowed)
+            if self._gap and ACT_USER in logits:
+                allowed += (ACT_USER,)  # an observation, read with the other outputs; it never leaves as a decision
         summary = _extract_logits_summary(logits, allowed)
         if _scores_are_finite(logits, allowed):
             raw_dec = pick_decision(logits, allowed, self._bias_for(self.state))
@@ -1011,7 +1024,7 @@ class DuplexSession:
         last, n = self._gap_streak
         n = n + 1 if dec == last and dec != ACT_WAIT else 1 if dec != ACT_WAIT else 0
         self._gap_streak = (dec, n)
-        heard = self._gap_heard_streak >= max(1, int(self.cfg.speech_onset_confirm_ticks)) and self._gap_listen_scores is not None
+        heard = self._gap_heard_streak >= max(1, int(self.cfg.speech_onset_confirm_ticks)) and (self._gap_user_head or self._gap_listen_scores is not None)
         self._resume_span_after_probe()
         if dec == ACT_WAIT or n < max(1, int(confirm)):
             return ProbeResult(ACT_WAIT, raw_dec, summary, audio_tokens_in_turn=audio_tokens, user_speech_heard=heard)
