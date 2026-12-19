@@ -1,0 +1,38 @@
+# v0.9.1 開発計画（再出発版）
+
+**結論**: 旧 `v091/` の失敗要因（測定系の歪み・抽出/実行時ミスマッチ未確認・ガード先行撤廃・バイナリ全目標同時ゲート）を構造から直し、**測定系ファースト＋リーダーボード競争（`railsearch` 連携）＋1 スコープずつ段階突破**で v0.9.1 を構築する。`v09/`（`v0.9.0`）は完全凍結・不可侵とする。
+
+---
+
+## 1. ベースラインと評価資産の棚卸し
+
+| 資産 | 件数 | 音声の有無 | 用途 |
+| --- | ---: | --- | --- |
+| `v09/work/probe_bundles/option_c_v4` | — | — | `v0.9.0` 現行 champion プローブ |
+| `v09/data/duplex_v2/{train,val,eval_v2}.jsonl` | 5,143 / 555 / 872 | **全件ローカル現存**（話者完全分離: 79 / 15 / 17 話者） | 主力学習・話者分離 val・blind 回帰 (`eval_v2`) |
+| `v091/data/salvaged/yield_ref.jsonl` | 6 割り込み | **ローカル現存**（`v09/work/talk_logs/20261216_000545/mic_conn1.wav`） | 実マイク変分法ログ割り込み遅延測定 |
+| `v091/data/salvaged/{talks_test,interrupts,initiative,continuation}.jsonl` | 208 / 120 / 60 / 60 | メタデータ・台本サルベージ済み（音声は再合成が必要） | G4/G5/G6/G7/G8 拡張評価シナリオ |
+| `v091/data/salvaged/blind_scenarios.jsonl` | 40 組 | シナリオサルベージ済み | 最終盲検聴き比べ (G10) |
+
+---
+
+## 2. フェーズ計画
+
+### Phase 0: 測定系の土台確立（完了）
+1. **抽出 vs 実行時ミスマッチの定量化**（`scripts/diag_extract_runtime_mismatch.py`）:
+   - 旧 v091 で最後まで未確認だった「抽出時（`auto=False, force_decision=ACT_LISTEN`、無音全蓄積） vs 実行時（`auto=True`、`_drop_idle_span` で 480ms 巻き戻し＆GRU リセット）」が隠れ状態・logits・判定へ与える影響を実 GPU で定量化する。
+2. **統計的評価器とリーク監査**（`scripts/eval_metrics.py`, `scripts/audit_splits.py`）:
+   - n=28 の 1 件差ノイズで判断しないよう、率・中央値すべてに **Bootstrap 95% 信頼区間**（および話者クラスタ Bootstrap）を付与。
+   - `railsearch` の新コマンド（`rail check -c <name>` / `rail board` / `rail champion`）へそのまま接続できる `score=` / `metric.<k>=<v>` 出力を標準化。
+   - 話者重複・8-gram 重複・長さ AUC・無音/RMS 音響 AUC の自動リーク検査を学習マニフェスト形式に対応させる。
+3. **ベースライン計測の固定**:
+   - 現行 `option_c_v4` の `eval_v2`（872 件）＋ `yield_ref`（6 件）を新測定系で計測し、champion 基準値として固定する。
+
+### Phase 1: 最初の単独突破（話し終わり検出・抽出整合 — 初回実験完了、Phase 1.5 へ）
+- Phase 0 のミスマッチ計測結果に基づき、抽出経路と実行時経路を一致させた特徴抽出＋話者分離 val＋正則化で `LISTENING` ヘッドを改善し、`option_c_v4` とリーダーボードで比較する。
+
+### Phase 2 以降: 1 スコープずつ拡張
+- 再生中 `YIELD` 遅延短縮（onset 揃え + 1 tick 目 ignore）
+- 相槌（独立二値ヘッド）
+- 場の空き（自発会話・継続発話）
+- 各フェーズでガードの段階撤廃を実測判断
