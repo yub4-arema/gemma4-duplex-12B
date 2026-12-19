@@ -44,8 +44,6 @@ tofu-llm/
 │   ├── scripts/                   #   start_talk.ps1・audit_dataset.py・eval_gates.py 等
 │   ├── train/                     #   FSDP2 学習・プローブ学習・量子化スクリプト
 │   └── tests/                     #   全層 AST 防火壁・結合状態空間 FSM 検査・回帰テスト (659 passed)
-├── v091/                          # 【開発中 v0.9.1】会話の改良（計画と未達の一覧は v091/docs/plan.md）
-├── v092/                          # 【保留 v0.9.2】画像入力の覚え書き（コードは feat/v092-image）
 ├── docs/                          # 【アーカイブ】v0.5〜v0.7 期の設計書
 ├── data/                          # 【アーカイブ】v0.5〜v0.7 期の音声データ（git 管理外）
 ├── v08/                           # 【アーカイブ】v0.8 実装・ドキュメント（common_voice_ja 生データのみ再利用）
@@ -59,9 +57,8 @@ tofu-llm/
 | 対象 | commit | 場所 |
 | --- | --- | --- |
 | v0.5〜v0.7 の実装・テスト | `7448606` | `src/tofu_llm/`、`scripts/`、`tests/` |
-| v0.9.1 のテスト一式・テスト検査機・不採用の LoRA 学習 | `7448606` | `v091/tests/`、`v091/scripts/`、`v091/train/` |
 
-設計書（`docs/`、`v08/docs/`、`v09/docs/`、`v091/docs/`）とデータセットは消さずに残します。v0.7 の音声は `data/`（git 管理外）、当時の出力は隣のフォルダ `../tofu-llm-attic/` にあります。
+設計書（`docs/`、`v08/docs/`、`v09/docs/`）とデータセットは消さずに残します。v0.7 の音声は `data/`（git 管理外）、当時の出力は隣のフォルダ `../tofu-llm-attic/` にあります。
 
 ---
 
