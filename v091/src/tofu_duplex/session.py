@@ -108,6 +108,11 @@ class SessionConfig:
     speech_onset_confirm_ticks: int = 1
     speak_confirm_ticks: int = 1
     yield_confirm_ticks: int = 1
+    backchannel_threshold: float = 0.50
+    backchannel_ema_alpha: float = 0.85
+    backchannel_min_speech_ticks: int = 5
+    backchannel_cooldown_ticks: int = 12
+    backchannel_confirm_ticks: int = 1
 
 
 @dataclass
@@ -124,6 +129,8 @@ class ProbeResult:
     muted: bool = False
     # The probe said SPEAK on a voiced tick: held back as LISTEN for one tick.
     speak_held: bool = False
+    backchannel: bool = False
+    backchannel_prob: float = 0.0
 
 
 @dataclass
@@ -357,6 +364,7 @@ class DuplexSession:
         self._playing_speech_confirmed: bool = False
         self._yield_awaiting_stop: bool = False
         self._speak_held: bool = False
+        self._reset_backchannel_state()
 
         self._turn_start: int = 0
         self._audio_pos: int = 0
@@ -437,7 +445,14 @@ class DuplexSession:
         self.engine.in_audio_span = False
         self.engine.audio_span_tokens = 0
 
+    def _reset_backchannel_state(self) -> None:
+        self._bc_prob_ema: float | None = None
+        self._bc_speech_ticks: int = 0
+        self._bc_cooldown_remaining: int = 0
+        self._bc_streak: int = 0
+
     def _open_span(self, evt_id: int, prefix_in_kv: bool = False) -> None:
+        self._reset_backchannel_state()
         self._span_seq += 1
         self._current_span_id = self._span_seq
         self._span_audio_total = 0
@@ -485,9 +500,18 @@ class DuplexSession:
         embeddings = self.engine.get_last_n_embeddings(n_frames)
         step = max(1, int(self.cfg.step_frames))
         start, end = 0, n_frames % step or step
+        observe_bc = self._span_state == LISTENING and getattr(self.probe, "has_backchannel", False)
         while start < n_frames:
             scores = self.probe.step(self._span_state, embeddings[start:end])
             self._span_scores = self._smooth(scores, self._span_state == PLAYING)
+            if observe_bc:
+                p_bc = self.probe.step_backchannel(embeddings[start:end])
+                if np.isfinite(p_bc):
+                    alpha = float(self.cfg.backchannel_ema_alpha)
+                    if self._bc_prob_ema is None or not np.isfinite(self._bc_prob_ema) or alpha >= 1.0:
+                        self._bc_prob_ema = float(p_bc)
+                    else:
+                        self._bc_prob_ema = float(alpha * p_bc + (1.0 - alpha) * self._bc_prob_ema)
             start, end = end, end + step
 
     def _smooth(self, scores: dict[int, float], playing: bool) -> dict[int, float]:
@@ -671,6 +695,7 @@ class DuplexSession:
         self._speak_streak = 0
         self._reset_playing_speech()
         self._yield_followup_pending = False
+        self._reset_backchannel_state()
 
         self._sync_history_prefix()
         self._turn_start = self.engine.checkpoint()
@@ -783,6 +808,7 @@ class DuplexSession:
 
         In control-token mode the probe tail that chose `ACT_SPEAK` is already in the KV.
         """
+        self._reset_backchannel_state()
         if self.probe is None:
             return
         set_embeddings = getattr(self.engine, "set_embeddings", None)
@@ -880,7 +906,35 @@ class DuplexSession:
                 self.speech_seen_in_span = True
             self.post_speech_idle_ticks = 0
             self._resume_span_after_probe()
-            return ProbeResult(dec, raw_dec, summary, audio_tokens_in_turn=audio_tokens, speak_held=held)
+            prob = float(self._bc_prob_ema) if (self._bc_prob_ema is not None and np.isfinite(self._bc_prob_ema)) else 0.0
+            bc_fire = False
+            if not held and self.probe is not None and getattr(self.probe, "has_backchannel", False):
+                self._bc_speech_ticks += 1
+                if self._bc_cooldown_remaining > 0:
+                    self._bc_cooldown_remaining -= 1
+                candidate = (
+                    self.speech_seen_in_span
+                    and self._bc_speech_ticks >= max(1, int(self.cfg.backchannel_min_speech_ticks))
+                    and self._bc_cooldown_remaining == 0
+                    and prob >= float(self.cfg.backchannel_threshold)
+                )
+                if candidate:
+                    self._bc_streak += 1
+                else:
+                    self._bc_streak = 0
+                if self._bc_streak >= max(1, int(self.cfg.backchannel_confirm_ticks)):
+                    bc_fire = True
+                    self._bc_cooldown_remaining = max(1, int(self.cfg.backchannel_cooldown_ticks))
+                    self._bc_streak = 0
+            return ProbeResult(
+                dec,
+                raw_dec,
+                summary,
+                audio_tokens_in_turn=audio_tokens,
+                speak_held=held,
+                backchannel=bc_fire,
+                backchannel_prob=prob,
+            )
 
         if dec == ACT_IDLE:
             self._speak_streak = 0

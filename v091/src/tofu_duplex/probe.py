@@ -23,7 +23,9 @@ from .protocol import ACT_IDLE, ACT_LISTEN, ACT_SPEAK, ACT_YIELD, CONTROL_NAMES
 
 LISTENING = "listening"
 PLAYING = "playing"
+BACKCHANNEL = "backchannel"
 STATE_NAMES = (LISTENING, PLAYING)
+BACKCHANNEL_CLASSES = ("NO_BACKCHANNEL", "ACT_BACKCHANNEL")
 
 BUNDLE_VERSION = 1
 CONFIG_FILE = "probe_config.json"
@@ -103,7 +105,7 @@ def _linear(weight: np.ndarray, x: np.ndarray, bias: np.ndarray) -> np.ndarray:
 class _Group:
     """Ensemble members sharing architecture, width and input norm, evaluated as one batch."""
 
-    def __init__(self, members: Sequence[dict[str, Any]], weights: Sequence[dict[str, np.ndarray]]) -> None:
+    def __init__(self, members: Sequence[dict[str, Any]], weights: Sequence[dict[str, np.ndarray]], n_classes: int = 3) -> None:
         first = members[0]
         self.arch: str = first["arch"]
         self.norm: str = first["norm"]
@@ -146,7 +148,6 @@ class _Group:
                     (w, stack(f"convs.{i}.bias"), stack(f"norms.{i}.weight"), stack(f"norms.{i}.bias"))
                 )
             self.out_w, self.out_b = stack("head.weight"), stack("head.bias")
-        n_classes = len(_HEAD_IDS[LISTENING])
         if self.out_w.shape[1] != n_classes or self.out_b.shape[1:] != (n_classes,):
             raise ValueError(f"Probe members must output {n_classes} classes, got {self.out_w.shape[1]}")
 
@@ -175,7 +176,7 @@ class _Group:
         return _gelu(_layer_norm(pre) * self.ln_w + self.ln_b)
 
     def step(self, feats: np.ndarray, state: Any) -> tuple[np.ndarray, Any]:
-        """One causal tick: returns `[M, 3]` logits and the next streaming state."""
+        """One causal tick: returns `[M, n_classes]` logits and the next streaming state."""
         x = self._body(feats)
         if self.arch == "mlp":
             return _linear(self.out_w, _gelu(_linear(self.out1_w, x, self.out1_b)), self.out_b), None
@@ -213,6 +214,7 @@ class _Head:
             if m["norm"] not in NORMS:
                 raise ValueError(f"Unsupported probe input norm: {m['norm']!r}")
             grouped.setdefault((m["arch"], m["norm"], m["hidden"], tuple(m.get("dilations", ()))), []).append(i)
+        self.n_classes = len(spec["classes"])
         self.groups: list[_Group] = []
         for indices in grouped.values():
             tensors = []
@@ -227,7 +229,7 @@ class _Head:
                         f"Probe member {head_prefix} expects {in_dim} inputs, but feature_mode "
                         f"{feature_mode!r} with embedding_dim {dim} gives {dim * FEATURE_BLOCKS[feature_mode]}"
                     )
-            self.groups.append(_Group([members[i] for i in indices], tensors))
+            self.groups.append(_Group([members[i] for i in indices], tensors, self.n_classes))
         self.reset()
 
     def reset(self) -> None:
@@ -252,7 +254,7 @@ class _Head:
             raise ValueError(f"Expected emb_frames [n>=1, {self.dim}], got {frames.shape}")
         if not np.isfinite(frames).all():
             # Why not run the members: "zs" clipping turns Inf into finite scores, and NaN would stay in their state.
-            return np.full(len(_HEAD_IDS[LISTENING]), np.nan, dtype=np.float32)
+            return np.full(self.n_classes, np.nan, dtype=np.float32)
         feats = self._features(frames)
         logits = []
         for i, group in enumerate(self.groups):
@@ -296,6 +298,42 @@ class OptionCProbe:
                 if tuple(spec["classes"]) != HEAD_CLASSES[name]:
                     raise ValueError(f"Head {name!r} must output {HEAD_CLASSES[name]}, got {spec['classes']}")
                 self._heads[name] = _Head(spec, weights, name, self.feature_mode, self.embedding_dim)
+            self._backchannel_head: _Head | None = None
+            self.backchannel_calibration: dict[str, float | int] = {}
+            if BACKCHANNEL in config.get("heads", {}):
+                spec = config["heads"][BACKCHANNEL]
+                if tuple(spec["classes"]) != BACKCHANNEL_CLASSES:
+                    raise ValueError(f"Head {BACKCHANNEL!r} must output {BACKCHANNEL_CLASSES}, got {spec['classes']}")
+                self._backchannel_head = _Head(spec, weights, BACKCHANNEL, self.feature_mode, self.embedding_dim)
+                bc_cal = config.get("backchannel_calibration") or {}
+                cal = {
+                    "threshold": float(bc_cal.get("threshold", 0.50)),
+                    "ema_alpha": float(bc_cal.get("ema_alpha", 0.85)),
+                    "min_speech_ticks": int(bc_cal.get("min_speech_ticks", 5)),
+                    "cooldown_ticks": int(bc_cal.get("cooldown_ticks", 12)),
+                    "confirm_ticks": int(bc_cal.get("confirm_ticks", 1)),
+                }
+                vals = [cal["threshold"], cal["ema_alpha"], cal["min_speech_ticks"], cal["cooldown_ticks"], cal["confirm_ticks"]]
+                if not np.isfinite(np.array(vals, dtype=np.float64)).all():
+                    raise ValueError("Backchannel calibration must be finite")
+                if not 0.0 < float(cal["threshold"]) < 1.0:
+                    raise ValueError(f"backchannel threshold must be in (0, 1), got {cal['threshold']}")
+                if not 0.0 < float(cal["ema_alpha"]) <= 1.0:
+                    raise ValueError(f"backchannel ema_alpha must be in (0, 1], got {cal['ema_alpha']}")
+                for key in ("min_speech_ticks", "cooldown_ticks", "confirm_ticks"):
+                    if int(cal[key]) < 1:
+                        raise ValueError(f"backchannel {key} must be >= 1, got {cal[key]}")
+                self.backchannel_calibration = cal
+
+    @property
+    def has_backchannel(self) -> bool:
+        return self._backchannel_head is not None
+
+    def step_backchannel(self, emb_frames: np.ndarray) -> float:
+        if self._backchannel_head is None:
+            raise RuntimeError("Probe bundle has no backchannel head")
+        scores = self._backchannel_head.step(emb_frames)
+        return float(np.exp(scores[1])) if np.isfinite(scores).all() else float("nan")
 
     def session_config_overrides(self) -> dict[str, Any]:
         """Calibration and hysteresis of this bundle as `SessionConfig` keyword arguments."""
@@ -312,12 +350,37 @@ class OptionCProbe:
         ):
             if key in self.hysteresis:
                 out[field_name] = self.hysteresis[key]
+        if self.has_backchannel:
+            cal = self.backchannel_calibration
+            out.update(
+                backchannel_threshold=cal["threshold"],
+                backchannel_ema_alpha=cal["ema_alpha"],
+                backchannel_min_speech_ticks=cal["min_speech_ticks"],
+                backchannel_cooldown_ticks=cal["cooldown_ticks"],
+                backchannel_confirm_ticks=cal["confirm_ticks"],
+            )
         return out
 
     def reset_state(self, state_name: str | None = None) -> None:
-        """Forget the streaming state of one head (`"listening"` / `"playing"`), or of both."""
-        for name in STATE_NAMES if state_name is None else (state_name,):
-            self._heads[name].reset()
+        """Forget the streaming state of one head (`"listening"` / `"playing"` / `"backchannel"`), or of all."""
+        if state_name is None:
+            names = list(STATE_NAMES)
+            if self._backchannel_head is not None:
+                names.append(BACKCHANNEL)
+        elif state_name == BACKCHANNEL:
+            names = [BACKCHANNEL] if self._backchannel_head is not None else []
+        elif state_name == LISTENING:
+            names = [LISTENING]
+            if self._backchannel_head is not None:
+                names.append(BACKCHANNEL)
+        else:
+            names = [state_name]
+        for name in names:
+            if name == BACKCHANNEL:
+                if self._backchannel_head is not None:
+                    self._backchannel_head.reset()
+            else:
+                self._heads[name].reset()
 
     def step(self, state_name: str, emb_frames: np.ndarray) -> dict[int, float]:
         scores = self._heads[state_name].step(emb_frames)

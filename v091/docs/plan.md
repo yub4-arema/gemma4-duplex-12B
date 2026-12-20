@@ -36,7 +36,11 @@
 - 3 ラウンド・10 候補（onset マスク・小音量拡張・損失正規化修正）を `gpu02` で検証し、盲検 `eval_v2` で評価した（詳細: `logs/05-phase2a-playing-yield-experiments.md`）。
 - 240ms tick 単一ヘッドでは日本語相槌スルー (`bc_pass >= 90%`) とのトレードオフにより発話開始 3 tick 目 (~560ms) が物理下限であることを確認し、共通検出ペアでの有意な短縮は得られなかったため、Phase 1.7 (`v091_p17_v5d`、PLAYING は `option_c_v4` 継承) を防衛・維持して Phase 2b へ移行する。
 
-### Phase 2b 以降: 1 スコープずつ拡張
-- **Phase 2b（次フェーズ）**: 自動頷き・相槌（独立二値ヘッド、既存 3 クラス LISTENING ヘッド非干渉）
-- **Phase 2c**: 場の空き（自発会話・継続発話）
+### Phase 2b: 自動頷き・相槌（独立二値ヘッド — 完了、盲検 Gate 2.5 ALL PASS）
+- 既存 3 クラス `listening` / `playing` ヘッドに一切干渉しない独立二値 `backchannel` ヘッド（6 メンバー GRU アンサンブル）を `OptionCProbe` / `DuplexSession` に追加・学習・校正した（詳細: `logs/06-phase2b-backchannel-head.md`）。
+- 採択バンドル `v091_p2b_v2strict_t075_a085_m5_c12_k1` は盲検 `eval_v2` (872 件) + `ambient_5min.wav` で Gate 2.5 全 6 項目 ALL PASS（重み SHA256 完全一致）、環境音/無音誤爆 `0`、発声中被せ `0.81%`、文末誤爆 `2.22%`（短文 `0.71%`）、`listen_gap_clean` `65.0%`、`listen_long20s` `84.0%` (`7.77 回/分`)、未知 17 話者 `pause_auc = 0.8870` を達成した。
+
+### Phase 2b.2 / 2c 以降: 1 スコープずつ拡張
+- **Phase 2b.2（次フェーズ）**: `/talk` サーバ (`server.py`)・クライアントへの相槌イベント配線と結合 FSM テスト
+- **Phase 2c**: 場の空き（自発会話・割り込み後の継続発話）
 - 各フェーズでガードの段階撤廃を実測判断
