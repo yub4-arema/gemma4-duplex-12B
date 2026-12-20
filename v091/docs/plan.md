@@ -32,8 +32,11 @@
 - Phase 0 のミスマッチ計測結果に基づき、抽出経路と実行時経路を一致させた特徴抽出＋35種多様システムプロンプト＋7–12s完結発話＆実環境雑音負例（20–40sラベル衝突129件除外）で `LISTENING` ヘッドを再構築した。
 - `v091_p17_v5d_med12s_noise_hw20_ib275_sbneg025_a080` が盲検 `eval_v2` (872件) + `ambient_5min.wav` で Gate 2.5 全 6 項目を PASS し、`mid_speech_interrupt` (8.13%→7.18%)・`speak_recall` (81.36%→82.27%)・`speak_latency` (220.4ms→185.7ms)・`ambient` (0/5分) で現役 `option_c_v4` を上回った（詳細: `logs/04-phase16-17-label-conflict-and-gate25-pass.md`）。
 
-### Phase 2 以降: 1 スコープずつ拡張
-- 再生中 `YIELD` 遅延短縮（onset 揃え + 1 tick 目 ignore）
-- 相槌（独立二値ヘッド）
-- 場の空き（自発会話・継続発話）
+### Phase 2a: 再生中 `YIELD` 遅延短縮（検証完了・現行 PLAYING 維持）
+- 3 ラウンド・10 候補（onset マスク・小音量拡張・損失正規化修正）を `gpu02` で検証し、盲検 `eval_v2` で評価した（詳細: `logs/05-phase2a-playing-yield-experiments.md`）。
+- 240ms tick 単一ヘッドでは日本語相槌スルー (`bc_pass >= 90%`) とのトレードオフにより発話開始 3 tick 目 (~560ms) が物理下限であることを確認し、共通検出ペアでの有意な短縮は得られなかったため、Phase 1.7 (`v091_p17_v5d`、PLAYING は `option_c_v4` 継承) を防衛・維持して Phase 2b へ移行する。
+
+### Phase 2b 以降: 1 スコープずつ拡張
+- **Phase 2b（次フェーズ）**: 自動頷き・相槌（独立二値ヘッド、既存 3 クラス LISTENING ヘッド非干渉）
+- **Phase 2c**: 場の空き（自発会話・継続発話）
 - 各フェーズでガードの段階撤廃を実測判断
