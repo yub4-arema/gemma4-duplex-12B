@@ -83,6 +83,7 @@ _SPEECH_TAG_RE = re.compile(r"\[[A-Za-z_]+(?::[^\]]*)?\]")
 # 60 renders each, speed 1.0 lost the tail in 16, speed 1.2 in 38, and speed 1.0 with this pad in none.
 _TTS_TAIL_PAD = "、。"
 DEFAULT_TTS_SPEED = 1.0
+DEFAULT_BACKCHANNEL_PHRASES = ("うん", "うんうん", "なるほど", "へえ")
 
 # Why this short: on a real microphone the 632-character prompt with AI/calculation/bug/signal wording made
 # 88% of a 14-turn free run dodge ("えっ、何ですか", noise, English); with this one and the audio kept in
@@ -379,6 +380,8 @@ class SessionRecorder:
             return f"- {at} **ユーザー** u{record.get('utterance_id')}: {record.get('text')}"
         if kind == "yield":
             return f"- {at} yield({record.get('reason')}, {record.get('playback_id')})"
+        if kind == "backchannel":
+            return f"- {at} [NOD] {record.get('text')} (p={record.get('prob')})"
         if kind == "playback.stopped":
             by = "割り込みで停止" if record.get("triggeredByYield") else "再生終了"
             return f"- {at} {by} {record.get('playback_id')}: spokenPrefix「{record.get('spokenPrefix')}」"
@@ -523,6 +526,9 @@ class DuplexRuntime:
         session_cfg: SessionConfig | None = None,
         probe: OptionCProbe | None = None,
         guard_cfg: GuardConfig | None = None,
+        backchannel_enabled: bool = True,
+        backchannel_phrases: tuple[str, ...] = DEFAULT_BACKCHANNEL_PHRASES,
+        backchannel_wav_dir: str | Path | None = None,
     ) -> None:
         self.guard_cfg = guard_cfg or GuardConfig()
         self.guard_counts: Counter[str] = Counter()
@@ -530,6 +536,9 @@ class DuplexRuntime:
         self._engine: AudioEngineLike | None = None if callable(engine_or_factory) else engine_or_factory
         self.asr_fn = asr_fn
         self.probe = probe
+        self.backchannel_enabled = bool(backchannel_enabled)
+        self.backchannel_phrases = tuple(p for p in backchannel_phrases if p)
+        self.backchannel_wav_dir = Path(backchannel_wav_dir) if backchannel_wav_dir is not None else None
         if session_cfg is None:
             session_cfg = SessionConfig(**probe.session_config_overrides()) if probe else SessionConfig()
         self.session_cfg = session_cfg
@@ -553,6 +562,11 @@ class DuplexRuntime:
             if self._engine is not None and hasattr(self._engine, "close"):
                 self._engine.close()
 
+    def backchannel_wav_names(self) -> list[str]:
+        if self.backchannel_wav_dir is None or not self.backchannel_wav_dir.is_dir():
+            return []
+        return sorted(p.name for p in self.backchannel_wav_dir.iterdir() if p.is_file() and p.suffix.lower() == ".wav")
+
     def health_info(self) -> dict[str, Any]:
         eng = self.ensure_ready()
         cfg = getattr(eng, "cfg", None)
@@ -566,6 +580,10 @@ class DuplexRuntime:
             "tokenizer_status": getattr(eng, "tokenizer_status", None),
             "guard_counts": dict(self.guard_counts),
             "quarantined_turns": self.session.quarantined_turns if self.session is not None else 0,
+            "backchannel_enabled": bool(
+                self.backchannel_enabled and self.probe is not None and getattr(self.probe, "has_backchannel", False)
+            ),
+            "backchannel_audio_count": len(self.backchannel_wav_names()),
         }
 
     def recover(self, during: str) -> None:
@@ -631,6 +649,9 @@ def create_app(
     tts_url: str | None = DEFAULT_TTS_URL,
     log_dir: str | Path | None = None,
     replace_history_with_asr: bool = False,
+    backchannel_enabled: bool = True,
+    backchannel_phrases: tuple[str, ...] = DEFAULT_BACKCHANNEL_PHRASES,
+    backchannel_wav_dir: str | Path | None = None,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
 
@@ -642,7 +663,14 @@ def create_app(
     """
     tts_enabled = bool(tts_url)
     runtime = DuplexRuntime(
-        engine_factory_or_engine, asr_fn=asr_fn, session_cfg=session_cfg, probe=probe, guard_cfg=guard_cfg
+        engine_factory_or_engine,
+        asr_fn=asr_fn,
+        session_cfg=session_cfg,
+        probe=probe,
+        guard_cfg=guard_cfg,
+        backchannel_enabled=backchannel_enabled,
+        backchannel_phrases=backchannel_phrases,
+        backchannel_wav_dir=backchannel_wav_dir,
     )
 
     recorder = SessionRecorder(log_dir) if log_dir is not None else None
@@ -663,6 +691,17 @@ def create_app(
     @app.get("/health")
     async def get_health() -> dict[str, Any]:
         return {**await asyncio.to_thread(runtime.health_info), "tts_enabled": tts_enabled}
+
+    @app.get("/v1/backchannel/{filename}")
+    async def get_backchannel_wav(filename: str) -> FileResponse:
+        root = runtime.backchannel_wav_dir
+        if root is None or Path(filename).name != filename or Path(filename).suffix.lower() != ".wav":
+            raise HTTPException(status_code=404, detail="backchannel audio not found")
+        root_resolved = root.resolve()
+        path = (root_resolved / filename).resolve()
+        if not path.is_file() or not path.is_relative_to(root_resolved):
+            raise HTTPException(status_code=404, detail="backchannel audio not found")
+        return FileResponse(path, media_type="audio/wav")
 
     @app.get("/")
     @app.get("/talk")
@@ -729,6 +768,8 @@ def create_app(
         utterance_ids = itertools.count(1)
         guard = ListeningGuard(runtime.guard_cfg)
         conn = recorder.new_connection() if recorder else 0
+        wav_files = runtime.backchannel_wav_names()
+        bc_idx = 0
         close_info: dict[str, Any] = {}
 
         def _log(event_type: str, /, **fields: Any) -> None:
@@ -1202,6 +1243,8 @@ def create_app(
                             dropped_idle=probe_res.dropped_idle,
                             muted=probe_res.muted,
                             speak_held=probe_res.speak_held,
+                            backchannel=bool(probe_res.backchannel),
+                            backchannel_prob=round(float(probe_res.backchannel_prob), 4),
                             guard_state=guard_state,
                         )
 
@@ -1215,8 +1258,31 @@ def create_app(
                             "dropped_idle": probe_res.dropped_idle,
                             "fallback_speak": probe_res.fallback_speak,
                             "logits": probe_res.logits_summary,
+                            "backchannel": bool(probe_res.backchannel),
+                            "backchannel_prob": round(float(probe_res.backchannel_prob), 4),
                         }
                     )
+
+                    if (
+                        runtime.backchannel_enabled
+                        and (not is_playing)
+                        and probe_res.decision == ACT_LISTEN
+                        and probe_res.backchannel
+                        and (not probe_res.speak_held)
+                        and (not probe_res.muted)
+                        and (not probe_res.dropped_idle)
+                    ):
+                        phrases = runtime.backchannel_phrases or ("うん",)
+                        phrase = phrases[bc_idx % len(phrases)]
+                        audio_url = f"/v1/backchannel/{wav_files[bc_idx % len(wav_files)]}" if wav_files else None
+                        bc_idx += 1
+                        prob = round(float(probe_res.backchannel_prob), 4)
+                        if recorder:
+                            _log("backchannel", text=phrase, prob=prob, audio_url=audio_url)
+                        payload = {"type": "backchannel", "text": phrase, "prob": prob}
+                        if audio_url is not None:
+                            payload["audio_url"] = audio_url
+                        await _send_json(payload)
 
                     if is_playing and probe_res.decision == ACT_YIELD:
                         # The session keeps listening until `playback.stopped`; ask for the stop once.
@@ -1314,6 +1380,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Count the text before the reply (the previous reply) in the repetition penalty window (on).",
     )
     p.add_argument("--presence-penalty", type=float, default=None, help="Presence penalty of the reply sampler.")
+    p.add_argument(
+        "--backchannel", action=flag, default=True, help="Send automatic backchannel events while listening."
+    )
+    p.add_argument(
+        "--backchannel-phrases",
+        default=None,
+        help="Comma-separated backchannel phrases; empty uses the default set.",
+    )
+    p.add_argument(
+        "--backchannel-wav-dir", type=Path, default=None, help="Directory of pre-recorded backchannel WAV files."
+    )
     return p.parse_args(argv)
 
 
@@ -1362,6 +1439,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         require_patched_tokens=args.require_patched,
         verify_control_tokens=probe is None,
     )
+    backchannel_phrases = DEFAULT_BACKCHANNEL_PHRASES
+    if args.backchannel_phrases:
+        parsed_phrases = tuple(p.strip() for p in args.backchannel_phrases.split(",") if p.strip())
+        if parsed_phrases:
+            backchannel_phrases = parsed_phrases
     app = create_app(
         lambda: Gemma4AudioEngine(cfg),
         asr_fn=make_http_asr(args.asr_url, args.asr_model) if args.asr_url else None,
@@ -1381,6 +1463,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         tts_url=None if args.no_tts else args.tts_url,
         log_dir=args.log_dir,
         replace_history_with_asr=args.replace_history_with_asr,
+        backchannel_enabled=args.backchannel,
+        backchannel_phrases=backchannel_phrases,
+        backchannel_wav_dir=args.backchannel_wav_dir,
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

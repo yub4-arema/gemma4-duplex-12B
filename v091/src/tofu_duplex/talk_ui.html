@@ -14,6 +14,7 @@
   #state[data-s="LISTEN"] { background: #2b7fd4; color: #fff; }
   #state[data-s="SPEAK"] { background: var(--accent); color: #fff; }
   #state[data-s="YIELD"] { background: #d9822b; color: #fff; }
+  #state[data-s="NOD"] { background: #2e9e7a; color: #fff; }
   #ttfa { font-variant-numeric: tabular-nums; min-width: 5em; font-size: 13px; }
   meter { margin-left: auto; width: 100px; }
   main { flex: 1; overflow-y: auto; padding: 16px; }
@@ -60,6 +61,17 @@ let audioConstraints = null;  // what the open microphone was asked for
 let reply = null;          // the reply being written or heard
 let lastVoiceAt = 0;       // performance.now() of the last voiced mic frame outside a reply
 let stateTimer = 0;
+const bcCache = new Map();
+let bcSource = null;
+let bcGeneration = 0;
+
+function stopBackchannel() {
+  bcGeneration += 1;
+  if (!bcSource) return;
+  bcSource.onended = null;
+  try { bcSource.stop(); } catch (_) {}
+  bcSource = null;
+}
 const promptLoaded = fetch("/v1/talk/default-prompt").then((r) => r.text()).then((t) => { if (!$("system").value) $("system").value = t; });
 
 function setState(name, holdMs = 0) {
@@ -179,11 +191,40 @@ function spokenPrefix(r) {
 }
 
 function cancelReply() {
+  stopBackchannel();
   if (!reply) return;
   reply.abort.abort();
   for (const source of reply.sources) { source.onended = null; source.stop(); }
   reply.sources.clear();
   reply = null;
+}
+
+async function playBackchannel(url) {
+  const audioCtx = ctx;
+  const generation = bcGeneration;
+  try {
+    let cached = bcCache.get(url);
+    if (!cached) {
+      cached = (async () => {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error("backchannel audio " + res.status);
+        return audioCtx.decodeAudioData(await res.arrayBuffer());
+      })();
+      bcCache.set(url, cached);
+      cached.catch(() => { if (bcCache.get(url) === cached) bcCache.delete(url); });
+    }
+    const buffer = await cached;
+    if (generation !== bcGeneration || ctx !== audioCtx || reply || !$("voice").checked) return;
+    stopBackchannel();
+    const source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audioCtx.destination);
+    bcSource = source;
+    source.onended = () => { if (bcSource === source) bcSource = null; };
+    source.start();
+  } catch (error) {
+    console.debug("backchannel audio", error);
+  }
 }
 
 /** Muted reply: no audio exists, so it ends the moment its text is complete. */
@@ -216,8 +257,13 @@ function onMessage(event) {
       if (!(reply && reply.sources.size)) setState(msg.name.replace("ACT_", ""));
       break;
     case "reply.start":
+      stopBackchannel();
       newReply(msg);
       setState("SPEAK");
+      break;
+    case "backchannel":
+      if (!reply) setState("NOD", 600);
+      if (msg.audio_url && $("voice").checked && ctx && !reply) playBackchannel(msg.audio_url);
       break;
     case "reply.delta":
       if (reply) { reply.text += msg.delta; showReply(reply); }
@@ -245,6 +291,7 @@ function onMessage(event) {
         if (reply && reply.el) reply.el.textContent = heard.replace(TAG, "") + "—";
         send({ type: "playback.stopped", playback_id: msg.playback_id, spokenPrefix: heard, triggeredByYield: true });
       }
+      stopBackchannel();
       cancelReply();
       setState("YIELD", 800);
       break;
@@ -334,6 +381,8 @@ async function connect() {
 }
 
 function disconnect() {
+  stopBackchannel();
+  bcCache.clear();
   cancelReply();
   ready = false;
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
@@ -354,6 +403,7 @@ for (const name of AUDIO_PROCESSING) {
 }
 // Why keep the reply: its text is still arriving; it ends through finishMuted at reply.done.
 $("voice").onchange = () => {
+  if (!$("voice").checked) stopBackchannel();
   const r = reply;
   if (!r || $("voice").checked || r.muted) return;
   const heard = spokenPrefix(r);
