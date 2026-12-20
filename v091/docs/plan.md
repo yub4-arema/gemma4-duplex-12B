@@ -28,8 +28,9 @@
 3. **ベースライン計測の固定**:
    - 現行 `option_c_v4` の `eval_v2`（872 件）＋ `yield_ref`（6 件）を新測定系で計測し、champion 基準値として固定する。
 
-### Phase 1: 最初の単独突破（話し終わり検出・抽出整合 — 初回実験完了、Phase 1.5 へ）
-- Phase 0 のミスマッチ計測結果に基づき、抽出経路と実行時経路を一致させた特徴抽出＋話者分離 val＋正則化で `LISTENING` ヘッドを改善し、`option_c_v4` とリーダーボードで比較する。
+### Phase 1: 最初の単独突破（話し終わり検出・抽出整合 — 完了、Gate 2.5 全門突破）
+- Phase 0 のミスマッチ計測結果に基づき、抽出経路と実行時経路を一致させた特徴抽出＋35種多様システムプロンプト＋7–12s完結発話＆実環境雑音負例（20–40sラベル衝突129件除外）で `LISTENING` ヘッドを再構築した。
+- `v091_p17_v5d_med12s_noise_hw20_ib275_sbneg025_a080` が盲検 `eval_v2` (872件) + `ambient_5min.wav` で Gate 2.5 全 6 項目を PASS し、`mid_speech_interrupt` (8.13%→7.18%)・`speak_recall` (81.36%→82.27%)・`speak_latency` (220.4ms→185.7ms)・`ambient` (0/5分) で現役 `option_c_v4` を上回った（詳細: `logs/04-phase16-17-label-conflict-and-gate25-pass.md`）。
 
 ### Phase 2 以降: 1 スコープずつ拡張
 - 再生中 `YIELD` 遅延短縮（onset 揃え + 1 tick 目 ignore）

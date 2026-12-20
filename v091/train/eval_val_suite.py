@@ -203,18 +203,23 @@ def eval_v4_long(
         hit = fire_tick is not None
         hits += int(hit)
         latency = None
+        signed_latency = None
         if hit:
-            latency = max(0.0, (fire_tick + 1) * 240.0 - speech_end)
+            signed_latency = round((fire_tick + 1) * 240.0 - speech_end, 1)
+            latency = max(0.0, signed_latency)
             latencies.append(latency)
         onset_drops.append(drops)
-        details.append({"id": rec.get("id"), "hit": hit, "latency_ms": latency, "onset_drops": drops})
+        details.append({"id": rec.get("id"), "hit": hit, "latency_ms": latency, "signed_latency_ms": signed_latency, "onset_drops": drops})
         if (idx + 1) % 10 == 0 or idx + 1 == len(rows):
             print(f"[v4_long {idx + 1}/{len(rows)} hits={hits}]", file=sys.stderr, flush=True)
+    signed = [r["signed_latency_ms"] for r in details if r["signed_latency_ms"] is not None]
     return {
         "n": len(rows),
         "long_speak_recall": round(hits / max(1, len(rows)), 4),
         "long_speak_latency_median_ms": round(float(np.median(latencies)), 1) if latencies else None,
         "long_onset_drops_mean": round(float(np.mean(onset_drops)), 4) if onset_drops else 0.0,
+        "long_early_fire_count": sum(x < 0.0 for x in signed),
+        "long_post_end_recall": round(sum(x >= 0.0 for x in signed) / max(1, len(rows)), 4),
         "records": details,
     }
 

@@ -152,7 +152,7 @@ def make_boundary_weight(c: dict[str, Any], hard_listen_weight: float = 1.0) -> 
                 t_ms = (onset_tick + (int(idx) - prefix_len) + 1) * 240.0
                 if t_ms > end_ms:
                     w[idx] = 3.0
-    if str(c.get("subtype", "")) in ("listen_gap_clean", "listen_gap_v5", "listen_long20s") and hard_listen_weight != 1.0:
+    if str(c.get("subtype", "")) in ("listen_gap_clean", "listen_gap_v5", "listen_long20s", "listen_pause") and hard_listen_weight != 1.0:
         w[y == 1] *= hard_listen_weight
     return w
 
@@ -529,6 +529,7 @@ def main() -> None:
     ap.add_argument("--boundary-weight", dest="boundary_weight", action="store_true", default=True)
     ap.add_argument("--no-boundary-weight", dest="boundary_weight", action="store_false")
     ap.add_argument("--hard-listen-weight", type=float, default=1.0)
+    ap.add_argument("--max-v4-speak-dur-ms", type=float, default=None)
     ap.add_argument("--shift", type=float, default=1.0)
     ap.add_argument("--listen-crop-prob", type=float, default=0.0)
     ap.add_argument("--listen-crop-min", type=int, default=10)
@@ -570,6 +571,22 @@ def main() -> None:
             )
         ]
         print(f"Excluded {before - len(train_clips)} AMBIENT_ECHO legacy-prompt train clips", flush=True)
+
+    if args.max_v4_speak_dur_ms is not None:
+        before = len(train_clips)
+        if args.max_v4_speak_dur_ms <= 0.0:
+            train_clips = [c for c in train_clips if c.get("subtype") != "listen_pause"]
+        else:
+            train_clips = [
+                c
+                for c in train_clips
+                if not (
+                    c.get("subtype") == "listen_pause"
+                    and float(c.get("speech_end_ms") or 0.0) - float(c.get("lead_in_ms") or 0.0)
+                    > args.max_v4_speak_dur_ms
+                )
+            ]
+        print(f"Excluded {before - len(train_clips)} long listen_pause train clips", flush=True)
 
     if not train_clips or not val_clips:
         raise RuntimeError(f"No clips loaded: train={len(train_clips)} val={len(val_clips)}")
