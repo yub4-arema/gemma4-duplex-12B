@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import difflib
+import math
 import re
 from typing import Any, Callable, Protocol, Sequence
 
@@ -20,6 +21,7 @@ from .protocol import (
     AUDIO_FRAME_SAMPLES,
     AUDIO_PAD_ID,
     BOA_ID,
+    BOS_ID,
     EOA_ID,
     EVT_LISTENING,
     EVT_PLAYING,
@@ -27,6 +29,7 @@ from .protocol import (
     PLAYING_ALLOWED,
     STEP_FRAMES,
     TURN_END,
+    TURN_START,
     USER_TURN_ALLOWED,
     YIELD_FOLLOWUP_ALLOWED,
     HistoryTurn,
@@ -1289,6 +1292,114 @@ class DuplexSession:
             if text:
                 out.append(HistoryTurn(user_text=text, ai_text=t.ai_text, evt_id=t.evt_id))
         return out
+
+    def recent_dialogue_turns(self, max_turns: int = 3) -> list[HistoryTurn]:
+        """Recent dialogue as text, keeping AI turns even when their user audio has no transcript yet."""
+        out: list[HistoryTurn] = []
+        for t in self.history:
+            record = self._cached_audio(t)
+            text = t.user_text or (record.asr_text if record is not None else None)
+            if text or t.ai_text:
+                out.append(HistoryTurn(user_text=text or "（ユーザー音声）", ai_text=t.ai_text, evt_id=t.evt_id))
+        return out[-max_turns:] if max_turns > 0 else out
+
+    def score_binary_judge(self, system_text: str, user_text: str, *, yes_token: str = "YES", no_token: str = "NO") -> float:
+        """Score `yes_token` against `no_token` on a temporary text-only judge prompt."""
+        yes_ids = self.engine.tokenize(yes_token, add_special=False, parse_special=False)
+        no_ids = self.engine.tokenize(no_token, add_special=False, parse_special=False)
+        if len(yes_ids) != 1 or len(no_ids) != 1:
+            raise ValueError("YES/NO judge tokens must each tokenize to exactly one token")
+        live = self._suspend_live_state()
+        if live is not None and live.playing:
+            # `_restore_live_state` appends what arrived during a text generation; scoring is atomic,
+            # so the frames it already captured must not be duplicated there.
+            self._playing_frames.clear()
+        speech_seen = self.speech_seen_in_span
+        post_speech_idle = self.post_speech_idle_ticks
+        listen_onset = self._listen_onset_streak
+        speak_streak = self._speak_streak
+        speak_held = self._speak_held
+        bc_state = (self._bc_prob_ema, self._bc_speech_ticks, self._bc_cooldown_remaining, self._bc_streak)
+        try:
+            sys_ids = [
+                BOS_ID,
+                TURN_START,
+                *self.prompt.system_nl_ids,
+                *self.prompt.tokenize_plain(system_text),
+                TURN_END,
+                *self.prompt.nl_ids,
+            ]
+            turn_ids = self.prompt.build_text_turn_open_ids(user_text)
+            self.engine.reset()
+            self._kv_tokens.clear()
+            self._decode_tokens(sys_ids, compute_last_logits=False)
+            self._decode_tokens(turn_ids, compute_last_logits=True)
+            logits = self.engine.get_last_logits()
+            diff = float(logits[int(yes_ids[0])]) - float(logits[int(no_ids[0])])
+            if not math.isfinite(diff):
+                return 0.0
+            return 1.0 / (1.0 + math.exp(-max(-40.0, min(40.0, diff))))
+        finally:
+            # The judge rewrote the whole KV. Rebuild the mirrored token list together with the
+            # engine; otherwise `_sync_history_prefix` would compare stale tokens at wrong positions.
+            self.engine.reset()
+            self._kv_tokens.clear()
+            if live is not None:
+                self._restore_live_state(live)
+            else:
+                self._sync_history_prefix()
+            self.speech_seen_in_span = speech_seen
+            self.post_speech_idle_ticks = post_speech_idle
+            self._listen_onset_streak = listen_onset
+            self._speak_streak = speak_streak
+            self._speak_held = speak_held
+            (
+                self._bc_prob_ema,
+                self._bc_speech_ticks,
+                self._bc_cooldown_remaining,
+                self._bc_streak,
+            ) = bc_state
+
+    def generate_proactive_reply(
+        self,
+        instruction_text: str,
+        *,
+        on_clause: Callable[[str], None] | None = None,
+        pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
+        on_token: Callable[[str], None] | None = None,
+        probe_gate: Callable[[np.ndarray], bool] | None = None,
+    ) -> GenerateResult:
+        """Generate a server-initiated reply from a text instruction, preserving reply semantics."""
+        if self.playing:
+            raise RuntimeError("Cannot generate proactive reply while playing")
+        if self.engine.in_audio_span:
+            self._rollback(self._turn_start)
+        self._listening_frames.clear()
+        self._pending_pcm = np.zeros(0, dtype=np.float32)
+        self.speech_seen_in_span = False
+        self.post_speech_idle_ticks = 0
+        self._reset_backchannel_state()
+        self._sync_history_prefix()
+        self._turn_start = self.engine.checkpoint()
+        open_ids = self.prompt.build_text_turn_open_ids(instruction_text)
+        self._decode_tokens(open_ids, compute_last_logits=True)
+        self._reset_playing_speech()
+        return self._generate_tokens_loop(
+            on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm, on_token=on_token, probe_gate=probe_gate
+        )
+
+    def reopen_listening(self) -> None:
+        """Discard the current non-playing turn prefix and open a clean listening span."""
+        if self.playing:
+            raise RuntimeError("Cannot reopen listening while playing")
+        self._rollback(self._turn_start)
+        self._listening_frames.clear()
+        self._pending_pcm = np.zeros(0, dtype=np.float32)
+        self.speech_seen_in_span = False
+        self.post_speech_idle_ticks = 0
+        self._reset_playing_speech()
+        self._reset_backchannel_state()
+        self._open_new_turn(EVT_LISTENING)
 
     def replace_user_audio_with_asr(self, turn_id: int, asr_text: str) -> bool:
         """Substitute ASR text into the turn reported as `committed_turn_id`, if it is still there."""

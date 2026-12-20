@@ -50,6 +50,16 @@ from pydantic import BaseModel, Field
 import numpy as np
 
 from .probe import OptionCProbe, parse_bias
+from .proactive import (
+    CONTINUATION_GEN_INSTRUCTION,
+    CONTINUATION_SYSTEM,
+    INITIATIVE_GEN_INSTRUCTION,
+    INITIATIVE_SYSTEM,
+    ProactiveConfig,
+    ProactiveController,
+    build_continuation_judge_prompt,
+    build_initiative_judge_prompt,
+)
 from .protocol import (
     ACT_IDLE,
     ACT_LISTEN,
@@ -382,6 +392,9 @@ class SessionRecorder:
             return f"- {at} yield({record.get('reason')}, {record.get('playback_id')})"
         if kind == "backchannel":
             return f"- {at} [NOD] {record.get('text')} (p={record.get('prob')})"
+        if kind == "proactive.judge":
+            verdict = "YES" if record.get("accepted") else "NO"
+            return f"- {at} proactive.{record.get('kind')} {verdict} (p={record.get('prob')}, thr={record.get('threshold')})"
         if kind == "playback.stopped":
             by = "割り込みで停止" if record.get("triggeredByYield") else "再生終了"
             return f"- {at} {by} {record.get('playback_id')}: spokenPrefix「{record.get('spokenPrefix')}」"
@@ -529,6 +542,7 @@ class DuplexRuntime:
         backchannel_enabled: bool = True,
         backchannel_phrases: tuple[str, ...] = DEFAULT_BACKCHANNEL_PHRASES,
         backchannel_wav_dir: str | Path | None = None,
+        proactive_cfg: ProactiveConfig | None = None,
     ) -> None:
         self.guard_cfg = guard_cfg or GuardConfig()
         self.guard_counts: Counter[str] = Counter()
@@ -539,6 +553,7 @@ class DuplexRuntime:
         self.backchannel_enabled = bool(backchannel_enabled)
         self.backchannel_phrases = tuple(p for p in backchannel_phrases if p)
         self.backchannel_wav_dir = Path(backchannel_wav_dir) if backchannel_wav_dir is not None else None
+        self.proactive_cfg = proactive_cfg or ProactiveConfig()
         if session_cfg is None:
             session_cfg = SessionConfig(**probe.session_config_overrides()) if probe else SessionConfig()
         self.session_cfg = session_cfg
@@ -584,6 +599,8 @@ class DuplexRuntime:
                 self.backchannel_enabled and self.probe is not None and getattr(self.probe, "has_backchannel", False)
             ),
             "backchannel_audio_count": len(self.backchannel_wav_names()),
+            "continuation_enabled": bool(self.proactive_cfg.continuation_enabled),
+            "initiative_enabled": bool(self.proactive_cfg.initiative_enabled),
         }
 
     def recover(self, during: str) -> None:
@@ -652,6 +669,7 @@ def create_app(
     backchannel_enabled: bool = True,
     backchannel_phrases: tuple[str, ...] = DEFAULT_BACKCHANNEL_PHRASES,
     backchannel_wav_dir: str | Path | None = None,
+    proactive_cfg: ProactiveConfig | None = None,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
 
@@ -671,6 +689,7 @@ def create_app(
         backchannel_enabled=backchannel_enabled,
         backchannel_phrases=backchannel_phrases,
         backchannel_wav_dir=backchannel_wav_dir,
+        proactive_cfg=proactive_cfg,
     )
 
     recorder = SessionRecorder(log_dir) if log_dir is not None else None
@@ -770,6 +789,8 @@ def create_app(
         conn = recorder.new_connection() if recorder else 0
         wav_files = runtime.backchannel_wav_names()
         bc_idx = 0
+        proactive = ProactiveController(runtime.proactive_cfg)
+        last_full_reply = ""
         close_info: dict[str, Any] = {}
 
         def _log(event_type: str, /, **fields: Any) -> None:
@@ -830,11 +851,13 @@ def create_app(
 
         async def _recovered(during: str) -> None:
             """The session was rebuilt: forget what was pending on the old one and say so."""
-            nonlocal pcm_buf, yield_sent, playback_id, cut_off_id
+            nonlocal pcm_buf, yield_sent, playback_id, cut_off_id, last_full_reply
             pcm_buf = np.zeros(0, dtype=np.float32)
             yield_sent = False
             playback_id = None
             cut_off_id = None
+            last_full_reply = ""
+            proactive.reset()
             guard.reset()
             await _send_json({"type": "session.recovered", "during": during})
 
@@ -912,7 +935,14 @@ def create_app(
             return index
 
         async def _reply(audio_tokens: int, utt_arr: np.ndarray) -> None:
-            nonlocal pcm_buf, yield_sent, playback_id, cut_off_id
+            await _voice_reply(audio_tokens=audio_tokens, utt_arr=utt_arr, proactive_kind=None)
+
+        async def _proactive_reply(kind: str) -> None:
+            await _voice_reply(audio_tokens=0, utt_arr=None, proactive_kind=kind)
+
+        async def _voice_reply(audio_tokens: int, utt_arr: np.ndarray | None, proactive_kind: str | None) -> None:
+            nonlocal pcm_buf, yield_sent, playback_id, cut_off_id, last_full_reply
+            proactive.on_reply_started()
             loop = asyncio.get_running_loop()
             turn: asyncio.Future[int | None] = loop.create_future()
             utterance_id = next(utterance_ids)
@@ -921,32 +951,54 @@ def create_app(
             cutter = SentenceCutter()
             stream_ids = {"utterance_id": utterance_id, "playback_id": f"u{utterance_id}"}
             sent: list[str] = []
-            _spawn_asr(utt_arr, turn, utterance_id)
+            if utt_arr is not None:
+                _spawn_asr(utt_arr, turn, utterance_id)
             clauses: list[str] = []
+            instruction = CONTINUATION_GEN_INSTRUCTION if proactive_kind == "continuation" else INITIATIVE_GEN_INSTRUCTION
+            user_turn_text = (
+                None
+                if proactive_kind is None
+                else "（続き）" if proactive_kind == "continuation" else "（沈黙）"
+            )
+            reason_fields = {"reason": proactive_kind} if proactive_kind is not None else {}
 
             def _generate_sync() -> tuple[Any, int | None]:
                 assert runtime.session is not None
-                user_toks = audio_tokens or (utt_arr.size // AUDIO_FRAME_SAMPLES)
-                gen_res = runtime.session.generate_reply(
-                    on_clause=clauses.append,
-                    pop_incoming_pcm=_pop_in_gen_pcm,
-                    on_token=(lambda p: loop.call_soon_threadsafe(pieces.put_nowait, p)) if stream_reply else None,
-                    probe_gate=(lambda _pcm: in_gen_voiced) if runtime.guard_cfg.in_gen_silence_skip else None,
-                )
+                user_toks = None if proactive_kind is not None else audio_tokens or (utt_arr.size // AUDIO_FRAME_SAMPLES)
+                if proactive_kind is not None:
+                    gen_res = runtime.session.generate_proactive_reply(
+                        instruction,
+                        on_clause=clauses.append,
+                        pop_incoming_pcm=_pop_in_gen_pcm,
+                        on_token=(lambda p: loop.call_soon_threadsafe(pieces.put_nowait, p)) if stream_reply else None,
+                        probe_gate=(lambda _pcm: in_gen_voiced) if runtime.guard_cfg.in_gen_silence_skip else None,
+                    )
+                else:
+                    gen_res = runtime.session.generate_reply(
+                        on_clause=clauses.append,
+                        pop_incoming_pcm=_pop_in_gen_pcm,
+                        on_token=(lambda p: loop.call_soon_threadsafe(pieces.put_nowait, p)) if stream_reply else None,
+                        probe_gate=(lambda _pcm: in_gen_voiced) if runtime.guard_cfg.in_gen_silence_skip else None,
+                    )
                 if gen_res.interrupted:
                     # Nothing is recorded as heard here: a streaming client reports what it played with
                     # `playback.stopped`, and without streaming no clause has been sent yet.
                     runtime.session.transition_playing_to_listening(
                         spoken_prefix="",
                         triggered_by_yield=True,
+                        interrupted_user_text=user_turn_text,
                         interrupted_user_audio_n_tokens=user_toks,
                     )
                 else:
-                    runtime.session.enter_playing(
-                        user_turn_text=None,
-                        user_audio_n_tokens=user_toks,
-                        ai_text=gen_res.text,
-                    )
+                    clean = gen_res.text.strip()
+                    if proactive_kind is not None and (not clean or clean.startswith("[skip]")):
+                        runtime.session.reopen_listening()
+                    else:
+                        runtime.session.enter_playing(
+                            user_turn_text=user_turn_text,
+                            user_audio_n_tokens=user_toks,
+                            ai_text=gen_res.text,
+                        )
                 return gen_res, runtime.session.committed_turn_id
 
             # Audio already received but not yet stepped also arrived after the end of the turn.
@@ -957,10 +1009,10 @@ def create_app(
             guard.reset()
             forward: asyncio.Task[int] | None = None
             clause_index = 0
-            _log("reply.start", **stream_ids)
+            _log("reply.start", **stream_ids, **reason_fields)
             started = time.monotonic()
             if stream_reply:
-                await _send_json({"type": "reply.start", **stream_ids})
+                await _send_json({"type": "reply.start", **stream_ids, **reason_fields})
                 forward = asyncio.create_task(_forward_stream(pieces, cutter, stream_ids, sent))
             try:
                 result, recovered = await _run_while_receiving(
@@ -971,6 +1023,7 @@ def create_app(
                     _log(
                         "reply.done",
                         **stream_ids,
+                        **reason_fields,
                         text=gen_res.text,
                         stopped_reason=gen_res.stopped_reason,
                         interrupted=gen_res.interrupted,
@@ -1007,7 +1060,14 @@ def create_app(
                     }
                 )
                 return
-            playback_id = f"u{utterance_id}"
+            clean_reply = gen_res.text.strip()
+            empty_proactive = proactive_kind is not None and (not clean_reply or clean_reply.startswith("[skip]"))
+            if empty_proactive:
+                playback_id = None
+                last_full_reply = ""
+            else:
+                last_full_reply = gen_res.text
+                playback_id = f"u{utterance_id}"
             if stream_reply:
                 for c_idx, clause in enumerate(cutter.flush(), start=clause_index):
                     await _send_json({"type": "clause", "index": c_idx, "text": clause, **stream_ids})
@@ -1020,6 +1080,7 @@ def create_app(
                     "text": gen_res.text,
                     "stopped_reason": gen_res.stopped_reason,
                     "utterance_id": utterance_id,
+                    **reason_fields,
                 }
             )
 
@@ -1061,6 +1122,8 @@ def create_app(
                         yield_sent = False
                         playback_id = None
                         cut_off_id = None
+                        last_full_reply = ""
+                        proactive.reset()
                         guard.reset()
                         await _send_json(
                             {
@@ -1108,42 +1171,67 @@ def create_app(
                             spokenPrefix=str(data.get("spokenPrefix") or data.get("spoken_prefix") or ""),
                             triggeredByYield=bool(data.get("triggeredByYield") or data.get("triggered_by_yield")),
                         )
+                        spoken = str(data.get("spokenPrefix") or data.get("spoken_prefix") or "")
+                        by_yield = bool(data.get("triggeredByYield") or data.get("triggered_by_yield") or False)
                         if stopped_id and stopped_id == cut_off_id:
                             cut_off_id = None
-                            heard_part = str(data.get("spokenPrefix") or data.get("spoken_prefix") or "")
+                            heard_part = spoken
 
-                            def _amend() -> None:
+                            def _amend() -> tuple[bool, bool]:
                                 assert runtime.session is not None
-                                runtime.session.amend_interrupted_reply(heard_part)
+                                amended = runtime.session.amend_interrupted_reply(heard_part)
+                                return amended, bool(runtime.session.recent_dialogue_turns(1))
 
-                            _, recovered = await asyncio.to_thread(
+                            amended_result, recovered = await asyncio.to_thread(
                                 runtime.run_recovering, "playback.stopped", _amend
                             )
                             if recovered:
                                 await _recovered("playback.stopped")
+                            else:
+                                _amended, has_hist = amended_result
+                                interrupted = by_yield or (
+                                    bool(last_full_reply.strip()) and len(spoken.strip()) < len(last_full_reply.strip())
+                                )
+                                proactive.on_playback_stopped(
+                                    triggered_by_yield=by_yield,
+                                    interrupted=interrupted,
+                                    has_history=has_hist,
+                                )
+                                last_full_reply = ""
                             await _send_json({"type": "listening.resumed", "carryover_tokens": 0})
                             continue
                         if stopped_id and stopped_id != playback_id:
                             # A stop for a playback that is already over must not end the current one.
                             await _send_json({"type": "listening.resumed", "carryover_tokens": 0})
                             continue
-                        spoken = str(data.get("spokenPrefix") or data.get("spoken_prefix") or "")
-                        by_yield = bool(data.get("triggeredByYield") or data.get("triggered_by_yield") or False)
-
-                        def _resume() -> tuple[int, bool]:
+                        def _resume() -> tuple[int, bool, bool]:
                             assert runtime.session is not None
                             carried = runtime.session.transition_playing_to_listening(
                                 spoken_prefix=spoken,
                                 triggered_by_yield=by_yield,
                             )
-                            return carried, runtime.session.speech_seen_in_span
+                            return (
+                                carried,
+                                runtime.session.speech_seen_in_span,
+                                bool(runtime.session.recent_dialogue_turns(1)),
+                            )
 
                         resumed, recovered = await asyncio.to_thread(
                             runtime.run_recovering, "playback.stopped", _resume
                         )
                         yield_sent = False
                         playback_id = None
-                        carry_toks, speech_carried = (0, False) if recovered else resumed
+                        carry_toks, speech_carried, has_hist = (0, False, False) if recovered else resumed
+                        if not recovered:
+                            interrupted = by_yield or (
+                                bool(last_full_reply.strip()) and len(spoken.strip()) < len(last_full_reply.strip())
+                            )
+                            proactive.on_playback_stopped(
+                                triggered_by_yield=by_yield,
+                                interrupted=interrupted,
+                                has_history=has_hist,
+                            )
+                            last_full_reply = ""
                         # Why forget `heard` when no PCM is carried over: it would still hold the backchannel
                         # heard during the reply, and the silence guard would answer it. Carried PCM that
                         # the session did not latch (a run that has not reached its onset yet) keeps its
@@ -1178,7 +1266,7 @@ def create_app(
                     chunk = pcm_buf[:STEP_SAMPLES].copy()
                     pcm_buf = pcm_buf[STEP_SAMPLES:]
 
-                    def _step_once() -> tuple[Any, bool, np.ndarray, str | None, dict[str, Any]]:
+                    def _step_once() -> tuple[Any, bool, np.ndarray, str | None, dict[str, Any], bool, bool]:
                         session = runtime.session
                         assert session is not None
                         force, name = guard.decide(
@@ -1217,13 +1305,21 @@ def create_app(
                                 CONTROL_NAMES.get(res.raw_decision),
                                 CONTROL_NAMES[force],
                             )
-                        return res, bool(session.playing), session.listening_pcm(), name, guard.state()
+                        return (
+                            res,
+                            bool(session.playing),
+                            session.listening_pcm(),
+                            name,
+                            guard.state(),
+                            bool(session.speech_seen_in_span),
+                            bool(session.recent_dialogue_turns(1)),
+                        )
 
                     stepped, recovered = await asyncio.to_thread(runtime.run_recovering, "step", _step_once)
                     if recovered:
                         await _recovered("step")
                         break
-                    probe_res, is_playing, utt_arr, guard_name, guard_state = stepped
+                    probe_res, is_playing, utt_arr, guard_name, guard_state, speech_seen, has_dialogue = stepped
                     if probe_res is None:
                         continue
 
@@ -1291,8 +1387,56 @@ def create_app(
                             await _send_json(
                                 {"type": "yield", "reason": "playing_barge_in", "playback_id": playback_id}
                             )
-                    elif (not is_playing) and probe_res.decision == ACT_SPEAK:
-                        await _reply(probe_res.audio_tokens_in_turn, utt_arr)
+                    elif not is_playing:
+                        if probe_res.decision == ACT_SPEAK:
+                            await _reply(probe_res.audio_tokens_in_turn, utt_arr)
+                        else:
+                            trigger = proactive.observe_tick(
+                                playing=is_playing,
+                                decision=probe_res.decision,
+                                speech_seen=speech_seen,
+                                has_history=has_dialogue,
+                            )
+                            if trigger is not None:
+                                if trigger == "continuation":
+                                    judge_system = CONTINUATION_SYSTEM
+                                    build_prompt = build_continuation_judge_prompt
+                                else:
+                                    judge_system = INITIATIVE_SYSTEM
+                                    build_prompt = build_initiative_judge_prompt
+
+                                def _judge_proactive() -> float | None:
+                                    session = runtime.session
+                                    assert session is not None
+                                    turns = session.recent_dialogue_turns(runtime.proactive_cfg.max_history_turns)
+                                    prompt = build_prompt(turns)
+                                    if prompt is None:
+                                        return None
+                                    return session.score_binary_judge(judge_system, prompt)
+
+                                prob, judge_recovered = await asyncio.to_thread(
+                                    runtime.run_recovering, "proactive.judge", _judge_proactive
+                                )
+                                if judge_recovered:
+                                    await _recovered("proactive.judge")
+                                    break
+                                threshold = (
+                                    runtime.proactive_cfg.continuation_threshold
+                                    if trigger == "continuation"
+                                    else runtime.proactive_cfg.initiative_threshold
+                                )
+                                accepted = prob is not None and prob >= threshold
+                                if recorder:
+                                    _log(
+                                        "proactive.judge",
+                                        kind=trigger,
+                                        prob=round(prob, 4) if prob is not None else None,
+                                        threshold=threshold,
+                                        accepted=accepted,
+                                    )
+                                if accepted:
+                                    proactive.on_proactive_fired(trigger)
+                                    await _proactive_reply(trigger)
         except WebSocketDisconnect as exc:
             close_info = {"code": exc.code, "reason": exc.reason}
         finally:
@@ -1391,6 +1535,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--backchannel-wav-dir", type=Path, default=None, help="Directory of pre-recorded backchannel WAV files."
     )
+    p.add_argument("--continuation", action=flag, default=True, help="Continue a reply cut off into silence.")
+    p.add_argument("--continuation-silence", type=float, default=2.4, help="Silence seconds before judging a continuation.")
+    p.add_argument("--continuation-threshold", type=float, default=0.05, help="YES probability needed for a continuation.")
+    p.add_argument("--initiative", action=flag, default=True, help="Speak first after a long post-reply silence.")
+    p.add_argument("--initiative-silence", type=float, default=7.0, help="Silence seconds before judging an initiative.")
+    p.add_argument("--initiative-threshold", type=float, default=0.05, help="YES probability needed for an initiative.")
     return p.parse_args(argv)
 
 
@@ -1423,6 +1573,18 @@ def build_session_config(
     return replace(cfg, **kept)
 
 
+def build_proactive_config(args: argparse.Namespace) -> ProactiveConfig:
+    """Convert seconds-based CLI arguments to 240 ms controller ticks."""
+    return ProactiveConfig(
+        continuation_enabled=args.continuation,
+        continuation_silence_ticks=max(1, round(args.continuation_silence / 0.24)),
+        continuation_threshold=args.continuation_threshold,
+        initiative_enabled=args.initiative,
+        initiative_silence_ticks=max(1, round(args.initiative_silence / 0.24)),
+        initiative_threshold=args.initiative_threshold,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     import uvicorn
 
@@ -1444,6 +1606,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parsed_phrases = tuple(p.strip() for p in args.backchannel_phrases.split(",") if p.strip())
         if parsed_phrases:
             backchannel_phrases = parsed_phrases
+    proactive_cfg = build_proactive_config(args)
     app = create_app(
         lambda: Gemma4AudioEngine(cfg),
         asr_fn=make_http_asr(args.asr_url, args.asr_model) if args.asr_url else None,
@@ -1466,6 +1629,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         backchannel_enabled=args.backchannel,
         backchannel_phrases=backchannel_phrases,
         backchannel_wav_dir=args.backchannel_wav_dir,
+        proactive_cfg=proactive_cfg,
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

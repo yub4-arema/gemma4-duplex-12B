@@ -40,7 +40,11 @@
 - 既存 3 クラス `listening` / `playing` ヘッドに一切干渉しない独立二値 `backchannel` ヘッド（6 メンバー GRU アンサンブル）を `OptionCProbe` / `DuplexSession` に追加・学習・校正した（詳細: `logs/06-phase2b-backchannel-head.md`）。
 - 採択バンドル `v091_p2b_v2strict_t075_a085_m5_c12_k1` は盲検 `eval_v2` (872 件) + `ambient_5min.wav` で Gate 2.5 全 6 項目 ALL PASS（重み SHA256 完全一致）、環境音/無音誤爆 `0`、発声中被せ `0.81%`、文末誤爆 `2.22%`（短文 `0.71%`）、`listen_gap_clean` `65.0%`、`listen_long20s` `84.0%` (`7.77 回/分`)、未知 17 話者 `pause_auc = 0.8870` を達成した。
 
-### Phase 2b.2 / 2c 以降: 1 スコープずつ拡張
-- **Phase 2b.2（次フェーズ）**: `/talk` サーバ (`server.py`)・クライアントへの相槌イベント配線と結合 FSM テスト
-- **Phase 2c**: 場の空き（自発会話・割り込み後の継続発話）
-- 各フェーズでガードの段階撤廃を実測判断
+### Phase 2b.2: `/talk` サーバ・UI への自動相槌イベント配線（完了）
+- `server.py` に独立 `type: "backchannel"` イベント配信・事前収録 WAV エンドポイント (`/v1/backchannel/{filename}`)・7 重安全条件、`talk_ui.html` に非割り込み `NOD` 表示＆音声再生、`test_server_backchannel.py`（結合 WebSocket + AST 防火壁）を実装した。
+
+### Phase 2c: 中断後の継続発話・沈黙時の自発会話（完了）
+- 既存 240ms 音響プローブ（Gate 2.5）には一切干渉せず、常駐する素の Gemma 4 12B IT による独立 1-token ログ確率判定 (`continuation` AUC `1.0000` / `FPR 0%`, `initiative (model)` AUC `0.9911` / `FPR 0%`, ~100ms) と `ProactiveController`（空履歴 0 発火・1 沈黙 1 回・発話再開で即キャンセル）を `proactive.py` / `session.py` / `server.py` へ統合した（詳細: `logs/07-phase2c-continuation-and-initiative.md`）。
+
+### Phase 3 以降（次段階）
+- 実機 `/talk` でのエンドツーエンド疎通確認（Phase 2b 採択バンドル＋事前収録相槌 WAV＋Phase 2c 継続／自発会話）と、ガード (`ListeningGuard`) の段階撤廃判断・配信先 `Tofu` 統合。
