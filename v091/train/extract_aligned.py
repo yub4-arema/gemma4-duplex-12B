@@ -23,6 +23,7 @@ import argparse
 import json
 import sys
 import time
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -112,14 +113,27 @@ def prime_listening(
     return sess
 
 
-def _speech_end_ms(rec: dict[str, Any], n_samples: int) -> float:
+def _clip_timing_ms(rec: dict[str, Any], n_samples: int) -> tuple[float, float, bool]:
     meta = rec.get("meta") or {}
-    lead_in = float(meta.get("lead_in_ms") or 0.0)
-    sdur = float(meta.get("speech_dur_ms") or 0.0)
-    if sdur > 0.0:
-        return lead_in + sdur
-    total_ms = float(meta.get("total_ms") or (n_samples / 16.0))
-    return max(0.0, total_ms - float(meta.get("measured_pause_ms") or 0.0))
+    spans = meta.get("spans")
+    forced_idle = False
+    if "lead_in_ms" not in meta and spans is not None:
+        if not spans:
+            lead_in = 0.0
+            end_ms = -1.0
+            forced_idle = True
+        else:
+            lead_in = float(spans[0][0])
+            end_ms = float(spans[-1][1])
+    else:
+        lead_in = float(meta.get("lead_in_ms") or 0.0)
+        sdur = float(meta.get("speech_dur_ms") or 0.0)
+        if sdur > 0.0:
+            end_ms = lead_in + sdur
+        else:
+            total_ms = float(meta.get("total_ms") or (n_samples / 16.0))
+            end_ms = max(0.0, total_ms - float(meta.get("measured_pause_ms") or 0.0))
+    return lead_in, end_ms, forced_idle
 
 
 def extract_one(
@@ -128,6 +142,8 @@ def extract_one(
     audio_root: Path,
     mode: str,
     seed: int,
+    system_text: str | None = None,
+    prompt_id: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]] | None:
     pcm = dsp.ensure_comfort_floor(dsp.read_wav_16k(audio_root / str(rec_row["audio_path"])), np.random.default_rng(seed))
     n_ticks = max(1, (pcm.size + STEP_SAMPLES - 1) // STEP_SAMPLES)
@@ -139,9 +155,10 @@ def extract_one(
     meta = rec_row.get("meta") or {}
     category = str(rec_row.get("category", ""))
     true_act = int(rec_row["action_id"])
-    lead_in = float(meta.get("lead_in_ms") or 0.0)
+    lead_in, speech_end_ms, forced_idle = _clip_timing_ms(rec_row, pcm.size)
     onset_tick = min(n_ticks, max(0, int(lead_in // 240.0)))
-    is_idle_clip = category == "idle" or true_act == ACT_IDLE
+    is_idle_clip = category == "idle" or true_act == ACT_IDLE or forced_idle
+    end_ms_for_labels = -1.0 if is_idle_clip else speech_end_ms
 
     recorder = SpanRecorder()
     closed_spans: list[list[np.ndarray]] = []
@@ -156,7 +173,7 @@ def extract_one(
 
     sess = prime_listening(
         engine,
-        rec_row.get("system_text") or "",
+        system_text if system_text is not None else (rec_row.get("system_text") or ""),
         rec_row.get("history") or [],
         audio_root,
         recorder,
@@ -173,7 +190,7 @@ def extract_one(
             y = np.zeros(T, dtype=np.int8)
             end_idx = -1
         elif true_act == ACT_SPEAK:
-            end_ms = _speech_end_ms(rec_row, pcm.size)
+            end_ms = end_ms_for_labels
             end_t = min(T - 1, max(onset_tick + 1, int(end_ms // 240.0)))
             y = np.full(T, 1, dtype=np.int8)
             y[:onset_tick] = 0
@@ -188,6 +205,7 @@ def extract_one(
             y[:onset_tick] = 0
             end_idx = -1
         info = {"category": category, "subtype": rec_row.get("subtype"), "speaker": rec_row.get("speaker"), "prefix_len": 0, "onset_idx": onset_tick, "end_idx": end_idx, "mode": mode}
+        info.update({"prompt_id": prompt_id, "lead_in_ms": round(lead_in, 1), "speech_end_ms": round(end_ms_for_labels, 1), "onset_tick": onset_tick, "orig_id": str(rec_row.get("id", ""))})
         return X, y, info
 
     if is_idle_clip:
@@ -199,6 +217,7 @@ def extract_one(
         X = np.stack(win, axis=0)
         y = np.zeros(X.shape[0], dtype=np.int8)
         info = {"category": category, "subtype": rec_row.get("subtype"), "speaker": rec_row.get("speaker"), "prefix_len": 0, "onset_idx": -1, "end_idx": -1, "mode": mode}
+        info.update({"prompt_id": prompt_id, "lead_in_ms": round(lead_in, 1), "speech_end_ms": round(end_ms_for_labels, 1), "onset_tick": onset_tick, "orig_id": str(rec_row.get("id", ""))})
         return X, y, info
 
     # Speech clips (speak / listen / tofulive) under runtime_aligned mode
@@ -214,7 +233,7 @@ def extract_one(
     y[:prefix_len] = 0
     end_idx = -1
     if true_act == ACT_SPEAK:
-        end_ms = _speech_end_ms(rec_row, pcm.size)
+        end_ms = end_ms_for_labels
         rel_end = max(1, int(end_ms // 240.0) - onset_tick)
         end_idx = min(T - 1, prefix_len + rel_end)
         if (end_ms - int(end_ms // 240.0) * 240.0) > 120.0 and end_idx + 1 < T:
@@ -224,6 +243,7 @@ def extract_one(
             y[end_idx:] = 2
 
     info = {"category": category, "subtype": rec_row.get("subtype"), "speaker": rec_row.get("speaker"), "prefix_len": prefix_len, "onset_idx": prefix_len, "end_idx": end_idx, "mode": mode}
+    info.update({"prompt_id": prompt_id, "lead_in_ms": round(lead_in, 1), "speech_end_ms": round(end_ms_for_labels, 1), "onset_tick": onset_tick, "orig_id": str(rec_row.get("id", ""))})
     return X, y, info
 
 
@@ -239,6 +259,11 @@ def main() -> None:
     ap.add_argument("--n-workers", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--only-category", default="")
+    ap.add_argument("--only-subtypes", default="")
+    ap.add_argument("--prompts-json", type=Path, default=None)
+    ap.add_argument("--prompt-split", choices=["train", "val"], default="train")
+    ap.add_argument("--id-prefix", default="")
+    ap.add_argument("--key-suffix", default="")
     args = ap.parse_args()
 
     t0 = time.perf_counter()
@@ -246,6 +271,9 @@ def main() -> None:
     rows = [r for r in rows if int(r["evt_id"]) == EVT_LISTENING]
     if args.only_category:
         rows = [r for r in rows if str(r.get("category", "")) == args.only_category]
+    if args.only_subtypes:
+        keep = {x.strip() for x in args.only_subtypes.split(",") if x.strip()}
+        rows = [r for r in rows if str(r.get("subtype", "")) in keep]
     if args.limit > 0:
         rows = rows[: args.limit]
     rows = rows[args.worker :: args.n_workers]
@@ -253,15 +281,23 @@ def main() -> None:
     engine = Gemma4AudioEngine(
         EngineConfig(model_path=args.model, mmproj_path=args.mmproj, require_patched_tokens=False, verify_control_tokens=False)
     )
+    prompts = None
+    if args.prompts_json is not None:
+        prompts = json.loads(args.prompts_json.read_text(encoding="utf-8"))[args.prompt_split]
+        if not prompts:
+            raise ValueError(f"No prompts for split {args.prompt_split!r}")
     arrays: dict[str, Any] = {}
     metas: dict[str, Any] = {}
+    key_suffix = args.key_suffix or ("__full" if args.only_category else "")
     for idx, r in enumerate(rows):
         cid = str(r["id"])
-        res = extract_one(engine, r, args.audio_root, args.mode, seed=10000 + args.worker * 100000 + idx)
+        pid = zlib.crc32(cid.encode("utf-8")) % len(prompts) if prompts is not None else None
+        selected_system_text = prompts[pid] if prompts is not None else None
+        res = extract_one(engine, r, args.audio_root, args.mode, seed=10000 + args.worker * 100000 + idx, system_text=selected_system_text, prompt_id=pid)
         if res is None:
             continue
         X, y, info = res
-        key_id = f"{cid}__full" if args.only_category else cid
+        key_id = f"{args.id_prefix}{cid}{key_suffix}"
         arrays[f"{key_id}__X"] = X
         arrays[f"{key_id}__y"] = y
         metas[key_id] = info
