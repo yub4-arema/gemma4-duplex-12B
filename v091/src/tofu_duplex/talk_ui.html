@@ -21,6 +21,7 @@
   .msg { max-width: 34em; margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); white-space: pre-wrap; }
   .user { margin-left: auto; }
   .tofu { border-color: var(--accent); }
+  .nod { width: fit-content; max-width: 20em; margin-bottom: 6px; padding: 2px 9px; border-color: #2e9e7a; border-radius: 99px; font-size: 12px; opacity: 0.72; }
   .error { border-color: #d33; color: #d33; }
   details { border-top: 1px solid var(--line); padding: 8px 16px; }
   textarea { width: 100%; height: 30vh; font: inherit; font-size: 13px; }
@@ -63,10 +64,15 @@ let lastVoiceAt = 0;       // performance.now() of the last voiced mic frame out
 let stateTimer = 0;
 const bcCache = new Map();
 let bcSource = null;
+let bcAbort = null;
 let bcGeneration = 0;
 
 function stopBackchannel() {
   bcGeneration += 1;
+  if (bcAbort) {
+    bcAbort.abort();
+    bcAbort = null;
+  }
   if (!bcSource) return;
   bcSource.onended = null;
   try { bcSource.stop(); } catch (_) {}
@@ -227,6 +233,30 @@ async function playBackchannel(url) {
   }
 }
 
+async function playBackchannelTts(text) {
+  if (!text || !ctx || reply || !$("voice").checked) return;
+  if (bcAbort) bcAbort.abort();
+  const audioCtx = ctx;
+  const generation = bcGeneration;
+  const abort = new AbortController();
+  bcAbort = abort;
+  try {
+    const buffer = await synthesize(text, bcAbort.signal);
+    if (!buffer || generation !== bcGeneration || abort.signal.aborted || ctx !== audioCtx || bcAbort !== abort || reply || !$("voice").checked) return;
+    stopBackchannel();
+    const source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audioCtx.destination);
+    bcSource = source;
+    source.onended = () => { if (bcSource === source) bcSource = null; };
+    source.start();
+  } catch (error) {
+    console.debug("backchannel tts", error);
+  } finally {
+    if (bcAbort === abort) bcAbort = null;
+  }
+}
+
 /** Muted reply: no audio exists, so it ends the moment its text is complete. */
 function finishMuted(r) {
   if (reply === r) reply = null;
@@ -262,8 +292,12 @@ function onMessage(event) {
       setState("SPEAK");
       break;
     case "backchannel":
-      if (!reply) setState("NOD", 600);
-      if (msg.audio_url && $("voice").checked && ctx && !reply) playBackchannel(msg.audio_url);
+      if (!reply) setState("NOD", 800);
+      if (msg.text && !reply) addMessage("nod", msg.text);
+      if ($("voice").checked && ctx && !reply) {
+        if (msg.audio_url) playBackchannel(msg.audio_url);
+        else if (msg.dynamic && msg.text) playBackchannelTts(msg.text);
+      }
       break;
     case "reply.delta":
       if (reply) { reply.text += msg.delta; showReply(reply); }

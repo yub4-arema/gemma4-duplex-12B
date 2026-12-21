@@ -391,7 +391,9 @@ class SessionRecorder:
         if kind == "yield":
             return f"- {at} yield({record.get('reason')}, {record.get('playback_id')})"
         if kind == "backchannel":
-            return f"- {at} [NOD] {record.get('text')} (p={record.get('prob')})"
+            latency = record.get("latency_ms")
+            latency_text = f", {latency}ms" if record.get("dynamic") and latency is not None else ""
+            return f"- {at} [NOD] {record.get('text')} (p={record.get('prob')}{latency_text})"
         if kind == "proactive.judge":
             verdict = "YES" if record.get("accepted") else "NO"
             return f"- {at} proactive.{record.get('kind')} {verdict} (p={record.get('prob')}, thr={record.get('threshold')})"
@@ -542,8 +544,12 @@ class DuplexRuntime:
         backchannel_enabled: bool = True,
         backchannel_phrases: tuple[str, ...] = DEFAULT_BACKCHANNEL_PHRASES,
         backchannel_wav_dir: str | Path | None = None,
+        backchannel_mode: str = "dynamic",
+        backchannel_max_tokens: int = 16,
         proactive_cfg: ProactiveConfig | None = None,
     ) -> None:
+        if backchannel_mode not in ("dynamic", "static"):
+            raise ValueError(f"backchannel_mode must be 'dynamic' or 'static', got {backchannel_mode!r}")
         self.guard_cfg = guard_cfg or GuardConfig()
         self.guard_counts: Counter[str] = Counter()
         self._engine_or_factory = engine_or_factory
@@ -553,6 +559,8 @@ class DuplexRuntime:
         self.backchannel_enabled = bool(backchannel_enabled)
         self.backchannel_phrases = tuple(p for p in backchannel_phrases if p)
         self.backchannel_wav_dir = Path(backchannel_wav_dir) if backchannel_wav_dir is not None else None
+        self.backchannel_mode = backchannel_mode
+        self.backchannel_max_tokens = int(backchannel_max_tokens)
         self.proactive_cfg = proactive_cfg or ProactiveConfig()
         if session_cfg is None:
             session_cfg = SessionConfig(**probe.session_config_overrides()) if probe else SessionConfig()
@@ -588,6 +596,7 @@ class DuplexRuntime:
         return {
             "status": "ok",
             "ready": True,
+            "version": "0.9.2",
             "mode": "option_c" if self.probe is not None else "control_token",
             "model": str(getattr(cfg, "model_path", "unknown")),
             "n_ctx": int(getattr(cfg, "n_ctx", 0)),
@@ -595,9 +604,11 @@ class DuplexRuntime:
             "tokenizer_status": getattr(eng, "tokenizer_status", None),
             "guard_counts": dict(self.guard_counts),
             "quarantined_turns": self.session.quarantined_turns if self.session is not None else 0,
+            "probe_bundle": self.probe.bundle_dir.name if self.probe is not None else None,
             "backchannel_enabled": bool(
                 self.backchannel_enabled and self.probe is not None and getattr(self.probe, "has_backchannel", False)
             ),
+            "backchannel_mode": self.backchannel_mode,
             "backchannel_audio_count": len(self.backchannel_wav_names()),
             "continuation_enabled": bool(self.proactive_cfg.continuation_enabled),
             "initiative_enabled": bool(self.proactive_cfg.initiative_enabled),
@@ -669,6 +680,8 @@ def create_app(
     backchannel_enabled: bool = True,
     backchannel_phrases: tuple[str, ...] = DEFAULT_BACKCHANNEL_PHRASES,
     backchannel_wav_dir: str | Path | None = None,
+    backchannel_mode: str = "dynamic",
+    backchannel_max_tokens: int = 16,
     proactive_cfg: ProactiveConfig | None = None,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
@@ -689,6 +702,8 @@ def create_app(
         backchannel_enabled=backchannel_enabled,
         backchannel_phrases=backchannel_phrases,
         backchannel_wav_dir=backchannel_wav_dir,
+        backchannel_mode=backchannel_mode,
+        backchannel_max_tokens=backchannel_max_tokens,
         proactive_cfg=proactive_cfg,
     )
 
@@ -704,7 +719,7 @@ def create_app(
             if recorder:
                 recorder.close()
 
-    app = FastAPI(title="tofu-duplex", version="0.9.0", lifespan=lifespan)
+    app = FastAPI(title="tofu-duplex", version="0.9.2", lifespan=lifespan)
     app.state.runtime = runtime
 
     @app.get("/health")
@@ -789,6 +804,7 @@ def create_app(
         conn = recorder.new_connection() if recorder else 0
         wav_files = runtime.backchannel_wav_names()
         bc_idx = 0
+        recent_backchannels: deque[str] = deque(maxlen=4)
         proactive = ProactiveController(runtime.proactive_cfg)
         last_full_reply = ""
         close_info: dict[str, Any] = {}
@@ -857,6 +873,7 @@ def create_app(
             playback_id = None
             cut_off_id = None
             last_full_reply = ""
+            recent_backchannels.clear()
             proactive.reset()
             guard.reset()
             await _send_json({"type": "session.recovered", "during": during})
@@ -942,7 +959,8 @@ def create_app(
 
         async def _voice_reply(audio_tokens: int, utt_arr: np.ndarray | None, proactive_kind: str | None) -> None:
             nonlocal pcm_buf, yield_sent, playback_id, cut_off_id, last_full_reply
-            proactive.on_reply_started()
+            recent_backchannels.clear()
+            proactive.on_reply_started(proactive_kind=proactive_kind)
             loop = asyncio.get_running_loop()
             turn: asyncio.Future[int | None] = loop.create_future()
             utterance_id = next(utterance_ids)
@@ -1123,6 +1141,7 @@ def create_app(
                         playback_id = None
                         cut_off_id = None
                         last_full_reply = ""
+                        recent_backchannels.clear()
                         proactive.reset()
                         guard.reset()
                         await _send_json(
@@ -1164,6 +1183,7 @@ def create_app(
                             {"type": "playback.accepted" if accepted else "playback.rejected", "playback_id": wanted}
                         )
                     elif mtype == "playback.stopped":
+                        recent_backchannels.clear()
                         stopped_id = str(data.get("playback_id") or "")
                         _log(
                             "playback.stopped",
@@ -1369,15 +1389,55 @@ def create_app(
                         and (not probe_res.dropped_idle)
                     ):
                         phrases = runtime.backchannel_phrases or ("うん",)
-                        phrase = phrases[bc_idx % len(phrases)]
+                        static_index = bc_idx % len(phrases)
+                        phrase = phrases[static_index]
                         audio_url = f"/v1/backchannel/{wav_files[bc_idx % len(wav_files)]}" if wav_files else None
+                        dynamic = False
+                        latency_ms = None
+
+                        if runtime.backchannel_mode == "dynamic":
+                            def _gen_bc() -> Any:
+                                session = runtime.session
+                                assert session is not None
+                                return session.generate_live_backchannel(
+                                    recent_phrases=tuple(recent_backchannels),
+                                    max_tokens=runtime.backchannel_max_tokens,
+                                    temperature=0.0,
+                                )
+
+                            gen_res, bc_recovered = await asyncio.to_thread(
+                                runtime.run_recovering, "backchannel", _gen_bc
+                            )
+                            if bc_recovered:
+                                await _recovered("backchannel")
+                                break
+                            generated = str(getattr(gen_res, "text", "") or "")
+                            if generated:
+                                phrase = generated
+                                dynamic = True
+                                latency_ms = getattr(gen_res, "latency_ms", None)
+                                audio_url = None
+                                recent_backchannels.append(phrase)
+
                         bc_idx += 1
                         prob = round(float(probe_res.backchannel_prob), 4)
                         if recorder:
-                            _log("backchannel", text=phrase, prob=prob, audio_url=audio_url)
-                        payload = {"type": "backchannel", "text": phrase, "prob": prob}
-                        if audio_url is not None:
-                            payload["audio_url"] = audio_url
+                            _log(
+                                "backchannel",
+                                text=phrase,
+                                prob=prob,
+                                dynamic=dynamic,
+                                latency_ms=latency_ms,
+                                audio_url=audio_url,
+                            )
+                        payload = {
+                            "type": "backchannel",
+                            "text": phrase,
+                            "prob": prob,
+                            "dynamic": dynamic,
+                            **({"latency_ms": latency_ms} if latency_ms is not None else {}),
+                            **({"audio_url": audio_url} if audio_url is not None else {}),
+                        }
                         await _send_json(payload)
 
                     if is_playing and probe_res.decision == ACT_YIELD:
@@ -1535,12 +1595,25 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--backchannel-wav-dir", type=Path, default=None, help="Directory of pre-recorded backchannel WAV files."
     )
+    p.add_argument(
+        "--backchannel-mode",
+        choices=("dynamic", "static"),
+        default="dynamic",
+        help="Generate context-aware backchannels from live audio KV (dynamic) or cycle fixed phrases (static).",
+    )
+    p.add_argument("--backchannel-max-tokens", type=int, default=16)
     p.add_argument("--continuation", action=flag, default=True, help="Continue a reply cut off into silence.")
     p.add_argument("--continuation-silence", type=float, default=2.4, help="Silence seconds before judging a continuation.")
     p.add_argument("--continuation-threshold", type=float, default=0.05, help="YES probability needed for a continuation.")
     p.add_argument("--initiative", action=flag, default=True, help="Speak first after a long post-reply silence.")
     p.add_argument("--initiative-silence", type=float, default=7.0, help="Silence seconds before judging an initiative.")
     p.add_argument("--initiative-threshold", type=float, default=0.05, help="YES probability needed for an initiative.")
+    p.add_argument(
+        "--max-consecutive-initiatives",
+        type=int,
+        default=1,
+        help="Max consecutive proactive initiatives without user speech (0 = unlimited).",
+    )
     return p.parse_args(argv)
 
 
@@ -1582,6 +1655,7 @@ def build_proactive_config(args: argparse.Namespace) -> ProactiveConfig:
         initiative_enabled=args.initiative,
         initiative_silence_ticks=max(1, round(args.initiative_silence / 0.24)),
         initiative_threshold=args.initiative_threshold,
+        max_consecutive_initiatives=args.max_consecutive_initiatives,
     )
 
 
@@ -1629,6 +1703,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         backchannel_enabled=args.backchannel,
         backchannel_phrases=backchannel_phrases,
         backchannel_wav_dir=args.backchannel_wav_dir,
+        backchannel_mode=args.backchannel_mode,
+        backchannel_max_tokens=args.backchannel_max_tokens,
         proactive_cfg=proactive_cfg,
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
