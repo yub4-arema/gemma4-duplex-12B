@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tofu-llm v0.8.1 Phase 1</title>
+<style>
+body{font:16px/1.6 system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#222}
+button{font:inherit;padding:10px 18px;margin:4px 6px 4px 0;border:1px solid #999;border-radius:8px;background:#f5f5f5;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+#state{display:inline-block;padding:2px 10px;border-radius:12px;background:#eee;font-size:14px}
+#log{margin-top:16px}.u{color:#145}.a{color:#a30}.l{color:#888;font-size:13px}
+</style></head><body>
+<h1 style="font-size:20px">tofu-llm v0.8.1 Phase 1</h1>
+<p>素のモデルの動作確認です。<b>ヘッドセットを使ってください。</b> 判定はボタンで強制します。</p>
+<input type="file" id="file" accept="audio/*"> <button id="send">録音ファイルを実時間で流す</button><br>
+<button id="rec">録音する</button><br>
+<button id="start">開始（マイクを使う）</button>
+<span id="state">未接続</span><br>
+<button id="speak" disabled>返事して（SPEAK）</button>
+<button id="yield" disabled>止めて（YIELD）</button>
+<label><input type="checkbox" id="auto"> モデル自身の判定を使う（素のモデルなので当てになりません）</label>
+<div id="log"></div>
+<script>
+const $=id=>document.getElementById(id), log=(t,c='l')=>{const d=document.createElement('div');d.className=c;d.textContent=t;$('log').prepend(d)};
+let ws, ac, queue=[], cur=null, pending=null, idleTimer=null;
+const send=o=>ws.readyState===1&&ws.send(JSON.stringify(o));
+
+function stopPlayback(){queue=[];if(cur){try{cur.stop()}catch(e){}cur=null}clearTimeout(idleTimer)}
+function playNext(){
+  if(cur||!queue.length){ if(!cur&&!queue.length){clearTimeout(idleTimer);idleTimer=setTimeout(()=>{if(!cur&&!queue.length)send({type:'idle'})},700)} return }
+  clearTimeout(idleTimer);
+  const {seq,buf}=queue.shift(), s=ac.createBufferSource(); s.buffer=buf; s.connect(ac.destination);
+  cur=s; send({type:'started',seq}); s.onended=()=>{if(cur===s){cur=null;playNext()}}; s.start();
+}
+
+$('start').onclick=()=>start().catch(e=>{log('エラー: '+e+'（マイクは localhost か https でのみ使えます）');$('start').disabled=false});
+function connect(){
+  if(ws&&ws.readyState<=1)return;
+  ac=ac||new AudioContext({sampleRate:16000});
+  ws=new WebSocket(`ws://${location.host}/ws`); ws.binaryType='arraybuffer';
+  ws.onmessage=onmsg; ws.onclose=()=>{$('state').textContent='切断'};
+}
+async function openMic(cb){
+  connect(); await ac.resume();
+  const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:false,autoGainControl:false}});
+  const code=`class P extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(3840);this.n=0}
+    process(i){const x=i[0][0];if(!x)return true;for(let k=0;k<x.length;k++){this.b[this.n++]=x[k];
+    if(this.n===3840){this.port.postMessage(this.b.slice());this.n=0}}return true}}registerProcessor('p',P)`;
+  await ac.audioWorklet.addModule(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
+  const src=ac.createMediaStreamSource(stream), node=new AudioWorkletNode(ac,'p');
+  src.connect(node);
+  node.port.onmessage=e=>cb(e.data);
+  return ()=>{node.port.onmessage=null;src.disconnect();stream.getTracks().forEach(t=>t.stop())};
+}
+async function start(){
+  $('start').disabled=true;
+  await openMic(c=>{if(ws.readyState===1)ws.send(c.buffer)});
+}
+let rec=null,recStop=null,lastRec=null;
+$('rec').onclick=async()=>{
+  if(!rec){rec=[];$('rec').textContent='録音を止めて送る';recStop=await openMic(c=>rec.push(c));log('録音中…（途中で間を空けて、何往復か話してください）')}
+  else{recStop();const r=rec;rec=null;$('rec').textContent='録音する';saveWav(r);lastRec=r;log(`録音終了（${(r.length*0.24).toFixed(0)} 秒）。「録音ファイルを実時間で流す」で、今の録音を流せます`)}
+};
+function saveWav(r){   // 録音は WAV で保存する（デスク側で replay.py に流す）
+  const n=r.length*3840, v=new DataView(new ArrayBuffer(44+n*2)), w=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+  w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
+  let o=44;for(const c of r)for(const s of c){v.setInt16(o,Math.max(-1,Math.min(1,s))*32767,true);o+=2}
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([v],{type:'audio/wav'}));a.download='rec-'+Date.now()+'.wav';a.textContent='録音を保存（WAV）';a.className='l';$('log').prepend(a);
+}
+async function sendChunks(chunks){
+  connect(); await ac.resume();
+  while(ws.readyState===0)await new Promise(r=>setTimeout(r,50));
+  log(`実時間で流します（${(chunks.length*0.24).toFixed(0)} 秒）。マイクの代わりです`);
+  $('send').disabled=true;
+  for(const c of chunks){ws.send(c.buffer);await new Promise(r=>setTimeout(r,240))}   // 0.24 秒ぶんを 0.24 秒かけて送る
+  $('send').disabled=false; log('流し終わりました');
+}
+const onmsg=async e=>{
+    if(typeof e.data==='string'){
+      const j=JSON.parse(e.data);
+      if(j.type==='state'){$('state').textContent=j.state==='LISTENING'?'聞いている':'再生中';$('speak').disabled=j.state!=='LISTENING';$('yield').disabled=j.state!=='PLAYING'}
+      else if(j.type==='user')log('あなた: '+j.text,'u');
+      else if(j.type==='ai')log('AI: '+j.text,'a');
+      else if(j.type==='chunk'){pending=j.seq;log(`  TTS ${j.ms} ms: ${j.text}`)}
+      else if(j.type==='stop'){stopPlayback();log('  再生を停止')}
+      else if(j.type==='log')log('  '+j.text);
+    }else{
+      const seq=pending, buf=await ac.decodeAudioData(e.data); queue.push({seq,buf}); playNext();
+    }};
+$('send').onclick=()=>sendFile().catch(e=>log('エラー: '+e));
+async function sendFile(){
+  const f=$('file').files[0]; if(!f){if(lastRec){await sendChunks(lastRec);return} log('ファイルを選ぶか、先に録音してください');return}
+  connect(); await ac.resume();
+  while(ws.readyState===0)await new Promise(r=>setTimeout(r,50));
+  const a=await ac.decodeAudioData(await f.arrayBuffer()), x=a.getChannelData(0);
+  log(`送信: ${f.name}（${a.duration.toFixed(1)} 秒）`);
+  const cs=[];for(let i=0;i+3840<=x.length;i+=3840)cs.push(x.slice(i,i+3840));
+  await sendChunks(cs);
+}
+$('speak').onclick=()=>send({type:'ctl',kind:'speak'});
+$('yield').onclick=()=>send({type:'ctl',kind:'yield'});
+$('auto').onchange=e=>send({type:'ctl',kind:e.target.checked?'auto_on':'auto_off'});
+</script></body></html>
