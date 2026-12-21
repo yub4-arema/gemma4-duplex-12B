@@ -46,5 +46,11 @@
 ### Phase 2c: 中断後の継続発話・沈黙時の自発会話（完了）
 - 既存 240ms 音響プローブ（Gate 2.5）には一切干渉せず、常駐する素の Gemma 4 12B IT による独立 1-token ログ確率判定 (`continuation` AUC `1.0000` / `FPR 0%`, `initiative (model)` AUC `0.9911` / `FPR 0%`, ~100ms) と `ProactiveController`（空履歴 0 発火・1 沈黙 1 回・発話再開で即キャンセル）を `proactive.py` / `session.py` / `server.py` へ統合した（詳細: `logs/07-phase2c-continuation-and-initiative.md`）。
 
+### v0.9.2: 文脈理解のある動的相槌生成・自発会話高度化・正式パッケージ化（完了、盲検 Gate 2.5 ゼロ回帰）
+- **正式バンドル**: `v091/work/probe_bundles/v092_duplex_12b`（重み SHA256 は Phase 2b 採択バンドルと完全一致、`/health`・FastAPI メタデータを `0.9.2` へ更新）。
+- **文脈理解のある AI 自発相槌**: `DuplexSession.generate_live_backchannel()` によりライブ音声スパン KV から ASR なしで直接 1 フレーズ理解相槌（2〜14 文字）を生成し、ビット完全一致（`0/663 ticks` 不一致・`max_abs_logit_diff = 0.0`）でロールバック。直前相槌デコード反復ペナルティ＋疑問終止語／near-repeat クリーナでクリップ内反復率 `0.0%`（ユニーク率 `97.1%`、中央値 `228.2 ms`）を達成。`/talk` UI へ最小 `.nod` 表示と中断可能 TTS 再生を配線した。
+- **自発会話の高度化**: targeted-negative 判定プロンプト（AUC `0.881→0.926`、実音声負例誤発火 `0/8`）、文脈回収型の自発生成指示（メタ漏れ `0%`）、`max_consecutive_initiatives`（サービング既定 `1`）を追加。
+- **検証**: 無改変 `eval_candidate.py` 盲検 `eval_v2` (872 件) + `ambient_5min.wav` で **Gate 2.5 6/6 ALL PASS（全件差分 `+0.000000`）**、`pytest v091/tests -q` で **`117 passed`**（詳細: `logs/08-v092-dynamic-backchannel-and-proactive.md`）。
+
 ### Phase 3 以降（次段階）
-- 実機 `/talk` でのエンドツーエンド疎通確認（Phase 2b 採択バンドル＋事前収録相槌 WAV＋Phase 2c 継続／自発会話）と、ガード (`ListeningGuard`) の段階撤廃判断・配信先 `Tofu` 統合。
+- 実機 `/talk` での `v092_duplex_12b` 試運転（文脈理解相槌＋継続発話＋自発会話＋TTS の体感確認）、配信先 `Tofu` リポジトリへの統合、必要に応じて `PLAYING` 専用 120ms tick 化や `ListeningGuard` 段階撤廃の検討。
