@@ -24,6 +24,8 @@ param(
   [string]$TtsModel = "irodori-tts-v5-mf:q8_0",
   [string]$Voice = "$env:USERPROFILE\dev\tofu\voice\tofu-v5-mf.voice.gguf",
   [int]$TtsSteps = 4,
+  [int]$TtsFirstClauseSteps = 4,
+  [string]$TtsBackend = "irodori",
   [string]$Asr = "qwen3-asr-1.7b:q6_k",
   [int]$Port = 8083,
   [int]$TtsPort = 8081,
@@ -96,11 +98,14 @@ try {
     $asrArgs = " --asr-url $asrUrl"
   }
 
+  $agcServerArg = if ($NoAgc) { " --no-input-agc" } else { " --input-agc" }
   $env:PYTHONPATH = Join-Path $root "v093\src"
   Write-Host "tofu-duplex v0.9.3 (:$Port) を起動します..."
   $duplex = Start-Process $python -NoNewWindow -PassThru -ArgumentList (
     "-m tofu_duplex.server --model `"$Model`" --mmproj `"$Mmproj`" --probe-dir `"$ProbeDir`" --no-require-patched" +
-    " --backchannel-mode dynamic --tts-url http://127.0.0.1:$TtsPort --port $Port" + $asrArgs + $logArgs)
+    " --backchannel-mode dynamic --tts-backend $TtsBackend --tts-url http://127.0.0.1:$TtsPort" +
+    " --tts-steps $TtsSteps --tts-first-clause-steps $TtsFirstClauseSteps --tts-default-speed $Speed" +
+    " --port $Port" + $agcServerArg + $asrArgs + $logArgs)
   Wait-Up "http://127.0.0.1:$Port/health" $duplex "tofu-duplex v0.9.3"
   $health = Invoke-RestMethod "http://127.0.0.1:$Port/health"
   if (-not $health.ready) { throw "tofu-duplex v0.9.3 が ready になりません" }

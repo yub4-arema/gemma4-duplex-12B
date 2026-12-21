@@ -41,7 +41,7 @@ from tofu_duplex.audio_dsp import StreamingAGC  # noqa: E402
 from tofu_duplex.tags import strip_all_tags  # noqa: E402
 
 DEFAULT_CAPTURE_EXE = Path.home() / "dev" / "tofu" / "Tofu" / "apps" / "aituber" / "tools" / "audio-capture" / "bin" / "audio-capture.exe"
-MIN_SPOKEN_CHARS = 6
+MIN_SPOKEN_CHARS = 4
 VOICE_DBFS = -45.0
 CAPTURE_RATE = 16000
 CAPTURE_CHUNK_SAMPLES = 640  # 40 ms @ 16 kHz (matches talk_ui.html)
@@ -269,6 +269,7 @@ class ActiveReply:
     id: str
     text: str = ""
     short: list[str] = field(default_factory=list)
+    short_is_first: bool = False
     pending_motions: list[str] = field(default_factory=list)
     clauses: list[ClausePlayState] = field(default_factory=list)
     tasks: list[asyncio.Task[None]] = field(default_factory=list)
@@ -364,12 +365,17 @@ def _http_post_tts(
     steps: int | None = None,
     motions: list[str] | None = None,
     timeout: float = 30.0,
+    is_first_clause: bool = False,
+    clause_index: int | None = None,
 ) -> bytes | None:
     body: dict[str, Any] = {"text": text, "speed": speed}
     if steps is not None:
         body["steps"] = steps
     if motions:
         body["motions"] = motions
+    if is_first_clause:
+        body["is_first_clause"] = True
+        body["clause_index"] = 0 if clause_index is None else clause_index
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     parsed = urllib.parse.urlsplit(base_url)
     scheme = (parsed.scheme or "http").lower()
@@ -479,9 +485,14 @@ class DiscordDuplexBridge:
         self.reply = ActiveReply(id=rid, voice_end_at=self.last_voice_at)
         return self.reply
 
-    def _add_clause(self, r: ActiveReply, piece: str, motions: list[str]) -> None:
+    def _add_clause(self, r: ActiveReply, piece: str, motions: list[str], clause_index: int | None = None) -> None:
         if r.text.lstrip().startswith("[skip]"):
             return
+        if clause_index is not None:
+            if not r.short:
+                r.short_is_first = clause_index == 0 and not r.clauses
+            else:
+                r.short_is_first = r.short_is_first and clause_index == 0
         r.short.append(piece)
         if motions:
             r.pending_motions.extend(motions)
@@ -497,6 +508,8 @@ class DiscordDuplexBridge:
         r.short.clear()
         r.pending_motions.clear()
         text = "".join(parts)
+        is_first_clause = r.short_is_first
+        r.short_is_first = False
         clause = ClausePlayState(parts=parts, motions=motions)
         r.clauses.append(clause)
 
@@ -507,8 +520,10 @@ class DiscordDuplexBridge:
                 self.http_base,
                 text,
                 speed=self.args.speed,
-                steps=self.args.steps,
+                steps=None if is_first_clause else self.args.steps,
                 motions=motions,
+                is_first_clause=is_first_clause,
+                clause_index=0 if is_first_clause else None,
             )
         )
         prev = r.synth_chain
@@ -634,7 +649,12 @@ class DiscordDuplexBridge:
             r = self.reply or self._new_reply(msg)
             if not msg.get("playback_id"):
                 r.text += str(msg.get("text") or "")
-            self._add_clause(r, str(msg.get("text") or ""), list(msg.get("motions") or ()))
+            self._add_clause(
+                r,
+                str(msg.get("text") or ""),
+                list(msg.get("motions") or ()),
+                msg.get("index") if isinstance(msg.get("index"), int) else None,
+            )
         elif mtype == "reply.done":
             r = self.reply or self._new_reply(msg)
             r.text = str(msg.get("text") or r.text)

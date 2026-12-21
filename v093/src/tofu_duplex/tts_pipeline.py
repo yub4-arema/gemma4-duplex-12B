@@ -461,6 +461,7 @@ class TtsPipeline:
         motions: tuple[str, ...],
         is_first_clause: bool,
         clause_index: int | None,
+        gate_gen: int | None = None,
     ) -> TtsSynthResult:
         req = TtsSynthRequest(
             text=text,
@@ -473,8 +474,7 @@ class TtsPipeline:
             clause_index=clause_index,
         )
         started = time.monotonic()
-        gate_gen: int | None = None
-        if self.shares_gpu and is_first_clause:
+        if self.shares_gpu and is_first_clause and gate_gen is None:
             gate_gen = self.gpu_gate.begin_first_clause()
         try:
             wav = self.backend.synthesize(req)
@@ -511,6 +511,7 @@ class TtsPipeline:
         clause_index: int | None = None,
     ) -> TtsSynthResult | None:
         motions_tuple = tuple(motions)
+        is_first_clause = bool(is_first_clause or clause_index == 0)
         spoken, resolved_instructions = self.prepare(text, motions=motions_tuple, instructions=instructions)
         if not spoken:
             return None
@@ -523,6 +524,24 @@ class TtsPipeline:
             if completed is not None:
                 return replace(completed, cache_hit=True)
             existing = self._inflight.get(key)
+            if existing is None and (is_first_clause or steps is None):
+                base = key[:3]
+                for candidate in list(self._inflight):
+                    if candidate[:3] == base:
+                        key = candidate
+                        existing = self._inflight[candidate]
+                        break
+                if existing is None:
+                    best_key: _CacheKey | None = None
+                    best_created = -1.0
+                    for candidate, (created, _result) in self._cache.items():
+                        if candidate[:3] == base and created > best_created:
+                            best_key = candidate
+                            best_created = created
+                    if best_key is not None:
+                        completed = self._completed_hit_locked(best_key)
+                        if completed is not None:
+                            return replace(completed, cache_hit=True)
             if existing is not None:
                 future = existing
             else:
@@ -566,6 +585,7 @@ class TtsPipeline:
         if not spoken:
             return _completed_future(None)
         key = self._cache_key(spoken, resolved_instructions, speed, None, True)
+        gate_gen: int | None = None
         with self._lock:
             self._ensure_open()
             completed = self._completed_hit_locked(key)
@@ -576,9 +596,13 @@ class TtsPipeline:
                 return existing
             outer: Future[TtsSynthResult | None] = Future()
             self._inflight[key] = outer
+            if self.shares_gpu:
+                gate_gen = self.gpu_gate.begin_first_clause()
 
         def _run() -> None:
             if outer.cancelled():
+                if gate_gen is not None:
+                    self.gpu_gate.finish_first_clause(gate_gen)
                 with self._lock:
                     if self._inflight.get(key) is outer:
                         self._inflight.pop(key, None)
@@ -593,6 +617,7 @@ class TtsPipeline:
                     motions=motions_tuple,
                     is_first_clause=True,
                     clause_index=None,
+                    gate_gen=gate_gen,
                 )
             except BaseException as exc:
                 self._finish_inflight(key, outer, None, exc)
@@ -602,6 +627,8 @@ class TtsPipeline:
         try:
             self._executor.submit(_run)
         except BaseException as exc:
+            if gate_gen is not None:
+                self.gpu_gate.finish_first_clause(gate_gen)
             with self._lock:
                 if self._inflight.get(key) is outer:
                     self._inflight.pop(key, None)

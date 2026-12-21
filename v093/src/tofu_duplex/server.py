@@ -74,6 +74,7 @@ from .protocol import (
     HistoryTurn,
 )
 from .session import AudioEngineLike, DuplexSession, SessionConfig
+from .tts_pipeline import TtsPipeline, create_tts_backend
 from .tags import (
     ScopeCarrier,
     extract_avatar_tags,
@@ -84,6 +85,7 @@ from .tags import (
 )
 
 STEP_SAMPLES = STEP_FRAMES * AUDIO_FRAME_SAMPLES  # 3840 samples = 240 ms @ 16 kHz
+SUBSTEP_SAMPLES = STEP_SAMPLES // 2
 
 AsrFn = Callable[[np.ndarray], str]
 EngineOrFactory = AudioEngineLike | Callable[[], AudioEngineLike]
@@ -93,9 +95,10 @@ logger = logging.getLogger("tofu_duplex")
 _SENTENCE_END_RE = re.compile("[。！？!?\n]")
 _COMPOUND_END = "！？!?"
 _AVATAR_TAG_RE = re.compile(r"\[(?:motion|expr):[^\]]*\]")
-# Cut the first clause early at 6+ chars on a comma (matching talk_ui.html's MIN_SPOKEN_CHARS)
+# Cut the first clause early at 4+ chars on a comma (matching talk_ui.html's MIN_SPOKEN_CHARS)
 # so TTS starts synthesizing sooner and lowers TTFA.
-_FIRST_COMMA_MIN_CHARS = 6
+_FIRST_COMMA_MIN_CHARS = 4
+_FIRST_NATURAL_BREAKS = ("ですね", "ますね", "ですよ", "ますよ", "ですが", "けれど", "ので", "から", "って")
 
 DEFAULT_TTS_URL = "http://127.0.0.1:8081"
 TALK_UI_PATH = Path(__file__).with_name("talk_ui.html")
@@ -134,6 +137,8 @@ class TtsRequest(BaseModel):
     steps: int | None = Field(default=None, ge=1, le=64)
     instructions: str | None = None
     motions: list[str] | None = None
+    is_first_clause: bool = False
+    clause_index: int | None = Field(default=None, ge=0)
 
 
 def speakable_text(text: str) -> str:
@@ -246,7 +251,7 @@ def _index_outside_tags(text: str, pos: int) -> bool:
 class SentenceCutter:
     """Cut a token stream into the sentences TTS speaks, as Tofu's `lib/live/sentences.ts` does.
 
-    A sentence ends at `。！？!?` or a newline; the first one may also end at a `、` after 6 visible chars.
+    A sentence ends at `。！？!?` or a newline; the first one may also end at a `、` after 4 visible chars.
     """
 
     def __init__(self) -> None:
@@ -263,6 +268,7 @@ class SentenceCutter:
                     punctuation = match.start()
                     break
             comma = -1
+            natural = -1
             if self._first:
                 search_from = 0
                 while True:
@@ -276,11 +282,15 @@ class SentenceCutter:
                         comma = idx
                         break
                     search_from = idx + 1
+                visible = strip_all_tags(self._pending).rstrip()
+                if len(visible) >= 10 and visible.endswith(_FIRST_NATURAL_BREAKS):
+                    natural = len(self._pending) - 1
             # Why not count tags: avatar/voice tags are not spoken syllables.
-            early = comma >= 0 and (punctuation < 0 or comma < punctuation)
-            end = comma if early else punctuation
-            if end < 0:
+            ends = [pos for pos in (comma, punctuation, natural) if pos >= 0]
+            if not ends:
                 break
+            end = min(ends)
+            early = end != punctuation
             if not early and self._pending[end] in _COMPOUND_END:
                 while end + 1 < len(self._pending) and self._pending[end + 1] in _COMPOUND_END:
                     end += 1
@@ -324,9 +334,10 @@ class GuardConfig:
 class ListeningGuard:
     """Per-connection decision override for a listening span the probe does not end."""
 
-    def __init__(self, cfg: GuardConfig) -> None:
+    def __init__(self, cfg: GuardConfig, tick_scale: int = 1) -> None:
         self.cfg = cfg
-        self._levels: deque[float] = deque(maxlen=125)  # 30 s of 240 ms ticks
+        self.tick_scale = max(1, int(tick_scale))
+        self._levels: deque[float] = deque(maxlen=125 * self.tick_scale)  # 30 s of 240 ms ticks
         self.silent_ticks = 0
         self.voiced_ticks = 0
         self.heard = False
@@ -335,7 +346,10 @@ class ListeningGuard:
         # Whether the live span holds a voiced tick (its kept lead-in and carried PCM included), and the
         # last ticks' flags that tell what a dropped span keeps.
         self.voiced_in_span = False
-        self._recent_voiced: deque[bool] = deque(maxlen=8)
+        self._recent_voiced: deque[bool] = deque(maxlen=8 * self.tick_scale)
+
+    def ticks(self, count: int) -> int:
+        return max(1, int(count) * self.tick_scale)
 
     # Why forget `heard` after this many silent ticks while nothing is latched: a noise heard long ago
     # must not keep a later LISTEN on silence from being muted.
@@ -358,6 +372,7 @@ class ListeningGuard:
         it must not be muted as if the span held nothing but silence.
         """
         self.silent_ticks = 0
+        kept_ticks = self.ticks(kept_ticks)
         kept = list(self._recent_voiced)[-kept_ticks:] if kept_ticks > 0 else []
         self.voiced_in_span = any(kept)
     def pause(self, keep_heard: bool = True) -> None:
@@ -384,7 +399,7 @@ class ListeningGuard:
         # Why not `silent_ticks`: it restarts with every dropped span, so each drop would let a LISTEN out.
         # Why `voiced_in_span` too: one voiced tick is a short utterance (`heard` needs two) that the
         # session may have latched; dropping it would break P0-4.
-        return self.quiet_run >= 2 and not self.heard and not self.voiced_in_span
+        return self.quiet_run >= self.ticks(2) and not self.heard and not self.voiced_in_span
 
     def observe(self, chunk: np.ndarray) -> bool:
         """Note whether this tick holds sound; return True when it is silent."""
@@ -394,13 +409,13 @@ class ListeningGuard:
         self.voiced_in_span = self.voiced_in_span or not silent
         self.voiced_ticks = 0 if silent else self.voiced_ticks + 1
         self.quiet_run = self.quiet_run + 1 if silent else 0
-        self.heard = self.heard or self.voiced_ticks >= 2
+        self.heard = self.heard or self.voiced_ticks >= self.ticks(2)
         return silent
 
     def _is_silent(self, chunk: np.ndarray) -> bool:
         level = 20.0 * float(np.log10(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))) + 1e-12))
         self._levels.append(level)
-        if len(self._levels) < self.cfg.noise_floor_min_ticks:
+        if len(self._levels) < self.ticks(self.cfg.noise_floor_min_ticks):
             threshold = self.cfg.silence_dbfs_min
         else:
             threshold = float(np.percentile(self._levels, self.cfg.noise_floor_percentile)) + self.cfg.silence_margin_db
@@ -415,7 +430,7 @@ class ListeningGuard:
         digital silence too, so `speech_seen` alone would make the guard reply to nothing.
         """
         silent = self.observe(chunk)
-        if not playing and not speech_seen and self.quiet_run >= self._HEARD_EXPIRY_TICKS:
+        if not playing and not speech_seen and self.quiet_run >= self.ticks(self._HEARD_EXPIRY_TICKS):
             self.heard = False
             self.voiced_in_span = False
         if playing:
@@ -426,7 +441,7 @@ class ListeningGuard:
         self.silent_ticks = self.silent_ticks + 1 if silent else 0
         if self.cfg.max_listen_seconds and listening_seconds >= self.cfg.max_listen_seconds:
             guard = "span_cap"
-        elif self.cfg.silence_ticks and self.silent_ticks >= self.cfg.silence_ticks:
+        elif self.cfg.silence_ticks and self.silent_ticks >= self.ticks(self.cfg.silence_ticks):
             guard = "silence"
         else:
             return None, None
@@ -670,6 +685,9 @@ class DuplexRuntime:
         memory_summary_enabled: bool = True,
         memory_summary_max_tokens: int = 112,
         input_agc_enabled: bool = False,
+        tts_pipeline: TtsPipeline | None = None,
+        substep_peek: bool = False,
+        tts_default_speed: float = 1.05,
     ) -> None:
         if backchannel_mode not in ("dynamic", "static"):
             raise ValueError(f"backchannel_mode must be 'dynamic' or 'static', got {backchannel_mode!r}")
@@ -688,6 +706,9 @@ class DuplexRuntime:
         self.memory_summary_enabled = bool(memory_summary_enabled)
         self.memory_summary_max_tokens = max(32, int(memory_summary_max_tokens))
         self.input_agc_enabled = bool(input_agc_enabled)
+        self.tts_pipeline = tts_pipeline
+        self.substep_peek = bool(substep_peek)
+        self.tts_default_speed = float(tts_default_speed)
         if session_cfg is None:
             session_cfg = SessionConfig(**probe.session_config_overrides()) if probe else SessionConfig()
         self.session_cfg = session_cfg
@@ -701,15 +722,22 @@ class DuplexRuntime:
                 assert callable(self._engine_or_factory)
                 self._engine = self._engine_or_factory()
             if self.session is None:
-                self.session = DuplexSession(self._engine, cfg=self.session_cfg, probe=self.probe)
+                self.session = DuplexSession(self._engine, cfg=self.session_cfg, probe=self.probe, substep_peek=self.substep_peek)
                 self.session.start()
             return self._engine
 
     def close(self) -> None:
         self.asr_executor.shutdown(wait=False)
+        if self.tts_pipeline is not None:
+            self.tts_pipeline.close()
         with self.kv_lock:
             if self._engine is not None and hasattr(self._engine, "close"):
                 self._engine.close()
+
+    def wait_for_first_clause_gpu(self) -> float:
+        if self.tts_pipeline is None:
+            return 0.0
+        return self.tts_pipeline.wait_for_first_clause_gpu()
 
     def backchannel_wav_names(self) -> list[str]:
         if self.backchannel_wav_dir is None or not self.backchannel_wav_dir.is_dir():
@@ -740,6 +768,12 @@ class DuplexRuntime:
             "initiative_enabled": bool(self.proactive_cfg.initiative_enabled),
             "memory_summary_enabled": bool(self.memory_summary_enabled),
             "input_agc_enabled": bool(self.input_agc_enabled),
+            "tts_backend": getattr(self.tts_pipeline.backend, "name", None) if self.tts_pipeline is not None else None,
+            "tts_first_clause_steps": (
+                getattr(self.tts_pipeline.backend, "first_clause_steps", None) if self.tts_pipeline is not None else None
+            ),
+            "tts_shares_gpu": bool(self.tts_pipeline.shares_gpu) if self.tts_pipeline is not None else False,
+            "substep_peek": bool(self.substep_peek),
         }
 
     def recover(self, during: str) -> None:
@@ -815,6 +849,15 @@ def create_app(
     input_agc: bool = False,
     memory_summary_enabled: bool = True,
     memory_summary_max_tokens: int = 112,
+    substep_peek: bool = False,
+    tts_backend_kind: str = "irodori",
+    tts_voice: str = "tofu",
+    tts_model: str = "tts-1",
+    tts_speaker: int = 1,
+    tts_steps: int = 4,
+    tts_first_clause_steps: int = 2,
+    tts_shares_gpu: bool = True,
+    tts_default_speed: float = 1.05,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
 
@@ -825,6 +868,18 @@ def create_app(
     replaces the audio in the model's history only with `replace_history_with_asr`.
     """
     tts_enabled = bool(tts_url)
+    tts_pipeline = None
+    if tts_enabled:
+        tts_backend = create_tts_backend(
+            tts_backend_kind,
+            tts_url or "",
+            voice=tts_voice,
+            model=tts_model,
+            speaker=tts_speaker,
+            default_steps=tts_steps,
+            first_clause_steps=tts_first_clause_steps,
+        )
+        tts_pipeline = TtsPipeline(tts_backend, trim_silence=trim_tts_silence, shares_gpu=tts_shares_gpu)
     runtime = DuplexRuntime(
         engine_factory_or_engine,
         asr_fn=asr_fn,
@@ -840,6 +895,9 @@ def create_app(
         memory_summary_enabled=memory_summary_enabled,
         memory_summary_max_tokens=memory_summary_max_tokens,
         input_agc_enabled=input_agc,
+        tts_pipeline=tts_pipeline,
+        substep_peek=substep_peek,
+        tts_default_speed=tts_default_speed,
     )
 
     recorder = SessionRecorder(log_dir) if log_dir is not None else None
@@ -895,7 +953,7 @@ def create_app(
         )
         started = time.monotonic()
 
-        def _record(status: int, wav: bytes | None = None) -> None:
+        def _record(status: int, wav: bytes | None = None, cache_hit: bool = False) -> None:
             if recorder:
                 recorder.event(
                     "tts",
@@ -906,6 +964,7 @@ def create_app(
                     speed=req.speed,
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                     status=status,
+                    cache_hit=cache_hit,
                     wav_file=recorder.tts_wav(wav) if wav is not None else None,
                     wav_bytes=len(wav) if wav is not None else 0,
                 )
@@ -914,21 +973,25 @@ def create_app(
             _record(204)
             return Response(status_code=204)
         try:
-            wav = await asyncio.to_thread(
-                synthesize_speech,
-                tts_url,
-                text,
-                req.speed,
+            assert runtime.tts_pipeline is not None
+            result = await asyncio.to_thread(
+                runtime.tts_pipeline.synthesize,
+                req.text,
+                speed=req.speed,
                 steps=req.steps,
-                instructions=instructions,
+                motions=tuple(req.motions or ()),
+                instructions=req.instructions,
+                is_first_clause=req.is_first_clause,
+                clause_index=req.clause_index,
             )
         except (urllib.error.URLError, OSError) as exc:
             _record(502)
             raise HTTPException(status_code=502, detail=f"TTS server failed: {exc}") from exc
-        if trim_tts_silence and wav:
-            wav = trim_wav_silence(wav)
-        _record(200, wav)
-        return Response(content=wav, media_type="audio/wav")
+        if result is None or not result.wav_bytes:
+            _record(204)
+            return Response(status_code=204)
+        _record(200, result.wav_bytes, cache_hit=result.cache_hit)
+        return Response(content=result.wav_bytes, media_type="audio/wav")
 
     @app.post("/v1/judge", response_model=JudgeResponse)
     async def post_judge(req: JudgeRequest) -> JudgeResponse:
@@ -952,7 +1015,8 @@ def create_app(
         playback_id: str | None = None  # what the client is playing while the session is `playing`
         cut_off_id: str | None = None  # a streamed reply P0-3 stopped, waiting for what was heard of it
         utterance_ids = itertools.count(1)
-        guard = ListeningGuard(runtime.guard_cfg)
+        guard = ListeningGuard(runtime.guard_cfg, tick_scale=2 if runtime.substep_peek else 1)
+        wire_samples = SUBSTEP_SAMPLES if runtime.substep_peek else STEP_SAMPLES
         input_agc_proc = StreamingAGC(enabled=input_agc)
         conn = recorder.new_connection() if recorder else 0
         wav_files = runtime.backchannel_wav_names()
@@ -1050,7 +1114,14 @@ def create_app(
                 usable = arr.size - arr.size % STEP_SAMPLES
                 if usable < arr.size:
                     in_gen_pcm_queue.append(arr[usable:])
-                silent = [guard.observe(arr[start : start + STEP_SAMPLES]) for start in range(0, usable, STEP_SAMPLES)]
+                guard_samples = max(1, STEP_SAMPLES // guard.tick_scale)
+                silent = []
+                for start in range(0, usable, STEP_SAMPLES):
+                    step_arr = arr[start : start + STEP_SAMPLES]
+                    silent.extend(
+                        guard.observe(step_arr[sub : sub + guard_samples])
+                        for sub in range(0, step_arr.size, guard_samples)
+                    )
                 in_gen_voiced = not all(silent)
                 return arr[:usable] if usable else None
 
@@ -1091,6 +1162,20 @@ def create_app(
                     break
             return await job
 
+        def _prepare_clause(
+            raw_clause: str,
+            scope_carrier: ScopeCarrier,
+            pending_motions: list[str],
+        ) -> tuple[str, list[str]] | None:
+            carried = scope_carrier.carry(raw_clause)
+            no_avatar, extracted = extract_avatar_tags(carried)
+            motions = [*pending_motions, *extracted]
+            if not any(ch.isalnum() for ch in strip_all_tags(no_avatar)) and motions:
+                pending_motions[:] = motions
+                return None
+            pending_motions.clear()
+            return carried, motions
+
         async def _emit_clause(
             raw_clause: str,
             index: int,
@@ -1098,13 +1183,16 @@ def create_app(
             scope_carrier: ScopeCarrier,
             pending_motions: list[str],
         ) -> int:
-            carried = scope_carrier.carry(raw_clause)
-            no_avatar, extracted = extract_avatar_tags(carried)
-            motions = [*pending_motions, *extracted]
-            if not any(ch.isalnum() for ch in strip_all_tags(no_avatar)) and motions:
-                pending_motions[:] = motions
+            prepared = _prepare_clause(raw_clause, scope_carrier, pending_motions)
+            if prepared is None:
                 return index
-            pending_motions.clear()
+            carried, motions = prepared
+            if index == 0 and runtime.tts_pipeline is not None:
+                runtime.tts_pipeline.prefetch_first_clause(
+                    carried,
+                    speed=runtime.tts_default_speed,
+                    motions=tuple(motions),
+                )
             payload: dict[str, Any] = {"type": "clause", "index": index, "text": carried, **extra}
             if motions:
                 payload["motions"] = motions
@@ -1152,8 +1240,33 @@ def create_app(
             cutter = SentenceCutter()
             scope_carrier = ScopeCarrier()
             pending_motions: list[str] = []
+            prefetch_cutter = SentenceCutter()
+            prefetch_scope_carrier = ScopeCarrier()
+            prefetch_pending_motions: list[str] = []
+            prefetch_done = False
             stream_ids = {"utterance_id": utterance_id, "playback_id": f"u{utterance_id}"}
             sent: list[str] = []
+
+            def _prefetch_first_clause(piece: str) -> None:
+                nonlocal prefetch_done
+                if prefetch_done or not stream_reply or runtime.tts_pipeline is None:
+                    return
+                for raw_clause in prefetch_cutter.push(piece):
+                    prepared = _prepare_clause(raw_clause, prefetch_scope_carrier, prefetch_pending_motions)
+                    if prepared is None:
+                        continue
+                    carried, motions = prepared
+                    runtime.tts_pipeline.prefetch_first_clause(
+                        carried,
+                        speed=runtime.tts_default_speed,
+                        motions=tuple(motions),
+                    )
+                    prefetch_done = True
+                    break
+
+            def _on_stream_token(piece: str) -> None:
+                _prefetch_first_clause(piece)
+                loop.call_soon_threadsafe(pieces.put_nowait, piece)
             if utt_arr is not None:
                 _spawn_asr(utt_arr, turn, utterance_id)
             clauses: list[str] = []
@@ -1173,15 +1286,17 @@ def create_app(
                         instruction,
                         on_clause=clauses.append,
                         pop_incoming_pcm=_pop_in_gen_pcm,
-                        on_token=(lambda p: loop.call_soon_threadsafe(pieces.put_nowait, p)) if stream_reply else None,
+                        on_token=_on_stream_token if stream_reply else None,
                         probe_gate=(lambda _pcm: in_gen_voiced) if runtime.guard_cfg.in_gen_silence_skip else None,
+                        on_first_clause_wait=runtime.wait_for_first_clause_gpu,
                     )
                 else:
                     gen_res = runtime.session.generate_reply(
                         on_clause=clauses.append,
                         pop_incoming_pcm=_pop_in_gen_pcm,
-                        on_token=(lambda p: loop.call_soon_threadsafe(pieces.put_nowait, p)) if stream_reply else None,
+                        on_token=_on_stream_token if stream_reply else None,
                         probe_gate=(lambda _pcm: in_gen_voiced) if runtime.guard_cfg.in_gen_silence_skip else None,
+                        on_first_clause_wait=runtime.wait_for_first_clause_gpu,
                     )
                 if gen_res.interrupted:
                     # Nothing is recorded as heard here: a streaming client reports what it played with
@@ -1235,6 +1350,8 @@ def create_app(
                         gen_ms=round((time.monotonic() - started) * 1000),
                     )
             finally:
+                if runtime.tts_pipeline is not None:
+                    runtime.tts_pipeline.gpu_gate.cancel_all()
                 turn.set_result(turn_id)
                 if forward is not None:
                     # Every piece was queued before the generation job resolved.
@@ -1339,6 +1456,8 @@ def create_app(
                                 "type": "session.ready",
                                 "sample_rate": 16000,
                                 "step_frames": STEP_FRAMES,
+                                "step_samples": wire_samples,
+                                "substep_peek": runtime.substep_peek,
                                 "pcm_format": pcm_format,
                             }
                         )
@@ -1472,9 +1591,9 @@ def create_app(
                 _record_mic(samples)
                 pcm_buf = np.concatenate([pcm_buf, samples]) if pcm_buf.size else samples
 
-                while pcm_buf.size >= STEP_SAMPLES:
-                    chunk = pcm_buf[:STEP_SAMPLES].copy()
-                    pcm_buf = pcm_buf[STEP_SAMPLES:]
+                while pcm_buf.size >= wire_samples:
+                    chunk = pcm_buf[:wire_samples].copy()
+                    pcm_buf = pcm_buf[wire_samples:]
 
                     def _step_once() -> tuple[Any, bool, np.ndarray, str | None, dict[str, Any], bool, bool, int]:
                         session = runtime.session
@@ -1493,6 +1612,7 @@ def create_app(
                             auto=True,
                             veto_listen_if_unheard=guard.silent_before_speech,
                             veto_speak=runtime.guard_cfg.hold_speak_on_voice and not guard.last_silent,
+                            substep_peek=runtime.substep_peek,
                         )
                         if res is not None and res.dropped_idle:
                             guard.dropped_span(kept_ticks=session.cfg.idle_lookback_frames // STEP_FRAMES)
@@ -1649,7 +1769,7 @@ def create_app(
                                 and pending_mem > 0
                                 and probe_res.decision == ACT_IDLE
                                 and not speech_seen
-                                and guard.quiet_run >= 2
+                                and guard.quiet_run >= guard.ticks(2)
                                 and not active_asr_tasks
                             ):
                                 def _voice_arrived() -> bool:
@@ -1781,6 +1901,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--asr-url", default=None, help="CPU ASR server for `transcript.ready`, e.g. http://127.0.0.1:8085")
     p.add_argument("--asr-model", default=None, help="Model name sent to the ASR server.")
     p.add_argument("--tts-url", default=DEFAULT_TTS_URL, help="speech.cpp TTS server behind `/v1/tts`.")
+    p.add_argument("--tts-backend", choices=("irodori", "openai", "voicevox"), default="irodori")
+    p.add_argument("--tts-voice", default="tofu")
+    p.add_argument("--tts-model", default="tts-1")
+    p.add_argument("--tts-speaker", type=int, default=1)
+    p.add_argument("--tts-steps", type=int, default=4)
+    p.add_argument("--tts-first-clause-steps", type=int, default=4)
+    p.add_argument("--tts-default-speed", type=float, default=1.05)
     p.add_argument("--no-tts", action="store_true", help="Run without a TTS server (same as an empty --tts-url).")
     p.add_argument("--log-dir", type=Path, default=None, help="Record events, conversation and audio here.")
     defaults = GuardConfig()
@@ -1799,6 +1926,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Noise-gated server-side input AGC for every /v1/duplex connection.",
     )
     p.add_argument("--trim-tts-silence", action=flag, default=True, help="Trim leading/trailing dead air from TTS WAVs.")
+    p.add_argument("--tts-shares-gpu", action=flag, default=True)
+    p.add_argument("--substep-peek", action=flag, default=True)
     p.add_argument("--stream-reply", action=flag, default=True, help="Send a voice reply while it is written.")
     p.add_argument("--playing-silence-guard", action=flag, default=True, help="Never yield on a silent tick.")
     p.add_argument(
@@ -1978,6 +2107,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         input_agc=args.input_agc,
         memory_summary_enabled=args.memory_summary,
         memory_summary_max_tokens=args.memory_summary_max_tokens,
+        substep_peek=args.substep_peek,
+        tts_backend_kind=args.tts_backend,
+        tts_voice=args.tts_voice,
+        tts_model=args.tts_model,
+        tts_speaker=args.tts_speaker,
+        tts_steps=args.tts_steps,
+        tts_first_clause_steps=args.tts_first_clause_steps,
+        tts_shares_gpu=args.tts_shares_gpu,
+        tts_default_speed=args.tts_default_speed,
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

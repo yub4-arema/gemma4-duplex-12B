@@ -118,7 +118,7 @@ def _wav_lead_trail_ms(wav_bytes: bytes) -> tuple[float, float, float]:
     return dur, lead, trail
 
 
-async def _run_session(user_pcms: list[np.ndarray]) -> dict:
+async def _run_session(user_pcms: list[np.ndarray], events_offset: int = 0) -> dict:
     # Fetch default prompt
     c = http.client.HTTPConnection("127.0.0.1", SRV_PORT, timeout=10.0)
     c.request("GET", "/v1/talk/default-prompt")
@@ -129,9 +129,14 @@ async def _run_session(user_pcms: list[np.ndarray]) -> dict:
     # Persistent HTTP connection to server's /v1/tts (matching discord_duplex_bridge.py)
     tts_conn = http.client.HTTPConnection("127.0.0.1", SRV_PORT, timeout=30.0)
 
-    def _call_tts(text: str, motions: list[str] | None) -> tuple[bytes | None, float]:
+    def _call_tts(text: str, motions: list[str] | None, clause_index: int) -> tuple[bytes | None, float]:
         nonlocal tts_conn
-        body: dict = {"text": text, "speed": 1.05, "steps": 4}
+        body: dict = {"text": text, "speed": 1.05}
+        if clause_index == 0:
+            body["is_first_clause"] = True
+            body["clause_index"] = 0
+        else:
+            body["steps"] = 4
         if motions:
             body["motions"] = motions
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -175,7 +180,7 @@ async def _run_session(user_pcms: list[np.ndarray]) -> dict:
             if msg.get("type") == "session.ready":
                 break
 
-        step_samples = 3840  # 240 ms
+        step_samples = 1920  # 120 ms
         silent_tick = np.zeros(step_samples, dtype="<i2").tobytes()
 
         for turn_idx, pcm in enumerate(user_pcms, 1):
@@ -187,6 +192,7 @@ async def _run_session(user_pcms: list[np.ndarray]) -> dict:
             pcm16 = np.clip(np.rint(padded * 32767.0), -32768, 32767).astype("<i2")
 
             spoken_triggered = False
+            speak_event_t = None
             reply_start_t = None
             clause0_t = None
             clause0_text = None
@@ -200,10 +206,10 @@ async def _run_session(user_pcms: list[np.ndarray]) -> dict:
             tts_clause_tasks: list[asyncio.Task] = []
 
             async def _drain_until(target_type: str, timeout: float = 15.0):
-                nonlocal spoken_triggered, reply_start_t, clause0_t, clause0_text, tts0_ms, tts0_lead_ms, tts0_dur_ms, tts0_trail_ms, reply_text, playback_id, asr_text
+                nonlocal spoken_triggered, speak_event_t, reply_start_t, clause0_t, clause0_text, tts0_ms, tts0_lead_ms, tts0_dur_ms, tts0_trail_ms, reply_text, playback_id, asr_text
                 t_end = time.monotonic() + timeout
                 while time.monotonic() < t_end:
-                    rem = max(0.05, t_end - time.monotonic())
+                    rem = max(0.001, t_end - time.monotonic())
                     try:
                         raw = await asyncio.wait_for(ws.recv(), timeout=rem)
                     except asyncio.TimeoutError:
@@ -223,7 +229,9 @@ async def _run_session(user_pcms: list[np.ndarray]) -> dict:
                             clause0_t = time.monotonic()
                             clause0_text = m.get("text", "")
                             motions = m.get("motions") or []
-                            wav, t_ms = await asyncio.to_thread(_call_tts, clause0_text, motions)
+                            wav, t_ms = await asyncio.to_thread(
+                                _call_tts, clause0_text, motions, int(m.get("index") or 0)
+                            )
                             if wav is not None:
                                 tts0_ms = t_ms
                                 dur, lead, trail = _wav_lead_trail_ms(wav)
@@ -234,34 +242,44 @@ async def _run_session(user_pcms: list[np.ndarray]) -> dict:
                                     saved_wavs.append(str(wp))
                     elif mt == "reply.done":
                         reply_text = m.get("text", "")
+                    elif mt == "decision" and m.get("name") == "ACT_SPEAK" and speak_event_t is None:
+                        speak_event_t = time.monotonic()
                     if mt == target_type:
                         return m
                 return None
 
-            # Stream voiced chunks
+            # Stream voiced chunks at real-time 120 ms intervals.
+            chunk_seconds = step_samples / 16000.0
+            stream_t0 = time.monotonic()
             for i in range(n_full):
                 chunk_bytes = pcm16[i * step_samples : (i + 1) * step_samples].tobytes()
                 await ws.send(chunk_bytes)
-                dec = await _drain_until("decision", timeout=10.0)
+                deadline = stream_t0 + (i + 1) * chunk_seconds
+                dec = await _drain_until("decision", timeout=max(0.001, deadline - time.monotonic()))
                 if dec and dec.get("name") == "ACT_SPEAK":
                     spoken_triggered = True
                     break
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
 
-            # Exact moment user finishes speaking!
-            voice_end_t = time.monotonic()
+            voice_end_t = stream_t0 + len(pcm) / 16000.0
+            silence_t0 = time.monotonic()
             silent_sent = 0
             while not spoken_triggered and silent_sent < 25:
-                # Pace real 240ms wall-clock intervals after voice_end so we measure real wall latency!
-                await asyncio.sleep(0.24)
                 await ws.send(silent_tick)
                 silent_sent += 1
-                dec = await _drain_until("decision", timeout=10.0)
+                deadline = silence_t0 + silent_sent * chunk_seconds
+                dec = await _drain_until("decision", timeout=max(0.001, deadline - time.monotonic()))
                 if dec and dec.get("name") == "ACT_SPEAK":
                     spoken_triggered = True
                     break
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
 
             assert spoken_triggered, f"Turn {turn_idx} never triggered ACT_SPEAK!"
-            speak_t = time.monotonic()
+            speak_t = speak_event_t or time.monotonic()
             await _drain_until("reply.done", timeout=20.0)
 
             # Compute exact end-to-end True TTFA
@@ -294,6 +312,7 @@ async def _run_session(user_pcms: list[np.ndarray]) -> dict:
             await _drain_until("listening.resumed", timeout=10.0)
             for _ in range(4):
                 await ws.send(silent_tick)
+                await ws.send(silent_tick)
                 await _drain_until("decision", timeout=15.0)
                 await asyncio.sleep(0.05)
 
@@ -307,6 +326,7 @@ async def _run_session(user_pcms: list[np.ndarray]) -> dict:
                     "eos_ms": round(eos_ms, 1),
                     "llm_c0_ms": round(c0_ms, 1),
                     "tts0_ms": round(tts0_ms or 0.0, 1),
+                    "cache_hit": None,
                     "wav_lead_ms": round(tts0_lead_ms or 0.0, 1),
                     "wav_trail_ms": round(tts0_trail_ms or 0.0, 1),
                     "true_ttfa_ms": round(true_ttfa_ms, 1),
@@ -314,6 +334,22 @@ async def _run_session(user_pcms: list[np.ndarray]) -> dict:
             )
 
     tts_conn.close()
+    tts_events: list[dict] = []
+    events_path = OUT_DIR / "server_log" / "events.jsonl"
+    if events_path.exists():
+        with events_path.open("rb") as events_file:
+            events_file.seek(events_offset)
+            events_text = events_file.read().decode("utf-8", errors="replace")
+        for line in events_text.splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") == "tts" and event.get("status") == 200:
+                tts_events.append(event)
+    for row, event in zip(results, tts_events):
+        row["cache_hit"] = bool(event.get("cache_hit"))
+        row["server_tts_elapsed_ms"] = event.get("elapsed_ms")
     return {"turns": results, "memories": memories, "saved_wavs": saved_wavs}
 
 
@@ -361,6 +397,8 @@ def main() -> int:
             user_pcms.append(_wav_to_16k_norm(wav, target_dbfs=-24.0))
 
         print("Starting tofu-duplex v0.9.3 server (GPU)...")
+        events_path = OUT_DIR / "server_log" / "events.jsonl"
+        events_offset = events_path.stat().st_size if events_path.exists() else 0
         srv_proc = subprocess.Popen(
             [
                 str(python), "-m", "tofu_duplex.server",
@@ -376,11 +414,19 @@ def main() -> int:
         _wait_health(SRV_PORT, srv_proc, "tofu-duplex v0.9.3", timeout=180.0)
         print("Server ready! Running 10-turn live benchmark...\n")
 
-        report = asyncio.run(_run_session(user_pcms))
+        report = asyncio.run(_run_session(user_pcms, events_offset))
         ttfas = [t["true_ttfa_ms"] for t in report["turns"]]
         print("\n=== SUMMARY ===")
         print(f"True TTFA (n={len(ttfas)}): min={min(ttfas):.0f}ms | median={statistics.median(ttfas):.0f}ms | max={max(ttfas):.0f}ms")
         print(f"Sub-second (<1000ms): {sum(x < 1000 for x in ttfas)}/{len(ttfas)}")
+        print(f"Sub-500ms (<500ms): {sum(x < 500 for x in ttfas)}/{len(ttfas)}")
+        print("Turn breakdown:")
+        for row in report["turns"]:
+            print(
+                f"  {row['turn']:02d}: ttfa={row['true_ttfa_ms']:5.1f} eos={row['eos_ms']:4.1f} "
+                f"llm_c0={row['llm_c0_ms']:4.1f} tts0={row['tts0_ms']:4.1f} "
+                f"cache_hit={row['cache_hit']} lead={row['wav_lead_ms']:3.1f}"
+            )
         print(f"Memory updates fired: {len(report['memories'])}")
         for m in report["memories"]:
             print(f"  before turn {m['before_turn']} ({m['latency_ms']:.0f}ms): {m['summary'].replace(chr(10), ' / ')}")

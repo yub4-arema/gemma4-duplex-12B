@@ -107,9 +107,14 @@ class SimulatedStreamingClient:
     def _visible_len(self, text: str) -> int:
         return sum(1 for ch in strip_all_tags(text) if ch.isalnum())
 
-    def _add_clause(self, r: bridge.ActiveReply, piece: str, motions: list[str]) -> None:
+    def _add_clause(self, r: bridge.ActiveReply, piece: str, motions: list[str], clause_index: int | None = None) -> None:
         if r.text.lstrip().startswith("[skip]"):
             return
+        if clause_index is not None:
+            if not r.short:
+                r.short_is_first = clause_index == 0 and not r.clauses
+            else:
+                r.short_is_first = r.short_is_first and clause_index == 0
         r.short.append(piece)
         if motions:
             r.pending_motions.extend(motions)
@@ -124,6 +129,8 @@ class SimulatedStreamingClient:
         r.short.clear()
         r.pending_motions.clear()
         text = "".join(parts)
+        is_first_clause = r.short_is_first
+        r.short_is_first = False
         clause = bridge.ClausePlayState(parts=parts, motions=motions)
         r.clauses.append(clause)
         prefetch = asyncio.create_task(
@@ -132,8 +139,10 @@ class SimulatedStreamingClient:
                 self.http_base,
                 text,
                 speed=1.05,
-                steps=4,
+                steps=None if is_first_clause else 4,
                 motions=motions,
+                is_first_clause=is_first_clause,
+                clause_index=0 if is_first_clause else None,
             )
         )
         prev = r.synth_chain
@@ -225,7 +234,12 @@ class SimulatedStreamingClient:
             r = self.reply or self._new_reply(msg)
             if not msg.get("playback_id"):
                 r.text += str(msg.get("text") or "")
-            self._add_clause(r, str(msg.get("text") or ""), list(msg.get("motions") or ()))
+            self._add_clause(
+                r,
+                str(msg.get("text") or ""),
+                list(msg.get("motions") or ()),
+                msg.get("index") if isinstance(msg.get("index"), int) else None,
+            )
             return
         if mtype == "reply.done":
             r = self.reply or self._new_reply(msg)

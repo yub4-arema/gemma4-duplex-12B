@@ -44,7 +44,7 @@
   <textarea id="system" aria-label="システムプロンプト"></textarea>
   <div class="row">
     <button id="apply">再適用</button>
-    <label class="row">話速 <input id="speed" type="range" min="0.8" max="1.6" step="0.05" value="1.0"> <output id="speedValue">1.00</output></label>
+    <label class="row">話速 <input id="speed" type="range" min="0.8" max="1.6" step="0.05" value="1.05"> <output id="speedValue">1.05</output></label>
     <label><input id="voice" type="checkbox" checked> 音声</label>
     <label><input id="echoCancellation" type="checkbox"> EC</label>
     <label><input id="noiseSuppression" type="checkbox"> NS</label>
@@ -58,7 +58,7 @@ const TAG = /(?:\[|\(|（|［)\s*(?:(?:motion|expr)\s*:[^\]\)）］\r\n]*|skip)\
 const VOICE_TAG = /\[[\x20-\x5A\x5C\x5E-\x7E]{1,80}\]|<\/?(?:soft|whisper|slow|fast|forceful|emphasis|stress)>|<(?!\/)[A-Za-z][A-Za-z0-9 ,_-]{1,60}>/g;
 const INCOMPLETE_TAG = /(?:\[[^\]]*|<\/?[A-Za-z0-9 ,_-]*)$/;
 const VOICE_DBFS = -45;
-const MIN_SPOKEN_CHARS = 6;  // a shorter piece alone ("えっ、") comes out of the TTS as noise
+const MIN_SPOKEN_CHARS = 4;  // a shorter piece alone ("えっ、") comes out of the TTS as noise
 
 function cleanDisplay(text, streaming = false) {
   let out = text.replace(TAG, "").replace(VOICE_TAG, "");
@@ -127,7 +127,7 @@ function newReply(msg) {
   reply = {
     id: msg.playback_id || "u" + msg.utterance_id, text: "", clauses: [], sources: new Set(),
     abort: new AbortController(), chain: Promise.resolve(), nextTime: 0, voiceEnd: lastVoiceAt, short: [],
-    pendingMotions: [], el: null, heardAny: false, done: false, muted: !$("voice").checked,
+    pendingMotions: [], el: null, heardAny: false, done: false, muted: !$("voice").checked, shortIsFirst: false,
   };
   return reply;
 }
@@ -140,10 +140,14 @@ function showReply(r) {
   $("log").scrollTop = $("log").scrollHeight;
 }
 
-async function synthesize(text, signal, speed = null, steps = null, motions = null) {
+async function synthesize(text, signal, speed = null, steps = null, motions = null, isFirstClause = false, clauseIndex = null) {
   const body = { text, speed: speed === null ? Number($("speed").value) : speed };
   if (steps !== null) body.steps = steps;
   if (motions && motions.length) body.motions = motions;
+  if (isFirstClause) {
+    body.is_first_clause = true;
+    body.clause_index = clauseIndex === null ? 0 : clauseIndex;
+  }
   const res = await fetch("/v1/tts", {
     method: "POST", headers: { "Content-Type": "application/json" }, signal,
     body: JSON.stringify(body),
@@ -154,8 +158,12 @@ async function synthesize(text, signal, speed = null, steps = null, motions = nu
 }
 
 /** Hold a piece that is too short to be spoken alone until the next one, or until the reply ends. */
-function addClause(r, piece, motions = []) {
+function addClause(r, piece, motions = [], clauseIndex = null) {
   if (r.text.trimStart().startsWith("[skip]")) return;
+  if (clauseIndex !== null) {
+    if (!r.short.length) r.shortIsFirst = clauseIndex === 0 && !r.clauses.length;
+    else r.shortIsFirst = r.shortIsFirst && clauseIndex === 0;
+  }
   r.short.push(piece);
   if (motions && motions.length) r.pendingMotions.push(...motions);
   if (cleanDisplay(r.short.join("")).replace(/[^\p{L}\p{N}]/gu, "").length >= MIN_SPOKEN_CHARS) speakClause(r);
@@ -167,9 +175,11 @@ function speakClause(r) {
   r.pendingMotions = [];
   const clause = { parts: r.short, motions, start: 0, duration: 0 };
   const text = r.short.join("");
+  const isFirstClause = !!r.shortIsFirst;
+  r.shortIsFirst = false;
   r.short = [];
   r.clauses.push(clause);
-  const audio = synthesize(text, r.abort.signal, null, null, motions);  // prefetch: do not wait for the clause before it
+  const audio = synthesize(text, r.abort.signal, null, null, motions, isFirstClause, isFirstClause ? 0 : null);  // prefetch: do not wait for the clause before it
   audio.catch(() => {});
   r.chain = r.chain.then(async () => {
     const buffer = await audio;
@@ -360,7 +370,7 @@ function onMessage(event) {
     case "clause": {
       const r = reply || newReply(msg);
       if (!msg.playback_id) { r.text += msg.text; showReply(r); }  // server without reply streaming
-      if (!r.muted) addClause(r, msg.text, msg.motions || []);
+      if (!r.muted) addClause(r, msg.text, msg.motions || [], typeof msg.index === "number" ? msg.index : null);
       else if (msg.motions && msg.motions.length) setMotion(msg.motions[msg.motions.length - 1]);
       break;
     }

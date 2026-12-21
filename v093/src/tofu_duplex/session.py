@@ -352,9 +352,11 @@ class DuplexSession:
         cfg: SessionConfig | None = None,
         seed: int = 20261213,
         probe: OptionCProbe | None = None,
+        substep_peek: bool = False,
     ) -> None:
         self.engine = engine
         self.probe = probe
+        self.substep_peek = bool(substep_peek)
         if probe is not None:
             if not hasattr(engine, "get_last_n_embeddings"):
                 raise TypeError("Option C needs an engine that exposes `get_last_n_embeddings`")
@@ -405,6 +407,9 @@ class DuplexSession:
         self._pending_pcm = np.zeros(0, dtype=np.float32)
         self._listening_frames: list[np.ndarray] = []
         self._playing_frames: list[np.ndarray] = []
+        self._substep_pending_frames = 0
+        self._substep_embedding_backlog: list[np.ndarray] = []
+        self._recent_frame_embeddings: list[np.ndarray] = []
 
     @property
     def history(self) -> list[HistoryTurn]:
@@ -480,6 +485,7 @@ class DuplexSession:
 
     def _open_span(self, evt_id: int, prefix_in_kv: bool = False) -> None:
         self._reset_backchannel_state()
+        self._reset_frame_embedding_cache()
         self._span_seq += 1
         self._current_span_id = self._span_seq
         self._span_audio_total = 0
@@ -497,16 +503,33 @@ class DuplexSession:
             self._kv_tokens.extend(open_ids)
         self._audio_pos = self.engine.checkpoint()
 
-    def _push_frames(self, frames: Sequence[np.ndarray], observe: bool = False) -> int:
+    def _reset_frame_embedding_cache(self) -> None:
+        self._substep_pending_frames = 0
+        self._substep_embedding_backlog.clear()
+        self._recent_frame_embeddings.clear()
+
+    def _remember_frame_embeddings(self, embeddings: np.ndarray) -> None:
+        if embeddings.size == 0:
+            return
+        self._recent_frame_embeddings.extend(row.copy() for row in embeddings)
+        step = max(1, int(self.cfg.step_frames))
+        overflow = len(self._recent_frame_embeddings) - step
+        if overflow > 0:
+            del self._recent_frame_embeddings[:overflow]
+
+    def _push_frames(
+        self,
+        frames: Sequence[np.ndarray],
+        observe: bool = False,
+        collect_embeddings: bool = False,
+    ) -> int:
         """Append frames to the open span; `observe` also lets the Option C probe hear them."""
         if not frames:
             return 0
         pcm = np.concatenate(frames)
         observe = observe and self.probe is not None
-        if observe:
-            pushed = self.engine.push_audio_pcm(pcm, flush_pad=False, compute_embeddings=True)
-        else:
-            pushed = self.engine.push_audio_pcm(pcm, flush_pad=False)
+        compute_embeddings = self.probe is not None and (observe or collect_embeddings)
+        pushed = self.engine.push_audio_pcm(pcm, flush_pad=False, compute_embeddings=compute_embeddings)
         max_span = self._max_audio_span()
         for _ in range(pushed):
             if self._active_span_tokens >= max_span:
@@ -517,14 +540,20 @@ class DuplexSession:
             self._active_span_tokens += 1
             self._span_audio_total += 1
         self._audio_pos = self.engine.checkpoint()
+        if compute_embeddings and pushed:
+            embeddings = self.engine.get_last_n_embeddings(pushed)
+            self._remember_frame_embeddings(embeddings)
+            if collect_embeddings:
+                self._substep_embedding_backlog.extend(row.copy() for row in embeddings)
         if observe:
             self._observe(pushed)
         return pushed
 
-    def _observe(self, n_frames: int) -> None:
+    def _observe(self, n_frames: int, embeddings: np.ndarray | None = None) -> None:
         """Run one probe tick per `step_frames` of the frames just decoded, newest tick last."""
         assert self.probe is not None
-        embeddings = self.engine.get_last_n_embeddings(n_frames)
+        if embeddings is None:
+            embeddings = self.engine.get_last_n_embeddings(n_frames)
         step = max(1, int(self.cfg.step_frames))
         start, end = 0, n_frames % step or step
         observe_bc = self._span_state == LISTENING and getattr(self.probe, "has_backchannel", False)
@@ -880,6 +909,7 @@ class DuplexSession:
         auto: bool = True,
         veto_listen_if_unheard: bool = False,
         veto_speak: bool = False,
+        substep_peek: bool | None = None,
     ) -> ProbeResult | None:
         """Append 16 kHz PCM into the active audio span and evaluate turn-taking FSM rules.
 
@@ -909,7 +939,45 @@ class DuplexSession:
             self._listening_frames.extend(frames)
             allowed = YIELD_FOLLOWUP_ALLOWED if self._yield_followup_pending else USER_TURN_ALLOWED
 
-        self._push_frames(frames, observe=True)
+        use_substep_peek = self.substep_peek if substep_peek is None else bool(substep_peek)
+        if use_substep_peek and self.probe is not None:
+            pushed = self._push_frames(frames, observe=False, collect_embeddings=True)
+            self._substep_pending_frames += pushed
+            step = max(1, int(self.cfg.step_frames))
+            if self._substep_pending_frames < step:
+                if (
+                    not self.playing
+                    and self.speech_seen_in_span
+                    and auto
+                    and force_decision is None
+                    and not veto_speak
+                    and len(self._recent_frame_embeddings) >= step
+                ):
+                    peek_embeddings = np.stack(self._recent_frame_embeddings[-step:])
+                    peek_scores = self.probe.peek(peek_embeddings, LISTENING)
+                    if _scores_are_finite(peek_scores, allowed):
+                        peek_scores = self._smooth(peek_scores, False)
+                        peek_dec = pick_decision(peek_scores, allowed, self._bias_for(False))
+                        if peek_dec == ACT_SPEAK:
+                            self._listen_onset_streak = 0
+                            self._speak_streak = 0
+                            self._speak_held = False
+                            self.post_speech_idle_ticks = 0
+                            self._seal_span_for_reply()
+                            return ProbeResult(
+                                ACT_SPEAK,
+                                peek_dec,
+                                _extract_logits_summary(peek_scores, allowed),
+                                audio_tokens_in_turn=self._span_audio_total,
+                            )
+                return None
+            n_complete = (self._substep_pending_frames // step) * step
+            embeddings = np.stack(self._substep_embedding_backlog[:n_complete])
+            del self._substep_embedding_backlog[:n_complete]
+            self._substep_pending_frames -= n_complete
+            self._observe(n_complete, embeddings=embeddings)
+        else:
+            self._push_frames(frames, observe=True)
         dec, raw_dec, summary = self._probe_current_span(allowed, force_decision=force_decision, auto=auto)
         audio_tokens = self._span_audio_total
         self._yield_followup_pending = False
@@ -1042,6 +1110,24 @@ class DuplexSession:
         self._seal_span_for_reply()
         return ProbeResult(ACT_SPEAK, raw_dec, summary, audio_tokens_in_turn=audio_tokens)
 
+    def step_audio_substep(
+        self,
+        pcm_chunk: np.ndarray,
+        *,
+        force_decision: int | None = None,
+        auto: bool = True,
+        veto_listen_if_unheard: bool = False,
+        veto_speak: bool = False,
+    ) -> ProbeResult | None:
+        return self.step_audio(
+            pcm_chunk,
+            force_decision=force_decision,
+            auto=auto,
+            veto_listen_if_unheard=veto_listen_if_unheard,
+            veto_speak=veto_speak,
+            substep_peek=True,
+        )
+
     def _run_in_gen_playing_probe(
         self,
         new_frames: Sequence[np.ndarray],
@@ -1122,6 +1208,7 @@ class DuplexSession:
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
         on_token: Callable[[str], None] | None = None,
         probe_gate: Callable[[np.ndarray], bool] | None = None,
+        on_first_clause_wait: Callable[[], float | int | None] | None = None,
     ) -> GenerateResult:
         gen_tokens: list[int] = []
         clause_buf = ""
@@ -1172,6 +1259,8 @@ class DuplexSession:
             clause_buf += piece
             if on_token is not None and piece:
                 on_token(piece)
+            if on_first_clause_wait is not None:
+                on_first_clause_wait()
 
             if has_token_ngram_loop(gen_tokens) or has_sentence_repetition_loop("".join(full_pieces)):
                 _flush_clause(force=True)
@@ -1231,6 +1320,7 @@ class DuplexSession:
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
         on_token: Callable[[str], None] | None = None,
         probe_gate: Callable[[np.ndarray], bool] | None = None,
+        on_first_clause_wait: Callable[[], float | int | None] | None = None,
     ) -> GenerateResult:
         """Decode `ACT_SPEAK (12)` (P0-1) and sample reply text with optional P0-3 probes.
 
@@ -1244,7 +1334,11 @@ class DuplexSession:
         if self.probe is None:
             self._decode_tokens([ACT_SPEAK], compute_last_logits=True)
         return self._generate_tokens_loop(
-            on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm, on_token=on_token, probe_gate=probe_gate
+            on_clause=on_clause,
+            pop_incoming_pcm=pop_incoming_pcm,
+            on_token=on_token,
+            probe_gate=probe_gate,
+            on_first_clause_wait=on_first_clause_wait,
         )
 
     def enter_playing(
@@ -1632,6 +1726,7 @@ class DuplexSession:
         pop_incoming_pcm: Callable[[], np.ndarray | None] | None = None,
         on_token: Callable[[str], None] | None = None,
         probe_gate: Callable[[np.ndarray], bool] | None = None,
+        on_first_clause_wait: Callable[[], float | int | None] | None = None,
     ) -> GenerateResult:
         """Generate a server-initiated reply from a text instruction, preserving reply semantics."""
         if self.playing:
@@ -1649,7 +1744,11 @@ class DuplexSession:
         self._decode_tokens(open_ids, compute_last_logits=True)
         self._reset_playing_speech()
         return self._generate_tokens_loop(
-            on_clause=on_clause, pop_incoming_pcm=pop_incoming_pcm, on_token=on_token, probe_gate=probe_gate
+            on_clause=on_clause,
+            pop_incoming_pcm=pop_incoming_pcm,
+            on_token=on_token,
+            probe_gate=probe_gate,
+            on_first_clause_wait=on_first_clause_wait,
         )
 
     def reopen_listening(self) -> None:
