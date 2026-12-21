@@ -234,7 +234,8 @@ def motion_tag_instructions(motions: Sequence[tuple[str, str]] = DEFAULT_MOTIONS
     items = " ".join(f"[motion:{name}]（{desc}）" for name, desc in motions)
     return (
         f"動作タグ: {items}\n"
-        "1 回の返事につき動作タグは 0〜1 個まで。返事の先頭で声のタグと連続して重ねず、感情が動く箇所にだけ自然に置いてください。"
+        "返事は必ず最初の 1 文字目から日本語の話し言葉で始め、冒頭に [motion:*] を置かないでください。"
+        "動作タグは声のタグと合わせて 0〜1 個まで、必要なときだけ 1 文目の終わりか 2 文目以降の感情が動く箇所に自然に置いてください。"
     )
 
 
@@ -243,9 +244,10 @@ def voice_tag_instructions() -> str:
     return "\n".join(
         [
             "声のタグ: 話し方を変えたいときだけ文中に短く書きます（読み上げられず字幕にも出ません）。必ず角括弧 [...] を使い、音・話し方を <...> で書かないでください。",
-            "- 話し方 [英語の短い語]: 必要なときだけ返事の頭に 1 語だけ置きます。例: [cheerful] [calm] [playful] [flustered]",
+            "返事は必ず最初の 1 文字目から日本語の話し言葉で始め、冒頭に [cheerful] や [soft breathy chuckle] などの声のタグを置かないでください。",
+            "- 話し方 [英語の短い語]: 必要なときだけ 1 文目の終わりか 2 文目以降に 1 語だけ置きます。例: [cheerful] [calm] [playful] [flustered]",
             "- 音 [英語の短い説明]: 効かせたい場面にだけ単体で使います。例: [pause] [soft breathy chuckle] [quick gasp]",
             "- 範囲 <名前>…</名前>: <slow> <fast> <soft> <whisper> <emphasis> <forceful> のみ。開いたら必ず閉じます。",
-            "先頭にタグを 2〜3 個重ねないでください（応答が遅れる原因になります）。普段の短い返事はタグなし、または 1 個だけで十分です。",
+            "声のタグと動作タグは合わせて 0〜1 個までにし、1 文目の終わりか 2 文目以降にだけ置いてください。普段の短い返事はタグなしで十分です。",
         ]
     )

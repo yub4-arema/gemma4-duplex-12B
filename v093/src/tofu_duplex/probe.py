@@ -13,6 +13,7 @@ The runtime needs NumPy only. `torch` is imported lazily by the two export helpe
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -100,6 +101,18 @@ def _log_softmax(x: np.ndarray) -> np.ndarray:
 def _linear(weight: np.ndarray, x: np.ndarray, bias: np.ndarray) -> np.ndarray:
     """Member-wise linear layer: `weight [M,O,I]`, `x [M,I]`, `bias [M,O]` -> `[M,O]`."""
     return np.matmul(weight, x[..., None])[..., 0] + bias
+
+
+def _copy_state_tree(value: Any) -> Any:
+    if isinstance(value, np.ndarray):
+        return value.copy()
+    if isinstance(value, list):
+        return [_copy_state_tree(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_copy_state_tree(item) for item in value)
+    if isinstance(value, dict):
+        return {key: _copy_state_tree(item) for key, item in value.items()}
+    return value
 
 
 class _Group:
@@ -235,6 +248,27 @@ class _Head:
     def reset(self) -> None:
         self._states = [g.initial_state() for g in self.groups]
         self._prev_last: np.ndarray | None = None
+
+    def snapshot_state(self) -> dict[str, Any]:
+        """Deep-copy every streaming array that `step()` would advance."""
+        return {
+            "group_states": [_copy_state_tree(state) for state in self._states],
+            "prev_last": _copy_state_tree(self._prev_last),
+        }
+
+    def clone_state(self) -> dict[str, Any]:
+        return self.snapshot_state()
+
+    def _clone_for_peek(self) -> _Head:
+        clone = copy.copy(self)
+        state = self.snapshot_state()
+        clone._states = state["group_states"]
+        clone._prev_last = state["prev_last"]
+        return clone
+
+    def peek(self, emb_frames: np.ndarray) -> np.ndarray:
+        """Evaluate one tick on a cloned streaming state without advancing this head."""
+        return self._clone_for_peek().step(emb_frames)
 
     def _features(self, frames: np.ndarray) -> np.ndarray:
         """`[n, D]` frame states of one tick -> `[blocks, D]` probe input."""
@@ -390,6 +424,40 @@ class OptionCProbe:
                     self._backchannel_head.reset()
             else:
                 self._heads[name].reset()
+
+    def _head_for_state(self, state: str) -> _Head:
+        if state == BACKCHANNEL:
+            if self._backchannel_head is None:
+                raise RuntimeError("Probe bundle has no backchannel head")
+            return self._backchannel_head
+        return self._heads[state]
+
+    def snapshot_state(self, state: str | None = None) -> dict[str, Any]:
+        """Deep-copy the streaming state of one head, or of every head when `state` is None."""
+        if state is not None:
+            return self._head_for_state(state).snapshot_state()
+        out = {name: head.snapshot_state() for name, head in self._heads.items()}
+        if self._backchannel_head is not None:
+            out[BACKCHANNEL] = self._backchannel_head.snapshot_state()
+        return out
+
+    def clone_state(self, state: str | None = None) -> dict[str, Any]:
+        return self.snapshot_state(state)
+
+    def peek(self, embeddings: np.ndarray, state: str) -> dict[int, float]:
+        """Evaluate one decision tick on a cloned state, leaving this probe bit-for-bit unchanged."""
+        scores = self._heads[state].peek(embeddings)
+        return {tid: float(v) for tid, v in zip(_HEAD_IDS[state], scores)}
+
+    def peek_backchannel(self, embeddings: np.ndarray) -> float:
+        if self._backchannel_head is None:
+            raise RuntimeError("Probe bundle has no backchannel head")
+        scores = self._backchannel_head.peek(embeddings)
+        return float(np.exp(scores[1])) if np.isfinite(scores).all() else float("nan")
+
+    def peek_with_backchannel(self, embeddings: np.ndarray, state: str) -> tuple[dict[int, float], float | None]:
+        scores = self.peek(embeddings, state)
+        return scores, self.peek_backchannel(embeddings) if self._backchannel_head is not None else None
 
     def step(self, state_name: str, emb_frames: np.ndarray) -> dict[int, float]:
         scores = self._heads[state_name].step(emb_frames)
