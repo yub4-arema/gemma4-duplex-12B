@@ -479,8 +479,6 @@ def trim_wav_silence(
     post_samples = int(round(sr * max(0.0, post_roll_ms) / 1000.0))
     s0 = max(0, int(starts[int(active[0])]) - pre_samples)
     s1 = min(mono.size, int(starts[int(active[-1])]) + win + post_samples)
-    if s0 == 0 and s1 >= mono.size:
-        return wav_bytes
     if s1 <= s0:
         return wav_bytes
 
@@ -491,9 +489,16 @@ def trim_wav_silence(
     if fi > 1 and s0 > 0:
         ramp = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, fi, dtype=np.float32)))
         sliced[:fi] *= ramp[:, None]
-    if fo > 1 and s1 < mono.size:
+    if fo > 1:
+        # Always apply a short cosine fade-out at the end so a tight TTS tail can never pop/click.
         ramp = 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, fo, dtype=np.float32)))
         sliced[-fo:] *= ramp[:, None]
+
+    # Gentle headroom guard (-0.7 dBFS) so loud syllables never approach 0 dBFS clipping.
+    peak = float(np.max(np.abs(sliced))) if sliced.size else 0.0
+    max_amp = 32767.0 * 0.92
+    if peak > max_amp:
+        sliced *= max_amp / peak
 
     out16 = np.clip(np.rint(sliced), -32768.0, 32767.0).astype("<i2")
     buf = io.BytesIO()

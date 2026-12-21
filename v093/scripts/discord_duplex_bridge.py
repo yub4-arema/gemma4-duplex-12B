@@ -830,7 +830,7 @@ def _parse_args() -> argparse.Namespace:
     ap.add_argument("--pad-ms", type=int, default=20)
     ap.add_argument("--output-device", default="CABLE Input", help="Output device substring, or 'default'")
     ap.add_argument("--monitor-device", default="", help="Optional second output device for local monitoring")
-    ap.add_argument("--speed", type=float, default=1.05)
+    ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--steps", type=int, default=None)
     ap.add_argument("--system-file", default="")
     ap.add_argument(

@@ -9,7 +9,7 @@ param(
   [string]$MicName = "",
   [string]$OutputDevice = "CABLE Input",
   [string]$MonitorDevice = "",
-  [double]$Speed = 1.05,
+  [double]$Speed = 1.0,
   [double]$InputGainDb = 0.0,
   [switch]$NoAgc,
   [switch]$NoAsr,

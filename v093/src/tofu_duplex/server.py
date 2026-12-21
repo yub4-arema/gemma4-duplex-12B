@@ -882,7 +882,17 @@ def create_app(
             default_steps=tts_steps,
             first_clause_steps=tts_first_clause_steps,
         )
-        tts_pipeline = TtsPipeline(tts_backend, trim_silence=trim_tts_silence, shares_gpu=tts_shares_gpu)
+        tts_pipeline = TtsPipeline(
+            tts_backend,
+            trim_silence=trim_tts_silence,
+            pre_roll_ms=20.0,
+            post_roll_ms=100.0,
+            comma_post_roll_ms=100.0,
+            sentence_post_roll_ms=210.0,
+            fade_in_ms=4.0,
+            fade_out_ms=10.0,
+            shares_gpu=tts_shares_gpu,
+        )
     runtime = DuplexRuntime(
         engine_factory_or_engine,
         asr_fn=asr_fn,
@@ -1958,7 +1968,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--tts-speaker", type=int, default=1)
     p.add_argument("--tts-steps", type=int, default=4)
     p.add_argument("--tts-first-clause-steps", type=int, default=4)
-    p.add_argument("--tts-default-speed", type=float, default=1.05)
+    p.add_argument("--tts-default-speed", type=float, default=1.0)
     p.add_argument("--no-tts", action="store_true", help="Run without a TTS server (same as an empty --tts-url).")
     p.add_argument("--log-dir", type=Path, default=None, help="Record events, conversation and audio here.")
     defaults = GuardConfig()

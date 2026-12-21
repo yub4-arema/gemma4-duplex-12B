@@ -180,9 +180,16 @@ class IrodoriTtsBackend:
         speeds = [float(req.speed)]
         if float(req.speed) != 1.0:
             speeds.append(1.0)
+        # Irodori-TTS v5 MF occasionally under-predicts duration on unpunctuated Japanese clauses
+        # (e.g. when a trailing `[motion:nod]` stripped the final period), hard-cutting the last
+        # syllable. Appending a single normal `。` only when no trailing punctuation exists prevents
+        # tail clipping without introducing the hallucinated syllables that `、。` caused.
+        input_text = req.spoken_text
+        if input_text and input_text[-1] not in "。！？!?、,.…~〜":
+            input_text = input_text + "。"
         for attempt, rate in enumerate(speeds):
             body: dict[str, Any] = {
-                "input": req.spoken_text,
+                "input": input_text,
                 "voice": self.voice,
                 "speed": rate,
                 "seed": self.seed,
@@ -348,8 +355,10 @@ class TtsPipeline:
         trim_silence: bool = True,
         pre_roll_ms: float = 15.0,
         post_roll_ms: float = 55.0,
+        comma_post_roll_ms: float | None = None,
+        sentence_post_roll_ms: float | None = None,
         fade_in_ms: float = 3.0,
-        fade_out_ms: float = 8.0,
+        fade_out_ms: float = 10.0,
         shares_gpu: bool = True,
         gpu_yield_max_ms: float = 160.0,
         cache_ttl_s: float = 30.0,
@@ -361,6 +370,8 @@ class TtsPipeline:
         self.trim_silence = bool(trim_silence)
         self.pre_roll_ms = float(pre_roll_ms)
         self.post_roll_ms = float(post_roll_ms)
+        self.comma_post_roll_ms = None if comma_post_roll_ms is None else float(comma_post_roll_ms)
+        self.sentence_post_roll_ms = None if sentence_post_roll_ms is None else float(sentence_post_roll_ms)
         self.fade_in_ms = float(fade_in_ms)
         self.fade_out_ms = float(fade_out_ms)
         self.shares_gpu = bool(shares_gpu)
@@ -482,10 +493,16 @@ class TtsPipeline:
             if gate_gen is not None:
                 self.gpu_gate.finish_first_clause(gate_gen)
         if self.trim_silence and wav:
+            post_ms = self.post_roll_ms
+            tail_ch = spoken_text.rstrip()[-1] if spoken_text.rstrip() else ""
+            if tail_ch in "、," and self.comma_post_roll_ms is not None:
+                post_ms = self.comma_post_roll_ms
+            elif self.sentence_post_roll_ms is not None:
+                post_ms = self.sentence_post_roll_ms
             wav = trim_wav_silence(
                 wav,
                 pre_roll_ms=self.pre_roll_ms,
-                post_roll_ms=self.post_roll_ms,
+                post_roll_ms=post_ms,
                 fade_in_ms=self.fade_in_ms,
                 fade_out_ms=self.fade_out_ms,
             )
