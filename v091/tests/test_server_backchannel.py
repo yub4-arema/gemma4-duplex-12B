@@ -161,6 +161,7 @@ def _server(
         stream_reply=stream_reply,
         tts_url=None,
         backchannel_enabled=enabled,
+        backchannel_mode="static",
         backchannel_wav_dir=wav_dir,
     )
     return app, TestClient(app), engine

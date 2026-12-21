@@ -1377,10 +1377,10 @@ class DuplexSession:
         *,
         instruction_text: str | None = None,
         recent_phrases: Sequence[str] = (),
-        max_tokens: int = 16,
+        max_tokens: int = 24,
         temperature: float = 0.0,
         top_p: float = 0.9,
-        max_chars: int = 14,
+        max_chars: int | None = None,
     ) -> BackchannelResult:
         """Sample one contextual backchannel inside the live listening span, then restore it exactly."""
         if self.playing or not self.engine.in_audio_span:

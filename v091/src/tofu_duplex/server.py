@@ -545,7 +545,7 @@ class DuplexRuntime:
         backchannel_phrases: tuple[str, ...] = DEFAULT_BACKCHANNEL_PHRASES,
         backchannel_wav_dir: str | Path | None = None,
         backchannel_mode: str = "dynamic",
-        backchannel_max_tokens: int = 16,
+        backchannel_max_tokens: int = 24,
         proactive_cfg: ProactiveConfig | None = None,
     ) -> None:
         if backchannel_mode not in ("dynamic", "static"):
@@ -681,7 +681,7 @@ def create_app(
     backchannel_phrases: tuple[str, ...] = DEFAULT_BACKCHANNEL_PHRASES,
     backchannel_wav_dir: str | Path | None = None,
     backchannel_mode: str = "dynamic",
-    backchannel_max_tokens: int = 16,
+    backchannel_max_tokens: int = 24,
     proactive_cfg: ProactiveConfig | None = None,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
@@ -1388,12 +1388,10 @@ def create_app(
                         and (not probe_res.muted)
                         and (not probe_res.dropped_idle)
                     ):
-                        phrases = runtime.backchannel_phrases or ("うん",)
-                        static_index = bc_idx % len(phrases)
-                        phrase = phrases[static_index]
-                        audio_url = f"/v1/backchannel/{wav_files[bc_idx % len(wav_files)]}" if wav_files else None
+                        phrase = ""
+                        audio_url: str | None = None
                         dynamic = False
-                        latency_ms = None
+                        latency_ms: float | None = None
 
                         if runtime.backchannel_mode == "dynamic":
                             def _gen_bc() -> Any:
@@ -1416,29 +1414,33 @@ def create_app(
                                 phrase = generated
                                 dynamic = True
                                 latency_ms = getattr(gen_res, "latency_ms", None)
-                                audio_url = None
                                 recent_backchannels.append(phrase)
+                        else:
+                            phrases = runtime.backchannel_phrases or ("うん",)
+                            phrase = phrases[bc_idx % len(phrases)]
+                            audio_url = f"/v1/backchannel/{wav_files[bc_idx % len(wav_files)]}" if wav_files else None
+                            bc_idx += 1
 
-                        bc_idx += 1
-                        prob = round(float(probe_res.backchannel_prob), 4)
-                        if recorder:
-                            _log(
-                                "backchannel",
-                                text=phrase,
-                                prob=prob,
-                                dynamic=dynamic,
-                                latency_ms=latency_ms,
-                                audio_url=audio_url,
-                            )
-                        payload = {
-                            "type": "backchannel",
-                            "text": phrase,
-                            "prob": prob,
-                            "dynamic": dynamic,
-                            **({"latency_ms": latency_ms} if latency_ms is not None else {}),
-                            **({"audio_url": audio_url} if audio_url is not None else {}),
-                        }
-                        await _send_json(payload)
+                        if phrase:
+                            prob = round(float(probe_res.backchannel_prob), 4)
+                            if recorder:
+                                _log(
+                                    "backchannel",
+                                    text=phrase,
+                                    prob=prob,
+                                    dynamic=dynamic,
+                                    latency_ms=latency_ms,
+                                    audio_url=audio_url,
+                                )
+                            payload = {
+                                "type": "backchannel",
+                                "text": phrase,
+                                "prob": prob,
+                                "dynamic": dynamic,
+                                **({"latency_ms": latency_ms} if latency_ms is not None else {}),
+                                **({"audio_url": audio_url} if audio_url is not None else {}),
+                            }
+                            await _send_json(payload)
 
                     if is_playing and probe_res.decision == ACT_YIELD:
                         # The session keeps listening until `playback.stopped`; ask for the stop once.
@@ -1601,7 +1603,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default="dynamic",
         help="Generate context-aware backchannels from live audio KV (dynamic) or cycle fixed phrases (static).",
     )
-    p.add_argument("--backchannel-max-tokens", type=int, default=16)
+    p.add_argument("--backchannel-max-tokens", type=int, default=24)
     p.add_argument("--continuation", action=flag, default=True, help="Continue a reply cut off into silence.")
     p.add_argument("--continuation-silence", type=float, default=2.4, help="Silence seconds before judging a continuation.")
     p.add_argument("--continuation-threshold", type=float, default=0.05, help="YES probability needed for a continuation.")

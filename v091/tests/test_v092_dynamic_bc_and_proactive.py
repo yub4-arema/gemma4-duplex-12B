@@ -81,7 +81,10 @@ PARENT_WEIGHTS_SHA256 = "00af1f49b3181f339f83c7e3a39b99e9ade5e91a858a006d67e83a8
         ("やった。すごいね", "やった。"),
         ("まじで!ほんと", "まじで!"),
         ("「うん」。", "うん。"),
-        ("あ" * 14, "あ" * 14),  # boundary: exactly max_chars (14) is allowed
+        ("あ" * 20, "あ" * 20),  # no default max_chars cap
+        ("うんうん、スマートフォンですね。", "うんうん、スマートフォンですね。"),
+        ("えっ、30キロ地点ですか。", "えっ、30キロ地点ですか。"),
+        ("ん", "ん"),
     ],
 )
 def test_clean_accepts_and_normalises_safe_phrases(raw: str, expected: str) -> None:
@@ -106,10 +109,11 @@ def test_clean_accepts_and_normalises_safe_phrases(raw: str, expected: str) -> N
         "そうかな",
         "そうかしら",
         "そうですかね",
-        "行くんですか",
+        "何ですか",
+        "それだけですか",
+        "どうですか",
         "相槌指示です",
         "システム指示に従う",
-        "あ" * 17,  # over max_chars
     ],
 )
 def test_clean_rejects_questions_leakage_skip_and_overlength(raw: str) -> None:
@@ -119,7 +123,7 @@ def test_clean_rejects_questions_leakage_skip_and_overlength(raw: str) -> None:
 def test_clean_rejects_question_endings_even_after_a_terminator() -> None:
     # The first sentence is kept, and it is a question: the whole phrase must be rejected.
     assert clean_backchannel_phrase("そうかな。違う") == ""
-    assert clean_backchannel_phrase("ですか。はい") == ""
+    assert clean_backchannel_phrase("何ですか。はい") == ""
 
 
 def test_clean_custom_max_chars_is_respected() -> None:
@@ -148,16 +152,11 @@ def test_clean_keeps_distinct_phrases_when_recent_differs() -> None:
     )
 
 
-def test_clean_rejects_single_character_below_spec_minimum() -> None:
-    # Spec (BACKCHANNEL_INLINE_HINT): "2〜14文字". The filter currently accepts a 1-character phrase.
-    # Failing on purpose: an unmasked gap between the prompt contract and the filter.
-    assert clean_backchannel_phrase("ん") == ""
-
-
-def test_clean_rejects_fifteen_characters_above_spec_maximum() -> None:
-    # Spec says 2〜14文字, but the default max_chars (16, also used by generate_live_backchannel) accepts 15-16.
-    # Failing on purpose, same contract gap as the minimum above.
-    assert clean_backchannel_phrase("あ" * 15) == ""
+def test_clean_allows_single_char_and_long_phrases_by_default() -> None:
+    assert clean_backchannel_phrase("ん") == "ん"
+    assert clean_backchannel_phrase("あ" * 24) == "あ" * 24
+    assert clean_backchannel_phrase("ん", min_chars=2) == ""
+    assert clean_backchannel_phrase("あ" * 15, max_chars=14) == ""
 
 
 def test_inline_hint_without_recent_is_the_base_hint() -> None:
@@ -626,24 +625,17 @@ def test_dynamic_backchannel_emits_context_phrase_without_audio_and_feeds_recent
 
 
 @pytest.mark.parametrize("scripted", ["何ですか？", "[skip]", ""], ids=["question", "skip", "empty"])
-def test_dynamic_rejected_or_empty_generation_falls_back_to_static_phrase(tmp_path: Path, bc_spy, scripted: str) -> None:
-    app, client, engine = _app(tmp_path, name="fallback")
+def test_dynamic_rejected_or_empty_generation_skips_without_static_fallback(tmp_path: Path, bc_spy, scripted: str) -> None:
+    app, client, engine = _app(tmp_path, name="skip-no-fallback")
     with client, client.websocket_connect("/v1/duplex") as ws:
         _start(ws)
         _say_fresh(engine, scripted or None)
-        dec, bc = _tick_next(ws, _listen_chunk())
-        assert bc["type"] == "backchannel"
-        assert bc["text"] == "うん"
-        assert bc["dynamic"] is False
-        assert "audio_url" not in bc
-        assert "latency_ms" not in bc
-
-        for _ in range(12):
-            _say_fresh(engine, None)
-            _dec, nxt = _tick_next(ws, _listen_chunk())
-            if nxt is not None:
-                assert nxt["dynamic"] is False
-                break
+        ws.send_bytes(_listen_chunk())
+        seen: list[dict] = []
+        dec = _until(ws, "decision", seen)
+        assert dec["backchannel"] is True
+        # No pre-canned static fallback may follow; next tick's decision arrives directly.
+        _assert_no_backchannel_before(ws, _listen_chunk(), seen)
         assert bc_spy.calls[-1]["recent"] == (), "rejected text must not be recorded as recent"
 
 
@@ -776,7 +768,7 @@ def test_cli_flags_parse_and_wire_into_configs() -> None:
     base = ["--model", "m.gguf", "--mmproj", "p.gguf"]
     default = parse_args(base)
     assert default.backchannel_mode == "dynamic"
-    assert default.backchannel_max_tokens == 16
+    assert default.backchannel_max_tokens == 24
     assert default.max_consecutive_initiatives == 1
 
     custom = parse_args(

@@ -15,17 +15,19 @@ CONTINUATION_GEN_INSTRUCTION = "[システム指示] 直前のあなたの発話
 INITIATIVE_GEN_INSTRUCTION = "[システム指示] 直前の会話のあと数秒の沈黙があります。直前の問いや未解決の話題を具体的に拾い、相手が答えやすい短い一言か軽いヒントを1文だけ自然な話し言葉で述べてください。汎用的な呼びかけや同じ質問の言い換え、会話にない新事実の創作は避けてください。"
 BACKCHANNEL_INLINE_HINT = (
     "\n[相槌指示: 相手はまだ話の途中です。直前に相手が話した内容を理解したことを示す、"
-    "2〜14文字の自然な理解相槌を1フレーズだけ出力してください。"
-    "ペルソナらしい自然な口調にし、話題がはっきり聞き取れたときだけ話題語を1つ添え、"
-    "不確かなときは「うんうん」「なるほど」など短い頷きにしてください。"
-    "疑問形・質問・アドバイス・長い返答は禁止です。]"
+    "短く自然な理解相槌や共感を1フレーズだけ出力してください。"
+    "ペルソナらしい自然な口調にし、話題がまだはっきりしないときは短い頷きだけにしてください。"
+    "質問・アドバイス・長い返答は禁止です。]"
 )
 
 _BACKCHANNEL_AVATAR_TAG_RE = re.compile(r"\[(?:motion|expr):[^\]\r\n]*\]|\[skip\]")
 _BACKCHANNEL_EDGE_CHARS = " \t\r\n「」『』\"'（）()"
 _BACKCHANNEL_EDGE_PUNCTUATION = "、,，…・~〜:：;；.．"
 _BACKCHANNEL_SENTENCE_TERMINATORS = "。！？!?"
-_BACKCHANNEL_QUESTION_ENDINGS = ("ですか", "ますか", "でしょうか", "かな", "かしら", "ですかね")
+_BACKCHANNEL_QUESTION_ENDINGS = ("でしょうか", "かな", "かしら", "ですかね", "ますか")
+_BACKCHANNEL_INTERROGATIVE_RE = re.compile(
+    r"(?:何|なに|なん|どう|どこ|いつ|誰|だれ|なぜ|どうして|どれ|いくつ|いくら|それだけ)(?:です|なんです)?か$"
+)
 _BACKCHANNEL_LEADING_FILLERS = ("なるほど", "うんうん", "ええっ", "ええ", "わあ", "へえ", "ああ", "おお", "うん")
 
 
@@ -78,8 +80,8 @@ def _strip_backchannel_edges(text: str) -> str:
 def clean_backchannel_phrase(
     raw: str,
     *,
-    min_chars: int = 2,
-    max_chars: int = 14,
+    min_chars: int = 1,
+    max_chars: int | None = None,
     recent_phrases: Sequence[str] = (),
 ) -> str:
     """Reduce sampled text to one safe spoken backchannel phrase, or reject it as empty."""
@@ -112,9 +114,10 @@ def clean_backchannel_phrase(
         or "?" in text
         or "？" in text
         or body.endswith(_BACKCHANNEL_QUESTION_ENDINGS)
+        or bool(_BACKCHANNEL_INTERROGATIVE_RE.search(body))
         or "相槌指示" in text
         or "システム指示" in text
-        or len(text) > max_chars
+        or (max_chars is not None and len(text) > max_chars)
     ):
         return ""
     normalized = _normalize_backchannel_text(text)
