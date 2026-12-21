@@ -1,0 +1,7 @@
+{"id": "yield_u2", "reason": "playing_barge_in", "mic_sha256": "6a7874f1d3c8be4ecd531530dcb89b0ce155de02f4898b2da932f8489b0fe4ec", "yield_wav_s": 23.677, "answers_s": [4.3, 4.5], "onset_wav_s": 22.08, "needs_human": false}
+{"id": "yield_u3", "reason": "playing_barge_in", "mic_sha256": "6a7874f1d3c8be4ecd531530dcb89b0ce155de02f4898b2da932f8489b0fe4ec", "yield_wav_s": 34.248, "answers_s": [2.2, 2.2], "onset_wav_s": 30.45, "needs_human": false}
+{"id": "yield_u4", "reason": "playing_barge_in", "mic_sha256": "6a7874f1d3c8be4ecd531530dcb89b0ce155de02f4898b2da932f8489b0fe4ec", "yield_wav_s": 44.327, "answers_s": [4.3, 4.2], "onset_wav_s": 42.58, "needs_human": false}
+{"id": "yield_u5", "reason": "playing_barge_in", "mic_sha256": "6a7874f1d3c8be4ecd531530dcb89b0ce155de02f4898b2da932f8489b0fe4ec", "yield_wav_s": 51.049, "answers_s": [4.7, 4.5], "onset_wav_s": 49.65, "needs_human": false}
+{"id": "yield_u6", "reason": "playing_barge_in", "mic_sha256": "6a7874f1d3c8be4ecd531530dcb89b0ce155de02f4898b2da932f8489b0fe4ec", "yield_wav_s": 57.516, "answers_s": [4.6, 4.9], "onset_wav_s": 56.27, "needs_human": false}
+{"id": "yield_u9", "reason": "playing_barge_in", "mic_sha256": "6a7874f1d3c8be4ecd531530dcb89b0ce155de02f4898b2da932f8489b0fe4ec", "yield_wav_s": 100.717, "answers_s": [4.2, 4.3], "onset_wav_s": 98.97, "needs_human": false}
+{"id": "yield_u10", "reason": "in_gen_barge_in", "mic_sha256": "6a7874f1d3c8be4ecd531530dcb89b0ce155de02f4898b2da932f8489b0fe4ec", "yield_wav_s": 106.719, "answers_s": [6.6, 6.5], "onset_wav_s": 99.27, "needs_human": false}

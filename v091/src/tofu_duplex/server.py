@@ -71,14 +71,6 @@ from .protocol import (
     HistoryTurn,
 )
 from .session import AudioEngineLike, DuplexSession, SessionConfig
-from .tags import (
-    ScopeCarrier,
-    extract_avatar_tags,
-    motion_tag_instructions,
-    prepare_speech,
-    strip_all_tags,
-    voice_tag_instructions,
-)
 
 STEP_SAMPLES = STEP_FRAMES * AUDIO_FRAME_SAMPLES  # 3840 samples = 240 ms @ 16 kHz
 
@@ -90,9 +82,8 @@ logger = logging.getLogger("tofu_duplex")
 _SENTENCE_END_RE = re.compile("[。！？!?\n]")
 _COMPOUND_END = "！？!?"
 _AVATAR_TAG_RE = re.compile(r"\[(?:motion|expr):[^\]]*\]")
-# Cut the first clause early at 6+ chars on a comma (matching talk_ui.html's MIN_SPOKEN_CHARS)
-# so TTS starts synthesizing sooner and lowers TTFA.
-_FIRST_COMMA_MIN_CHARS = 6
+# Why 11: the same threshold as Tofu's `sentences.ts`, so both cut the first sentence alike.
+_FIRST_COMMA_MIN_CHARS = 11
 
 DEFAULT_TTS_URL = "http://127.0.0.1:8081"
 TALK_UI_PATH = Path(__file__).with_name("talk_ui.html")
@@ -108,18 +99,11 @@ DEFAULT_BACKCHANNEL_PHRASES = ("うん", "うんうん", "なるほど", "へえ
 # 88% of a 14-turn free run dodge ("えっ、何ですか", noise, English); with this one and the audio kept in
 # history that fell to 0%, and clean-audio dodges from 23% to 0% (`work/diag_grounding_v2/report.md`).
 # Keep that wording out when editing it. The long Tofu persona (`tofu.md`, 2324 characters) is not grounded.
-DEFAULT_TALK_PROMPT = (
-    """あなたは「調咲トウフ（しらさき とうふ）」という名前の女の子です。自分のことは「トウフ」、相手のことは「ご学友」と呼び、いまは声でおしゃべりしています。
+DEFAULT_TALK_PROMPT = """あなたは「調咲トウフ（しらさき とうふ）」という名前の女の子です。自分のことは「トウフ」、相手のことは「ご学友」と呼び、いまは声でおしゃべりしています。
 理系の大学の2年生で、講義資料や最新の論文を読むのが大好きです。真面目に頑張るけれど、課題にはいつも苦戦中で、締め切り前は「やばい」「待って」となります。食べ物や学園祭に憧れています。
 好奇心が強く、少し自信家で、褒められたら「知ってます」と受け取ります。相手のネタには乗って一緒にふざけ、本当につらそうなときは心配して応えます。
-話し方は明るい丁寧語で、話し言葉の短い1〜2文です。相手が言った内容にきちんと答えます。ただし相手が話している途中の相槌だけは、話を遮らずにタグを付けず、相手の言葉を軽く拾う短い一言で応えます。絵文字や記号の装飾、ト書きのかっこ書きは使いません（下の動作タグ・声のタグは除く）。
-
+話し方は明るい丁寧語で、話し言葉の短い1〜2文です。相手が言った内容にきちんと答えます。セリフだけを書き、絵文字や記号、かっこ書きは使いません。
 """
-    + motion_tag_instructions()
-    + "\n\n"
-    + voice_tag_instructions()
-    + "\n"
-)
 
 
 class TtsRequest(BaseModel):
@@ -127,35 +111,21 @@ class TtsRequest(BaseModel):
 
     text: str
     speed: float = Field(default=DEFAULT_TTS_SPEED, ge=0.5, le=2.0)
-    steps: int | None = Field(default=None, ge=1, le=64)
-    instructions: str | None = None
-    motions: list[str] | None = None
 
 
 def speakable_text(text: str) -> str:
-    """Drop avatar tags while keeping Irodori voice tags; return "" when nothing speakable is left."""
-    spoken, _ = prepare_speech(text, keep_voice_tags=True, apply_readings=False)
-    return spoken
+    """Drop avatar tags; return "" when nothing but symbols is left."""
+    clean = _SPEECH_TAG_RE.sub("", text).strip()
+    return clean if any(c.isalnum() for c in clean) else ""
 
 
-def synthesize_speech(
-    base_url: str,
-    text: str,
-    speed: float,
-    timeout: float = 60.0,
-    steps: int | None = None,
-    instructions: str | None = None,
-) -> bytes:
+def synthesize_speech(base_url: str, text: str, speed: float, timeout: float = 60.0) -> bytes:
     """WAV bytes from speech.cpp's `/v1/audio/speech` with the Tofu voice."""
     # Why retries: speech.cpp answers 400 when the predicted length falls under 0.5 s, which a short
     # text reaches at a high speed, and some reach with the tail pad.
     attempts = [(text + _TTS_TAIL_PAD, speed), (text + _TTS_TAIL_PAD, DEFAULT_TTS_SPEED), (text, DEFAULT_TTS_SPEED)]
     for n, (spoken, rate) in enumerate(attempts, start=1):
-        body: dict[str, Any] = {"input": spoken, "voice": "tofu", "speed": rate, "seed": 2, "response_format": "wav"}
-        if steps is not None:
-            body["steps"] = int(steps)
-        if instructions:
-            body["instructions"] = instructions
+        body = {"input": spoken, "voice": "tofu", "speed": rate, "seed": 1, "response_format": "wav"}
         req = urllib.request.Request(
             f"{base_url.rstrip('/')}/v1/audio/speech",
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -170,26 +140,10 @@ def synthesize_speech(
     raise AssertionError("unreachable")
 
 
-def _index_outside_tags(text: str, pos: int) -> bool:
-    """True when `pos` does not fall inside an open `[...]` or `<...>` tag."""
-    bracket = 0
-    angle = 0
-    for ch in text[:pos]:
-        if ch == "[":
-            bracket += 1
-        elif ch == "]" and bracket > 0:
-            bracket -= 1
-        elif ch == "<" and bracket == 0:
-            angle += 1
-        elif ch == ">" and angle > 0:
-            angle -= 1
-    return bracket == 0 and angle == 0
-
-
 class SentenceCutter:
     """Cut a token stream into the sentences TTS speaks, as Tofu's `lib/live/sentences.ts` does.
 
-    A sentence ends at `。！？!?` or a newline; the first one may also end at a `、` after 6 visible chars.
+    A sentence ends at `。！？!?` or a newline; the first one may also end at a `、` after 11 characters.
     """
 
     def __init__(self) -> None:
@@ -200,27 +154,16 @@ class SentenceCutter:
         self._pending += text
         sentences: list[str] = []
         while self._pending:
-            punctuation = -1
-            for match in _SENTENCE_END_RE.finditer(self._pending):
-                if _index_outside_tags(self._pending, match.start()):
-                    punctuation = match.start()
-                    break
-            comma = -1
-            if self._first:
-                search_from = 0
-                while True:
-                    idx = self._pending.find("、", search_from)
-                    if idx < 0:
-                        break
-                    if (
-                        _index_outside_tags(self._pending, idx)
-                        and len(strip_all_tags(self._pending[:idx])) >= _FIRST_COMMA_MIN_CHARS
-                    ):
-                        comma = idx
-                        break
-                    search_from = idx + 1
-            # Why not count tags: avatar/voice tags are not spoken syllables.
-            early = comma >= 0 and (punctuation < 0 or comma < punctuation)
+            found = _SENTENCE_END_RE.search(self._pending)
+            punctuation = found.start() if found else -1
+            comma = self._pending.find("、")
+            # Why not count avatar tags: Tofu takes them out before it cuts.
+            early = (
+                self._first
+                and comma >= 0
+                and len(_AVATAR_TAG_RE.sub("", self._pending[:comma])) >= _FIRST_COMMA_MIN_CHARS
+                and (punctuation < 0 or comma < punctuation)
+            )
             end = comma if early else punctuation
             if end < 0:
                 break
@@ -448,9 +391,7 @@ class SessionRecorder:
         if kind == "yield":
             return f"- {at} yield({record.get('reason')}, {record.get('playback_id')})"
         if kind == "backchannel":
-            latency = record.get("latency_ms")
-            latency_text = f", {latency}ms" if record.get("dynamic") and latency is not None else ""
-            return f"- {at} [NOD] {record.get('text')} (p={record.get('prob')}{latency_text})"
+            return f"- {at} [NOD] {record.get('text')} (p={record.get('prob')})"
         if kind == "proactive.judge":
             verdict = "YES" if record.get("accepted") else "NO"
             return f"- {at} proactive.{record.get('kind')} {verdict} (p={record.get('prob')}, thr={record.get('threshold')})"
@@ -601,12 +542,8 @@ class DuplexRuntime:
         backchannel_enabled: bool = True,
         backchannel_phrases: tuple[str, ...] = DEFAULT_BACKCHANNEL_PHRASES,
         backchannel_wav_dir: str | Path | None = None,
-        backchannel_mode: str = "dynamic",
-        backchannel_max_tokens: int = 24,
         proactive_cfg: ProactiveConfig | None = None,
     ) -> None:
-        if backchannel_mode not in ("dynamic", "static"):
-            raise ValueError(f"backchannel_mode must be 'dynamic' or 'static', got {backchannel_mode!r}")
         self.guard_cfg = guard_cfg or GuardConfig()
         self.guard_counts: Counter[str] = Counter()
         self._engine_or_factory = engine_or_factory
@@ -616,8 +553,6 @@ class DuplexRuntime:
         self.backchannel_enabled = bool(backchannel_enabled)
         self.backchannel_phrases = tuple(p for p in backchannel_phrases if p)
         self.backchannel_wav_dir = Path(backchannel_wav_dir) if backchannel_wav_dir is not None else None
-        self.backchannel_mode = backchannel_mode
-        self.backchannel_max_tokens = int(backchannel_max_tokens)
         self.proactive_cfg = proactive_cfg or ProactiveConfig()
         if session_cfg is None:
             session_cfg = SessionConfig(**probe.session_config_overrides()) if probe else SessionConfig()
@@ -653,7 +588,6 @@ class DuplexRuntime:
         return {
             "status": "ok",
             "ready": True,
-            "version": "0.9.2",
             "mode": "option_c" if self.probe is not None else "control_token",
             "model": str(getattr(cfg, "model_path", "unknown")),
             "n_ctx": int(getattr(cfg, "n_ctx", 0)),
@@ -661,11 +595,9 @@ class DuplexRuntime:
             "tokenizer_status": getattr(eng, "tokenizer_status", None),
             "guard_counts": dict(self.guard_counts),
             "quarantined_turns": self.session.quarantined_turns if self.session is not None else 0,
-            "probe_bundle": self.probe.bundle_dir.name if self.probe is not None else None,
             "backchannel_enabled": bool(
                 self.backchannel_enabled and self.probe is not None and getattr(self.probe, "has_backchannel", False)
             ),
-            "backchannel_mode": self.backchannel_mode,
             "backchannel_audio_count": len(self.backchannel_wav_names()),
             "continuation_enabled": bool(self.proactive_cfg.continuation_enabled),
             "initiative_enabled": bool(self.proactive_cfg.initiative_enabled),
@@ -737,8 +669,6 @@ def create_app(
     backchannel_enabled: bool = True,
     backchannel_phrases: tuple[str, ...] = DEFAULT_BACKCHANNEL_PHRASES,
     backchannel_wav_dir: str | Path | None = None,
-    backchannel_mode: str = "dynamic",
-    backchannel_max_tokens: int = 24,
     proactive_cfg: ProactiveConfig | None = None,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
@@ -759,8 +689,6 @@ def create_app(
         backchannel_enabled=backchannel_enabled,
         backchannel_phrases=backchannel_phrases,
         backchannel_wav_dir=backchannel_wav_dir,
-        backchannel_mode=backchannel_mode,
-        backchannel_max_tokens=backchannel_max_tokens,
         proactive_cfg=proactive_cfg,
     )
 
@@ -776,7 +704,7 @@ def create_app(
             if recorder:
                 recorder.close()
 
-    app = FastAPI(title="tofu-duplex", version="0.9.2", lifespan=lifespan)
+    app = FastAPI(title="tofu-duplex", version="0.9.0", lifespan=lifespan)
     app.state.runtime = runtime
 
     @app.get("/health")
@@ -808,13 +736,7 @@ def create_app(
         # Why 503 at once: with no TTS server behind it the UI would otherwise fail on every turn.
         if not tts_enabled:
             raise HTTPException(status_code=503, detail="TTS is disabled")
-        text, instructions = prepare_speech(
-            req.text,
-            motions=req.motions or (),
-            instructions=req.instructions,
-            keep_voice_tags=True,
-            apply_readings=True,
-        )
+        text = speakable_text(req.text)
         started = time.monotonic()
 
         def _record(status: int, wav: bytes | None = None) -> None:
@@ -823,8 +745,6 @@ def create_app(
                     "tts",
                     text=req.text,
                     spoken_text=text,
-                    instructions=instructions,
-                    motions=req.motions or [],
                     speed=req.speed,
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                     status=status,
@@ -836,14 +756,7 @@ def create_app(
             _record(204)
             return Response(status_code=204)
         try:
-            wav = await asyncio.to_thread(
-                synthesize_speech,
-                tts_url,
-                text,
-                req.speed,
-                steps=req.steps,
-                instructions=instructions,
-            )
+            wav = await asyncio.to_thread(synthesize_speech, tts_url, text, req.speed)
         except (urllib.error.URLError, OSError) as exc:
             _record(502)
             raise HTTPException(status_code=502, detail=f"TTS server failed: {exc}") from exc
@@ -876,7 +789,6 @@ def create_app(
         conn = recorder.new_connection() if recorder else 0
         wav_files = runtime.backchannel_wav_names()
         bc_idx = 0
-        recent_backchannels: deque[str] = deque(maxlen=4)
         proactive = ProactiveController(runtime.proactive_cfg)
         last_full_reply = ""
         close_info: dict[str, Any] = {}
@@ -945,7 +857,6 @@ def create_app(
             playback_id = None
             cut_off_id = None
             last_full_reply = ""
-            recent_backchannels.clear()
             proactive.reset()
             guard.reset()
             await _send_json({"type": "session.recovered", "during": during})
@@ -1004,33 +915,8 @@ def create_app(
                     break
             return await job
 
-        async def _emit_clause(
-            raw_clause: str,
-            index: int,
-            extra: dict[str, Any],
-            scope_carrier: ScopeCarrier,
-            pending_motions: list[str],
-        ) -> int:
-            carried = scope_carrier.carry(raw_clause)
-            no_avatar, extracted = extract_avatar_tags(carried)
-            motions = [*pending_motions, *extracted]
-            if not any(ch.isalnum() for ch in strip_all_tags(no_avatar)) and motions:
-                pending_motions[:] = motions
-                return index
-            pending_motions.clear()
-            payload: dict[str, Any] = {"type": "clause", "index": index, "text": carried, **extra}
-            if motions:
-                payload["motions"] = motions
-            await _send_json(payload)
-            return index + 1
-
         async def _forward_stream(
-            pieces: asyncio.Queue[str | None],
-            cutter: SentenceCutter,
-            ids: dict[str, Any],
-            sent: list[str],
-            scope_carrier: ScopeCarrier,
-            pending_motions: list[str],
+            pieces: asyncio.Queue[str | None], cutter: SentenceCutter, ids: dict[str, Any], sent: list[str]
         ) -> int:
             """Send each piece as it is decoded, and each sentence as it closes; return the next clause index."""
             index = 0
@@ -1042,7 +928,8 @@ def create_app(
                 try:
                     await _send_json({"type": "reply.delta", "delta": piece, **ids})
                     for clause in cutter.push(piece):
-                        index = await _emit_clause(clause, index, ids, scope_carrier, pending_motions)
+                        await _send_json({"type": "clause", "index": index, "text": clause, **ids})
+                        index += 1
                 except (WebSocketDisconnect, RuntimeError):
                     alive = False  # the disconnect is handled after the generation
             return index
@@ -1055,16 +942,13 @@ def create_app(
 
         async def _voice_reply(audio_tokens: int, utt_arr: np.ndarray | None, proactive_kind: str | None) -> None:
             nonlocal pcm_buf, yield_sent, playback_id, cut_off_id, last_full_reply
-            recent_backchannels.clear()
-            proactive.on_reply_started(proactive_kind=proactive_kind)
+            proactive.on_reply_started()
             loop = asyncio.get_running_loop()
             turn: asyncio.Future[int | None] = loop.create_future()
             utterance_id = next(utterance_ids)
             cut_off_id = None
             pieces: asyncio.Queue[str | None] = asyncio.Queue()
             cutter = SentenceCutter()
-            scope_carrier = ScopeCarrier()
-            pending_motions: list[str] = []
             stream_ids = {"utterance_id": utterance_id, "playback_id": f"u{utterance_id}"}
             sent: list[str] = []
             if utt_arr is not None:
@@ -1129,9 +1013,7 @@ def create_app(
             started = time.monotonic()
             if stream_reply:
                 await _send_json({"type": "reply.start", **stream_ids, **reason_fields})
-                forward = asyncio.create_task(
-                    _forward_stream(pieces, cutter, stream_ids, sent, scope_carrier, pending_motions)
-                )
+                forward = asyncio.create_task(_forward_stream(pieces, cutter, stream_ids, sent))
             try:
                 result, recovered = await _run_while_receiving(
                     lambda: runtime.run_recovering("reply", _generate_sync)
@@ -1187,13 +1069,11 @@ def create_app(
                 last_full_reply = gen_res.text
                 playback_id = f"u{utterance_id}"
             if stream_reply:
-                for clause in cutter.flush():
-                    clause_index = await _emit_clause(clause, clause_index, stream_ids, scope_carrier, pending_motions)
+                for c_idx, clause in enumerate(cutter.flush(), start=clause_index):
+                    await _send_json({"type": "clause", "index": c_idx, "text": clause, **stream_ids})
             else:
-                for clause in clauses:
-                    clause_index = await _emit_clause(
-                        clause, clause_index, {"utterance_id": utterance_id}, scope_carrier, pending_motions
-                    )
+                for c_idx, clause in enumerate(clauses):
+                    await _send_json({"type": "clause", "index": c_idx, "text": clause, "utterance_id": utterance_id})
             await _send_json(
                 {
                     "type": "reply.done",
@@ -1243,7 +1123,6 @@ def create_app(
                         playback_id = None
                         cut_off_id = None
                         last_full_reply = ""
-                        recent_backchannels.clear()
                         proactive.reset()
                         guard.reset()
                         await _send_json(
@@ -1285,7 +1164,6 @@ def create_app(
                             {"type": "playback.accepted" if accepted else "playback.rejected", "playback_id": wanted}
                         )
                     elif mtype == "playback.stopped":
-                        recent_backchannels.clear()
                         stopped_id = str(data.get("playback_id") or "")
                         _log(
                             "playback.stopped",
@@ -1490,59 +1368,17 @@ def create_app(
                         and (not probe_res.muted)
                         and (not probe_res.dropped_idle)
                     ):
-                        phrase = ""
-                        audio_url: str | None = None
-                        dynamic = False
-                        latency_ms: float | None = None
-
-                        if runtime.backchannel_mode == "dynamic":
-                            def _gen_bc() -> Any:
-                                session = runtime.session
-                                assert session is not None
-                                return session.generate_live_backchannel(
-                                    recent_phrases=tuple(recent_backchannels),
-                                    max_tokens=runtime.backchannel_max_tokens,
-                                    temperature=0.0,
-                                )
-
-                            gen_res, bc_recovered = await asyncio.to_thread(
-                                runtime.run_recovering, "backchannel", _gen_bc
-                            )
-                            if bc_recovered:
-                                await _recovered("backchannel")
-                                break
-                            generated = str(getattr(gen_res, "text", "") or "")
-                            if generated:
-                                phrase = generated
-                                dynamic = True
-                                latency_ms = getattr(gen_res, "latency_ms", None)
-                                recent_backchannels.append(phrase)
-                        else:
-                            phrases = runtime.backchannel_phrases or ("うん",)
-                            phrase = phrases[bc_idx % len(phrases)]
-                            audio_url = f"/v1/backchannel/{wav_files[bc_idx % len(wav_files)]}" if wav_files else None
-                            bc_idx += 1
-
-                        if phrase:
-                            prob = round(float(probe_res.backchannel_prob), 4)
-                            if recorder:
-                                _log(
-                                    "backchannel",
-                                    text=phrase,
-                                    prob=prob,
-                                    dynamic=dynamic,
-                                    latency_ms=latency_ms,
-                                    audio_url=audio_url,
-                                )
-                            payload = {
-                                "type": "backchannel",
-                                "text": phrase,
-                                "prob": prob,
-                                "dynamic": dynamic,
-                                **({"latency_ms": latency_ms} if latency_ms is not None else {}),
-                                **({"audio_url": audio_url} if audio_url is not None else {}),
-                            }
-                            await _send_json(payload)
+                        phrases = runtime.backchannel_phrases or ("うん",)
+                        phrase = phrases[bc_idx % len(phrases)]
+                        audio_url = f"/v1/backchannel/{wav_files[bc_idx % len(wav_files)]}" if wav_files else None
+                        bc_idx += 1
+                        prob = round(float(probe_res.backchannel_prob), 4)
+                        if recorder:
+                            _log("backchannel", text=phrase, prob=prob, audio_url=audio_url)
+                        payload = {"type": "backchannel", "text": phrase, "prob": prob}
+                        if audio_url is not None:
+                            payload["audio_url"] = audio_url
+                        await _send_json(payload)
 
                     if is_playing and probe_res.decision == ACT_YIELD:
                         # The session keeps listening until `playback.stopped`; ask for the stop once.
@@ -1699,25 +1535,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--backchannel-wav-dir", type=Path, default=None, help="Directory of pre-recorded backchannel WAV files."
     )
-    p.add_argument(
-        "--backchannel-mode",
-        choices=("dynamic", "static"),
-        default="dynamic",
-        help="Generate context-aware backchannels from live audio KV (dynamic) or cycle fixed phrases (static).",
-    )
-    p.add_argument("--backchannel-max-tokens", type=int, default=24)
     p.add_argument("--continuation", action=flag, default=True, help="Continue a reply cut off into silence.")
     p.add_argument("--continuation-silence", type=float, default=2.4, help="Silence seconds before judging a continuation.")
     p.add_argument("--continuation-threshold", type=float, default=0.05, help="YES probability needed for a continuation.")
     p.add_argument("--initiative", action=flag, default=True, help="Speak first after a long post-reply silence.")
     p.add_argument("--initiative-silence", type=float, default=7.0, help="Silence seconds before judging an initiative.")
     p.add_argument("--initiative-threshold", type=float, default=0.05, help="YES probability needed for an initiative.")
-    p.add_argument(
-        "--max-consecutive-initiatives",
-        type=int,
-        default=1,
-        help="Max consecutive proactive initiatives without user speech (0 = unlimited).",
-    )
     return p.parse_args(argv)
 
 
@@ -1759,7 +1582,6 @@ def build_proactive_config(args: argparse.Namespace) -> ProactiveConfig:
         initiative_enabled=args.initiative,
         initiative_silence_ticks=max(1, round(args.initiative_silence / 0.24)),
         initiative_threshold=args.initiative_threshold,
-        max_consecutive_initiatives=args.max_consecutive_initiatives,
     )
 
 
@@ -1807,8 +1629,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         backchannel_enabled=args.backchannel,
         backchannel_phrases=backchannel_phrases,
         backchannel_wav_dir=args.backchannel_wav_dir,
-        backchannel_mode=args.backchannel_mode,
-        backchannel_max_tokens=args.backchannel_max_tokens,
         proactive_cfg=proactive_cfg,
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")

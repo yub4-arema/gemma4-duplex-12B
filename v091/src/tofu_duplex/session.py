@@ -6,13 +6,11 @@ from dataclasses import dataclass, field, replace
 import difflib
 import math
 import re
-import time
 from typing import Any, Callable, Protocol, Sequence
 
 import numpy as np
 
 from . import audio_dsp as dsp
-from .proactive import build_backchannel_inline_hint, clean_backchannel_phrase
 from .probe import LISTENING, PLAYING, OptionCProbe
 from .protocol import (
     ACT_IDLE,
@@ -24,8 +22,6 @@ from .protocol import (
     AUDIO_PAD_ID,
     BOA_ID,
     BOS_ID,
-    CHANNEL_END,
-    CHANNEL_START,
     EOA_ID,
     EVT_LISTENING,
     EVT_PLAYING,
@@ -116,7 +112,6 @@ class SessionConfig:
     speak_confirm_ticks: int = 1
     yield_confirm_ticks: int = 1
     backchannel_threshold: float = 0.50
-    backchannel_release_threshold: float | None = None
     backchannel_ema_alpha: float = 0.85
     backchannel_min_speech_ticks: int = 5
     backchannel_cooldown_ticks: int = 12
@@ -150,14 +145,6 @@ class GenerateResult:
     interrupted: bool = False
     carryover_pcm: np.ndarray | None = None
     stopped_reason: str = "eog"
-
-
-@dataclass
-class BackchannelResult:
-    text: str
-    raw_text: str
-    latency_ms: float
-    dynamic: bool = True
 
 
 @dataclass
@@ -466,7 +453,6 @@ class DuplexSession:
         self._bc_speech_ticks: int = 0
         self._bc_cooldown_remaining: int = 0
         self._bc_streak: int = 0
-        self._bc_armed: bool = True
 
     def _open_span(self, evt_id: int, prefix_in_kv: bool = False) -> None:
         self._reset_backchannel_state()
@@ -929,14 +915,10 @@ class DuplexSession:
                 self._bc_speech_ticks += 1
                 if self._bc_cooldown_remaining > 0:
                     self._bc_cooldown_remaining -= 1
-                rel = self.cfg.backchannel_release_threshold
-                if rel is not None and not self._bc_armed and prob < float(rel):
-                    self._bc_armed = True
                 candidate = (
                     self.speech_seen_in_span
                     and self._bc_speech_ticks >= max(1, int(self.cfg.backchannel_min_speech_ticks))
                     and self._bc_cooldown_remaining == 0
-                    and (rel is None or self._bc_armed)
                     and prob >= float(self.cfg.backchannel_threshold)
                 )
                 if candidate:
@@ -947,8 +929,6 @@ class DuplexSession:
                     bc_fire = True
                     self._bc_cooldown_remaining = max(1, int(self.cfg.backchannel_cooldown_ticks))
                     self._bc_streak = 0
-                    if rel is not None:
-                        self._bc_armed = False
             return ProbeResult(
                 dec,
                 raw_dec,
@@ -1339,7 +1319,7 @@ class DuplexSession:
         listen_onset = self._listen_onset_streak
         speak_streak = self._speak_streak
         speak_held = self._speak_held
-        bc_state = (self._bc_prob_ema, self._bc_speech_ticks, self._bc_cooldown_remaining, self._bc_streak, self._bc_armed)
+        bc_state = (self._bc_prob_ema, self._bc_speech_ticks, self._bc_cooldown_remaining, self._bc_streak)
         try:
             sys_ids = [
                 BOS_ID,
@@ -1378,102 +1358,7 @@ class DuplexSession:
                 self._bc_speech_ticks,
                 self._bc_cooldown_remaining,
                 self._bc_streak,
-                self._bc_armed,
             ) = bc_state
-
-    def generate_live_backchannel(
-        self,
-        *,
-        instruction_text: str | None = None,
-        recent_phrases: Sequence[str] = (),
-        max_tokens: int = 24,
-        temperature: float = 0.0,
-        top_p: float = 0.9,
-        max_chars: int | None = None,
-    ) -> BackchannelResult:
-        """Sample one contextual backchannel inside the live listening span, then restore it exactly."""
-        if self.playing or not self.engine.in_audio_span:
-            raise RuntimeError("Audio span must be open in LISTENING state")
-
-        t0 = time.perf_counter()
-        saved_pos = self.engine.checkpoint()
-        saved_kv_len = len(self._kv_tokens)
-        saved_audio_tokens = self.engine.audio_span_tokens
-        saved_audio_pos = self._audio_pos
-        set_embeddings = getattr(self.engine, "set_embeddings", None) if self.probe is not None else None
-        pieces: list[str] = []
-        prior_tokens: list[int] = []
-        for phrase in recent_phrases[-3:]:
-            clean_prior = phrase.strip().rstrip("。！？!?")
-            if clean_prior:
-                prior_tokens.extend(self.prompt.tokenize_plain(clean_prior))
-        try:
-            if set_embeddings is not None:
-                set_embeddings(False)
-            hint = instruction_text if instruction_text is not None else build_backchannel_inline_hint(recent_phrases)
-            if self.probe is not None:
-                tail = [
-                    *self.prompt.tokenize_plain(hint),
-                    TURN_END,
-                    *self.prompt.nl_ids,
-                    TURN_START,
-                    *self.prompt.model_nl_ids,
-                    CHANNEL_START,
-                    *self.prompt.thought_nl_ids,
-                    CHANNEL_END,
-                ]
-            else:
-                tail = [
-                    *self.prompt.tokenize_plain(hint),
-                    TURN_END,
-                    *self.prompt.nl_ids,
-                    TURN_START,
-                    *self.prompt.model_nl_ids,
-                    ACT_SPEAK,
-                ]
-            self._close_span_with_tail(tail, compute_last_logits=True)
-
-            gen_tokens: list[int] = []
-            bc_repeat_penalty = 1.25 if prior_tokens else 1.1
-            bc_presence_penalty = 0.4 if prior_tokens else 0.0
-            for _ in range(max(0, int(max_tokens))):
-                tok = _sample_reply_token(
-                    self.engine.get_last_logits(),
-                    forbidden_ids=self.forbidden_ids,
-                    recent_token_ids=prior_tokens + gen_tokens if prior_tokens else gen_tokens,
-                    temperature=temperature,
-                    top_p=top_p,
-                    repeat_penalty=bc_repeat_penalty,
-                    repeat_last_n=48,
-                    rng=self._rng,
-                    presence_penalty=bc_presence_penalty,
-                )
-                if tok == TURN_END or self.engine.is_eog(tok):
-                    break
-                piece = self.engine.token_to_piece(tok, special=False)
-                pieces.append(piece)
-                gen_tokens.append(tok)
-                joined = "".join(pieces)
-                if "\n" in piece:
-                    break
-                if len(joined.strip()) >= 3 and any(ch in piece for ch in ("。", "！", "!", "？", "?")):
-                    break
-                self._decode_tokens([tok], compute_last_logits=True)
-        finally:
-            try:
-                self._rollback(saved_pos)
-                assert len(self._kv_tokens) == saved_kv_len
-                self.engine.in_audio_span = True
-                self.engine.audio_span_tokens = saved_audio_tokens
-                self._audio_pos = saved_audio_pos
-            finally:
-                if set_embeddings is not None:
-                    set_embeddings(True)
-
-        dt_ms = (time.perf_counter() - t0) * 1000.0
-        raw = "".join(pieces).strip()
-        cleaned = clean_backchannel_phrase(raw, max_chars=max_chars, recent_phrases=recent_phrases)
-        return BackchannelResult(text=cleaned, raw_text=raw, latency_ms=round(dt_ms, 1), dynamic=True)
 
     def generate_proactive_reply(
         self,
