@@ -4,13 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>tofu-duplex v0.9.2 — モデル解説</title>
-<meta name="description" content="学習していない Gemma 4 12B に、話すタイミングを読ませる。tofu-duplex v0.9.2 のインタラクティブ解説。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=LINE+Seed+JP:wght@400;700&display=swap" rel="stylesheet">
 <style>
 :root{
-  --ink:#111; --paper:#fff; --accent:#a60a0a;
+  --ink:#111;--paper:#fff;--accent:#a60a0a;
   --font:"LINE Seed JP",ui-sans-serif,system-ui,-apple-system,"Segoe UI","Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP","Meiryo",sans-serif;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   --i70:color-mix(in srgb,var(--ink) 70%,transparent);
@@ -20,725 +19,540 @@
   --i15:color-mix(in srgb,var(--ink) 15%,transparent);
   --i10:color-mix(in srgb,var(--ink) 10%,transparent);
   --i05:color-mix(in srgb,var(--ink) 5%,transparent);
-  --ease:cubic-bezier(.4,0,.2,1);
 }
 @media (prefers-color-scheme:dark){:root{--ink:#ececec;--paper:#121212;--accent:#e5736b;color-scheme:dark}}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-html{background:var(--paper);-webkit-text-size-adjust:100%;scroll-behavior:smooth}
-body{font-family:var(--font);color:var(--ink);background:var(--paper);font-size:16px;line-height:1.5;min-height:100svh;overflow-x:clip}
+html{background:var(--paper);scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{font-family:var(--font);color:var(--ink);background:var(--paper);font-size:16px;line-height:1.5;overflow-x:clip}
 ::selection{background:color-mix(in srgb,var(--accent) 20%,transparent)}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:inherit}
 a{color:inherit;text-decoration:none}
 ul,ol{list-style:none}
-:focus-visible{outline:2px solid var(--i60);outline-offset:3px;border-radius:2px}
-.wrap{max-width:760px;margin-inline:auto;padding-inline:clamp(1.25rem,4vw,2.5rem)}
+.wrap{max-width:820px;margin-inline:auto;padding-inline:clamp(1.25rem,4vw,2.5rem)}
 
-/* header */
+/* header: 目次だけ */
 .top{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--paper) 92%,transparent);backdrop-filter:blur(6px);border-bottom:1px solid var(--i10)}
-.top .wrap{display:flex;align-items:center;justify-content:space-between;gap:1.5rem;height:3.25rem}
-.brand{font-weight:700;font-size:.875rem;white-space:nowrap}
-.brand span{font-weight:400;color:var(--i60);margin-left:.5em}
-nav{display:flex;gap:1.1rem;overflow-x:auto;scrollbar-width:none;margin-right:-.25rem}
-nav::-webkit-scrollbar{display:none}
-nav button{font-size:.875rem;color:var(--i60);white-space:nowrap;padding:.25rem 0;transition:color .15s var(--ease)}
-nav button:hover{color:var(--ink)}
-nav button[aria-current="page"]{color:var(--ink);font-weight:700}
+.top .wrap{display:flex;gap:1.1rem;align-items:center;height:3rem;overflow-x:auto;scrollbar-width:none}
+.top .wrap::-webkit-scrollbar{display:none}
+.top b{font-size:.875rem;white-space:nowrap;margin-right:.5rem}
+.top a{font-size:.8125rem;color:var(--i60);white-space:nowrap;transition:color .15s}
+.top a:hover{color:var(--ink);text-decoration:underline;text-underline-offset:4px}
 
-/* chapter */
-main{padding-block:clamp(2.5rem,7vw,4.5rem) 3rem}
-.ch{display:none}
-.ch.on{display:block;animation:in .2s var(--ease)}
-@keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-.no{font-size:.8125rem;color:var(--i45);font-variant-numeric:tabular-nums;letter-spacing:.04em}
-h1{font-size:clamp(1.75rem,4.6vw,2.5rem);font-weight:700;line-height:1.4;margin-top:.5rem;text-wrap:balance;word-break:auto-phrase;overflow-wrap:anywhere}
-.lead{word-break:auto-phrase;margin-top:1.25rem;font-size:1.05rem;line-height:1.95;color:var(--i70);text-wrap:pretty}
-.lead b,p b{color:var(--ink);font-weight:700}
-.stage{margin-top:clamp(2rem,5vw,3rem)}
-p{line-height:1.85;color:var(--i70);font-size:1rem}
-p+p{margin-top:1rem}
-small,.note{font-size:.8125rem;color:var(--i60);line-height:1.7}
-code{font-family:var(--mono);font-size:.88em;background:var(--i05);padding:.1em .4em;border-radius:.25rem}
-
-/* terms */
-dfn{font-style:normal;text-decoration:underline dotted var(--i45);text-underline-offset:4px;cursor:help;transition:text-decoration-color .15s var(--ease)}
-dfn:hover,dfn[aria-expanded="true"]{text-decoration-color:var(--ink);text-decoration-style:solid}
-#pop{position:fixed;left:50%;bottom:1rem;z-index:30;width:min(34rem,calc(100vw - 1.5rem));transform:translate(-50%,12px);opacity:0;pointer-events:none;background:var(--paper);border:1px solid var(--i15);border-radius:1rem;padding:1.1rem 1.25rem 1.2rem;box-shadow:0 8px 32px color-mix(in srgb,var(--ink) 12%,transparent);transition:opacity .15s var(--ease),transform .15s var(--ease)}
-#pop.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
-#pop h4{font-size:.95rem;font-weight:700;padding-right:2rem}
-#pop .l{margin-top:.75rem;font-size:.75rem;color:var(--i45);letter-spacing:.04em}
-#pop p{font-size:.9rem;line-height:1.8;margin-top:.15rem}
-#pop .x{position:absolute;top:.6rem;right:.8rem;font-size:1.25rem;line-height:1;color:var(--i60);padding:.25rem .4rem}
-#pop .x:hover{color:var(--ink)}
-
-/* generic selectable list */
-.rows{border-top:1px solid var(--i10)}
-.row{display:grid;grid-template-columns:2.25rem 1fr auto;gap:.75rem;align-items:baseline;width:100%;padding:1rem 0;border-bottom:1px solid var(--i10);transition:opacity .15s var(--ease)}
-.row .n{font-size:.8125rem;color:var(--i45);font-variant-numeric:tabular-nums}
-.row .t{font-weight:700}
-.row .d{display:block;font-size:.875rem;color:var(--i60);margin-top:.15rem;font-weight:400}
-.row .a{color:var(--i30);transition:transform .15s var(--ease),color .15s var(--ease)}
-.row:hover .t{text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--i45)}
-.row:hover .a{color:var(--ink);transform:translateX(3px)}
-
-/* tabs */
-.tabs{display:flex;gap:1.5rem;border-bottom:1px solid var(--i10);margin-bottom:1.75rem}
-.tabs button{padding:.6rem 0;font-size:.9375rem;color:var(--i60);border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .15s var(--ease),border-color .15s var(--ease)}
-.tabs button:hover{color:var(--ink)}
-.tabs button[aria-selected="true"]{color:var(--ink);font-weight:700;border-color:var(--ink)}
-.pane{display:none}.pane.on{display:block;animation:in .2s var(--ease)}
-
-/* panel (the one thing being explained) */
-.panel{border-left:2px solid var(--i10);padding-left:1.1rem;margin-top:1.75rem;min-height:9rem}
-.panel h3{font-size:1.0625rem;font-weight:700}
-.panel .k{display:block;margin-top:1rem;font-size:.75rem;color:var(--i45);letter-spacing:.04em}
-.panel p{margin-top:.2rem}
-.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem 1.5rem;margin-top:1.25rem}
-.fact b{display:block;font-size:1.25rem;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.3}
-.fact span{display:block;font-size:.75rem;color:var(--i60);margin-top:.1rem}
-
-/* dim-the-others */
-
-/* flow (arch) */
-.flow{display:grid;grid-template-columns:repeat(5,1fr);gap:.5rem;counter-reset:f}
-.flow button{display:block;padding:.9rem .25rem .9rem 0;border-top:2px solid var(--i10);transition:opacity .15s var(--ease),border-color .15s var(--ease)}
-.flow button .n{font-size:.75rem;color:var(--i45);display:block;font-variant-numeric:tabular-nums}
-.flow button .t{display:block;font-weight:700;font-size:.9375rem;margin-top:.15rem;line-height:1.4}
-.flow button:hover{border-color:var(--i45)}
-.flow button[aria-pressed="true"]{border-color:var(--ink)}
-.flow.dim button:not([aria-pressed="true"]){opacity:.38}
-.flow.dim button:not([aria-pressed="true"]):hover{opacity:.7}
-@media(max-width:620px){.flow{grid-template-columns:1fr}.flow button{display:grid;grid-template-columns:2rem 1fr;border-top:1px solid var(--i10);padding:.7rem 0}.flow button .t{margin:0}}
-
-/* segmented toggle */
-.seg{display:inline-flex;border:1px solid var(--i15);border-radius:999px;padding:3px}
-.seg button{padding:.4rem 1.1rem;border-radius:999px;font-size:.9rem;color:var(--i60);transition:background .15s var(--ease),color .15s var(--ease)}
-.seg button[aria-pressed="true"]{background:var(--ink);color:var(--paper);font-weight:700}
-.seg button:not([aria-pressed="true"]):hover{color:var(--ink)}
-
-/* class list (probe) */
-.cls{margin-top:1.5rem;border-top:1px solid var(--i10)}
-.cls li{display:grid;grid-template-columns:7.5rem 1fr;gap:1rem;padding:.9rem 0;border-bottom:1px solid var(--i10)}
-.cls code{align-self:start;justify-self:start;background:none;padding:0;font-weight:700;font-size:.875rem}
-.cls li.hot code{color:var(--accent)}
-.cls p{font-size:.9375rem;line-height:1.75}
-@media(max-width:560px){.cls li{grid-template-columns:1fr;gap:.2rem}}
-
-/* bars */
-.bars{display:grid;gap:.6rem;margin-top:1rem}
-.bar{display:grid;grid-template-columns:5.5rem 1fr 3.2rem;gap:.75rem;align-items:center;font-size:.8125rem}
-.bar code{background:none;padding:0;font-size:.8125rem}
-.bar i{display:block;height:6px;border-radius:3px;background:var(--i10);position:relative;overflow:hidden}
-.bar i::after{content:"";position:absolute;inset:0;width:var(--w,0%);background:var(--i30);border-radius:3px;transition:width .15s var(--ease)}
-.bar.win i::after{background:var(--ink)}
-.bar.win{font-weight:700}
-.bar em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;color:var(--i60)}
-input[type=range]{width:100%;accent-color:var(--ink);height:1.5rem}
-.ctl{display:grid;grid-template-columns:auto 1fr auto;gap:1rem;align-items:center;margin-top:1.25rem;font-size:.875rem}
-.ctl output{font-variant-numeric:tabular-nums;font-weight:700;min-width:3.2rem;text-align:right}
-.chk{display:inline-flex;align-items:center;gap:.5rem;font-size:.875rem;color:var(--i70);cursor:pointer;margin-top:.9rem}
-.chk input{accent-color:var(--ink);width:1rem;height:1rem}
-.linkbtn{font-size:.8125rem;color:var(--i60);text-decoration:underline;text-decoration-color:var(--i30);text-underline-offset:4px;transition:color .15s var(--ease),text-decoration-color .15s var(--ease)}
-.linkbtn:hover{color:var(--ink);text-decoration-color:currentColor}
-
-/* svg */
-svg{display:block;width:100%;height:auto;overflow:visible}
-svg text{font-family:var(--font);fill:var(--i60);font-size:12px}
-.axis{stroke:var(--i15);stroke-width:1}
-.curve{fill:none;stroke:var(--i60);stroke-width:1.5;stroke-linejoin:round}
-.thr{stroke:var(--accent);stroke-width:1.25}
-.rel{stroke:var(--i30);stroke-width:1;stroke-dasharray:3 3}
-.fire{fill:var(--accent)}
-.tl g[role=button]{cursor:pointer;transition:opacity .15s var(--ease)}
-.tl.dim g[role=button]:not(.sel){opacity:.35}
-.tl.dim g[role=button]:not(.sel):hover{opacity:.6}
-
-.sx{overflow-x:auto;margin-inline:-.25rem;padding-inline:.25rem;scrollbar-width:thin}
-.sx>svg{min-width:540px}
-/* KV bar */
-.kv{display:flex;height:2.75rem;border:1px solid var(--i15);border-radius:.5rem;overflow:hidden;font-size:.75rem;line-height:1}
-.kv>div{display:grid;place-items:center;white-space:nowrap;overflow:hidden;transition:flex-grow .3s var(--ease),opacity .2s var(--ease);min-width:0}
-.kv .s{flex:3 1 0;background:var(--i05);color:var(--i60)}
-.kv .a{flex:5 1 0;background:var(--i10);border-left:1px solid var(--i15)}
-.kv .g{flex:0 1 0;background:color-mix(in srgb,var(--accent) 16%,var(--paper));color:var(--accent);border-left:1px solid var(--accent);opacity:0}
-.kv.g3 .g{flex-grow:4;opacity:1}
-.mark{height:1.5rem;position:relative;margin-top:.15rem;font-size:.75rem;color:var(--i60)}
-.mark span{position:absolute;top:0;transform:translateX(-50%);transition:left .3s var(--ease),opacity .2s var(--ease);opacity:0;white-space:nowrap}
-.mark span::before{content:"";display:block;width:1px;height:.5rem;background:var(--ink);margin:0 auto .15rem}
-.steps{display:flex;gap:.5rem;margin-top:1.5rem;align-items:center}
-.steps button{width:2rem;height:2rem;border-radius:50%;border:1px solid var(--i15);font-size:.8125rem;display:grid;place-items:center;font-variant-numeric:tabular-nums;color:var(--i60);transition:all .15s var(--ease)}
-.steps button:hover{border-color:var(--ink);color:var(--ink)}
-.steps button[aria-current="step"]{background:var(--ink);border-color:var(--ink);color:var(--paper);font-weight:700}
-.steps .sp{flex:1}
-
-/* gates */
-.gate{display:block;width:100%;padding:1rem 0;border-bottom:1px solid var(--i10);transition:opacity .15s var(--ease)}
-.gate .h{display:flex;justify-content:space-between;align-items:baseline;gap:1rem}
-.gate .h b{font-size:.9375rem}
-.gate .h span{font-size:.8125rem;color:var(--i60);font-variant-numeric:tabular-nums;white-space:nowrap}
-.gate svg{margin-top:.5rem}
-.gates.dim .gate:not(.sel){opacity:.5}
-.gates.dim .gate:not(.sel):hover{opacity:.7}
-.gate:hover .h b{text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--i45)}
-
-/* misc */
-details{margin-top:2.25rem;border-top:1px solid var(--i10)}
-summary{cursor:pointer;padding:.9rem 0;font-size:.9375rem;color:var(--i70);list-style:none;display:flex;justify-content:space-between;gap:1rem;transition:color .15s var(--ease)}
-summary::-webkit-details-marker{display:none}
-summary::after{content:"+";color:var(--i45)}
-details[open]>summary::after{content:"−"}
-summary:hover{color:var(--ink)}
-details>.in{padding-bottom:.5rem}
-table{width:100%;border-collapse:collapse;font-size:.875rem;margin-top:.5rem}
-th,td{text-align:left;padding:.55rem .75rem .55rem 0;border-bottom:1px solid var(--i10);vertical-align:top;font-weight:400}
-th{color:var(--i60);font-size:.75rem}
-td:first-child{white-space:nowrap}
-td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
-ul.pl li{position:relative;padding-left:1.1rem;line-height:1.85;color:var(--i70)}
+main{padding-block:clamp(2.5rem,7vw,4.5rem) 4rem}
+section{margin-top:clamp(3.5rem,9vw,5.5rem);scroll-margin-top:4rem}
+.no{font-size:.8125rem;color:var(--i45);letter-spacing:.04em}
+h1{font-size:clamp(1.75rem,4.6vw,2.5rem);font-weight:700;line-height:1.4;word-break:auto-phrase;text-wrap:balance}
+h2{font-size:clamp(1.4rem,3.4vw,1.75rem);font-weight:700;line-height:1.45;margin-top:.35rem;word-break:auto-phrase}
+h3{font-size:1.0625rem;font-weight:700;margin-top:2.25rem;line-height:1.5}
+p{font-size:1rem;line-height:1.9;color:var(--i70);margin-top:.9rem;word-break:auto-phrase}
+p b,li b,td b{color:var(--ink);font-weight:700}
+.lead{font-size:1.0625rem;color:var(--i70)}
+.g{color:var(--i60);font-size:.9em}
+.src{font-size:.75rem;color:var(--i45);margin-top:.9rem;line-height:1.7}
+code{font-family:var(--mono);font-size:.86em;background:var(--i05);padding:.08em .38em;border-radius:.25rem;color:var(--ink)}
+ul.pl{margin-top:.8rem}
+ul.pl li{position:relative;padding-left:1.1rem;line-height:1.85;color:var(--i70);word-break:auto-phrase}
 ul.pl li::before{content:"";position:absolute;left:.1rem;top:.95em;width:.35rem;height:1px;background:var(--i45)}
-ul.pl li+li{margin-top:.35rem}
-.q{margin-top:.5rem;font-size:.9375rem;color:var(--ink);line-height:1.8}
-.q .old{color:var(--i60)}
-dl.g dt{margin-top:1.6rem;font-weight:700}
-dl.g dd{margin-top:.25rem;color:var(--i70);line-height:1.8;font-size:.9375rem}
-dl.g dd small{display:block;margin-top:.2rem}
+ul.pl li+li{margin-top:.3rem}
 
-/* pager */
-.pager{display:flex;justify-content:space-between;gap:1rem;margin-top:clamp(3rem,8vw,5rem);padding-top:1.25rem;border-top:1px solid var(--i10);font-size:.9rem}
-.pager button{color:var(--i60);transition:color .15s var(--ease)}
-.pager button:hover{color:var(--ink);text-decoration:underline;text-underline-offset:4px}
-footer{padding-block:2rem 3rem;font-size:.75rem;color:var(--i45)}
-@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+/* tables */
+.tw{overflow-x:auto;margin-top:1.1rem}
+table{width:100%;border-collapse:collapse;font-size:.875rem;line-height:1.7}
+th,td{text-align:left;vertical-align:top;padding:.65rem .9rem .65rem 0;border-bottom:1px solid var(--i10);font-weight:400;color:var(--i70)}
+th{font-size:.75rem;color:var(--i45);border-bottom-color:var(--i15);white-space:nowrap}
+td:first-child{color:var(--ink);font-weight:700}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td.nw{white-space:nowrap}
+.ok{color:var(--ink);font-weight:700}
+.ng{color:var(--accent);font-weight:700}
+.mid{color:var(--i60);font-weight:700}
+
+/* figure */
+figure{margin-top:1.5rem}
+figcaption{font-size:.8125rem;color:var(--i60);margin-top:.7rem;line-height:1.7}
+.fx{overflow-x:auto}
+.fx>svg{min-width:640px}
+svg{display:block;width:100%;height:auto}
+svg text{font-family:var(--font);fill:var(--ink);font-size:12.5px}
+svg .m{fill:var(--i60);font-size:11px}
+svg .t{font-weight:700;font-size:13px}
+svg .box{fill:var(--paper);stroke:var(--i30);stroke-width:1.2}
+svg .zone{fill:none;stroke:var(--i15);stroke-width:1.2}
+svg .dash{stroke-dasharray:4 4}
+svg .fz{fill:var(--i05)}
+svg .ln{stroke:var(--i60);stroke-width:1.3;fill:none}
+svg .ac{stroke:var(--accent);fill:none;stroke-width:1.4}
+svg .acf{fill:var(--accent)}
+svg .axis{stroke:var(--i15);stroke-width:1}
+svg .curve{fill:none;stroke:var(--i60);stroke-width:1.5}
+
+/* chain */
+ol.chain{display:grid;grid-template-columns:repeat(auto-fit,minmax(11.5rem,1fr));gap:.75rem;margin-top:1.25rem;counter-reset:c}
+ol.chain li{border:1px solid var(--i15);border-radius:.75rem;padding:.8rem .9rem .9rem;counter-increment:c;font-size:.875rem;line-height:1.7;color:var(--i70)}
+ol.chain li::before{content:counter(c);display:block;font-size:.75rem;color:var(--i45);font-variant-numeric:tabular-nums}
+ol.chain li b{display:block;font-size:.9375rem;margin-bottom:.15rem}
+ol.chain li.hl{border-color:var(--ink)}
+
+/* kv rows */
+.kvrow{display:grid;grid-template-columns:7.5rem 1fr;gap:.9rem;align-items:center;margin-top:.9rem;font-size:.8125rem;color:var(--i60)}
+.kvbar{display:flex;height:2.4rem;border:1px solid var(--i15);border-radius:.5rem;overflow:hidden;font-size:.75rem;line-height:1.2}
+.kvbar>div{display:grid;place-items:center;text-align:center;padding-inline:.4rem;min-width:0}
+.kvbar .s{flex:3;background:var(--i05);color:var(--i60)}
+.kvbar .a{flex:5;background:var(--i10);color:var(--ink)}
+.kvbar .x{flex:4;background:color-mix(in srgb,var(--accent) 14%,var(--paper));color:var(--accent);border-left:1px solid var(--accent)}
+.kvbar .gone{flex:4;border-left:1px dashed var(--accent);color:var(--i45);background:transparent}
+@media(max-width:560px){.kvrow{grid-template-columns:1fr;gap:.3rem}}
+
+/* facts */
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));gap:1.1rem 1.5rem;margin-top:1.4rem}
+.fact b{display:block;font-size:1.3rem;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums}
+.fact span{display:block;font-size:.75rem;color:var(--i60);margin-top:.1rem;line-height:1.55}
+footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-size:.75rem;color:var(--i45);line-height:1.8}
 </style>
 </head>
 <body>
 
 <header class="top"><div class="wrap">
-  <a class="brand" href="#home">tofu-duplex<span>v0.9.2</span></a>
-  <nav id="nav" aria-label="章"></nav>
+  <b>tofu-duplex v0.9.2</b>
+  <a href="#status">現在地</a><a href="#parts">部品</a><a href="#tick">1 tick</a><a href="#decide">判定</a><a href="#train">学習と評価</a><a href="#bc">相槌</a><a href="#pro">自発</a><a href="#gate">検証</a><a href="#todo">残課題</a>
 </div></header>
 
 <main class="wrap">
 
-<!-- 概要 -->
-<section class="ch" id="ch-home" data-title="概要">
-  <p class="no">2026-12-21 / v092_duplex_12b</p>
-  <h1>学習していない 12B に、<br>話すタイミングを読ませる。</h1>
-  <p class="lead">v0.9.2 は <dfn data-k="gemma">Gemma 4 12B</dfn> を一切書き換えず、240ms ごとにその<dfn data-k="hidden">隠れ状態</dfn>を小さな<dfn data-k="probe">プローブ</dfn>で読んで、<b>話す・待つ・譲る・相槌</b>を決める<dfn data-k="duplex">全二重</dfn>の会話エンジンです。</p>
-  <p class="lead" style="margin-top:.75rem">この版で増えたのは二つ。聞いている最中の音声から Gemma 自身が<b>相槌を作る</b>こと、そして沈黙のあとに<b>自分から話しかける</b>こと。</p>
-  <div class="stage rows" id="home-rows"></div>
-</section>
+<p class="no">2026-12-21 · バンドル v092_duplex_12b</p>
+<h1>学習していない 12B に、話すタイミングを読ませる</h1>
+<ul class="pl" style="margin-top:1.4rem">
+  <li>v0.9.2 は<b>新しく学習したモデルではありません</b>。Gemma 4 12B<span class="g">（Google の 120 億パラメータの言語モデル。音声をそのまま入力できる）</span>を<b>凍結</b><span class="g">（重みを一切書き換えない）</span>したまま使い、その上に<b>プローブ</b><span class="g">（凍結モデルの内部状態を読んで、特定の問いに答えるだけの小さな判定器）</span>を 3 本付けた構成です。</li>
+  <li>プローブは 240ms ごとに「話す・待つ・譲る・相槌を入れる」を決めます。返事や相槌の<b>言葉は Gemma 自身</b>が作ります。</li>
+  <li>この版で増えたのは、<b>① 聞いている最中の音声から相槌を作る</b>こと、<b>② 沈黙のあと自分から話しかける判定と文面の改善</b>。判定ヘッドの重みは v0.9.1 で採択したものと<b>ビット単位で同一</b>（SHA256 一致）です。</li>
+</ul>
+<p class="src">数値は <code>v092/docs/logs/08</code>・<code>v091/docs/logs/04〜07</code>・<code>plan.md</code> と実装コードの既定値から転記しました。今回は再測定していません。「模式」と書いた図は説明用で、実測ではありません。</p>
 
-<!-- 構造 -->
-<section class="ch" id="ch-arch" data-title="構造">
+<!-- 1 -->
+<section id="status">
   <p class="no">01</p>
-  <h1>音声は 5 段で行動になる</h1>
-  <p class="lead">外部の音声認識は通さず、Gemma 4 12B が音声を直接読みます。判断は 240ms ごと、返事も同じモデルが作ります。<b>段を選ぶと、その段だけを説明します。</b></p>
-  <div class="stage">
-    <div class="flow dim" id="flow" role="group" aria-label="処理の流れ"></div>
-    <div class="panel" id="flow-panel" aria-live="polite"></div>
-  </div>
+  <h2>現在地</h2>
+  <div class="tw"><table>
+    <tr><th>項目</th><th>状態</th><th>メモ</th></tr>
+    <tr><td>判定ヘッド（聞く・話す・譲る）</td><td class="ok">完了</td><td>盲検 Gate 2.5 を 6/6 通過（v0.9.1 Phase 1.7 で確定、以降は重み不変）</td></tr>
+    <tr><td>相槌ヘッド（いつ入れるか）</td><td class="ok">完了</td><td>v0.9.2 で校正値だけ変更（重みは同一）</td></tr>
+    <tr><td>相槌の生成（何を言うか）</td><td class="ok">完了</td><td>24 クリップで、生成後の判定不一致 0 / 663</td></tr>
+    <tr><td>自発発話（続き・自分から）</td><td class="ok">完了</td><td>判定文と生成指示を改善。連続自発は 1 回まで</td></tr>
+    <tr><td>実機 <code>/talk</code> の体感確認</td><td class="mid">一部</td><td>デモは録画済み。plan.md は「次段階」と記載</td></tr>
+    <tr><td>Tofu（配信本体）への統合</td><td class="ng">未</td><td>plan.md の Phase 3。タグ互換だけはサーバに配線済み</td></tr>
+    <tr><td>PLAYING 専用 120ms tick / ListeningGuard の段階撤廃</td><td class="mid">検討のみ</td><td>plan.md の Phase 3</td></tr>
+    <tr><td>相槌の言葉の適切さの自動評価</td><td class="ng">なし</td><td>24 クリップの比較と試聴のみ</td></tr>
+  </table></div>
+  <p>余裕の薄い項目と、文書どうしの食い違いは<a href="#todo" style="text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--i45)">残課題</a>にまとめました。</p>
 </section>
 
-<!-- 判定 -->
-<section class="ch" id="ch-probe" data-title="判定">
+<!-- 2 -->
+<section id="parts">
   <p class="no">02</p>
-  <h1>判定は、いまの状態に応じた 3 択</h1>
-  <p class="lead">プローブは 240ms ごとに、自分が<b>聞いている</b>のか<b>話している</b>のかに応じて、3 つの行動のうち 1 つを選びます。相槌だけは独立した別のヘッドが並走します。</p>
-  <div class="stage">
-    <div class="seg" id="state-seg" role="group" aria-label="状態">
-      <button data-s="listen" aria-pressed="true">聞いている</button>
-      <button data-s="play" aria-pressed="false">話している</button>
-    </div>
-    <ul class="cls" id="cls"></ul>
+  <h2>部品どうしのつながり</h2>
+  <p class="lead">サーバは <b>1 つの Python プロセス</b>です。その中で Gemma（GPU）とプローブ（CPU）が動き、TTS と ASR だけが別プロセスです。<b>プローブは Gemma を呼びません。</b>Gemma が出した内部状態を受け取って点数を返すだけで、両方を呼ぶのは <code>DuplexSession</code> です。</p>
 
-    <div id="bias-block" style="margin-top:3rem">
-      <h3 style="font-size:1.0625rem;font-weight:700">迷ったときの癖は「バイアス」で決める</h3>
-      <p style="margin-top:.5rem">「話し終わりかもしれないが微妙」な 1 tick を考えます。<dfn data-k="bias">バイアス</dfn>を足すと、迷ったときに何を選ぶかが変わります。</p>
-      <div class="ctl"><span>IDLE のバイアス</span><input type="range" id="bias" min="0" max="4" step="0.05" value="2.75" aria-label="IDLE のバイアス"><output id="bias-out">2.75</output></div>
-      <div class="bars" id="bias-bars"></div>
-      <p class="note" style="margin-top:1rem">スコアは説明用の仮の数値です（実測ではありません）。実運用の値は <button class="linkbtn" id="bias-reset">IDLE +2.75</button>、LISTEN 0、SPEAK −0.25。大きくするほど誤反応は減り、取りこぼしは増えます。</p>
-    </div>
+  <figure><div class="fx">
+  <svg viewBox="0 0 780 440" role="img" aria-label="部品の関係図">
+    <defs>
+      <marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--i60)"/></marker>
+    </defs>
+    <text class="m" x="0" y="14">クライアント</text>
+    <text class="m" x="206" y="14">tofu-duplex サーバ（Python / FastAPI / :8083 / 1 プロセス）</text>
+    <text class="m" x="620" y="14">外部プロセス</text>
 
-    <details>
-      <summary>専門的に見る：ヘッド構成と校正値</summary>
-      <div class="in">
-        <table>
-          <tr><th>ヘッド</th><th>クラス</th><th>実体</th></tr>
-          <tr><td>listening</td><td>IDLE / LISTEN / SPEAK</td><td><dfn data-k="gru">GRU</dfn> ×6 の<dfn data-k="ensemble">アンサンブル</dfn>（hidden 128, LayerNorm）</td></tr>
-          <tr><td>playing</td><td>IDLE / LISTEN / YIELD</td><td>同上</td></tr>
-          <tr><td>backchannel</td><td>NO / ACT_BACKCHANNEL</td><td>同上（二値、listening の判断には干渉しない）</td></tr>
-        </table>
-        <table style="margin-top:1.5rem">
-          <tr><th>校正</th><th class="num">聞いている</th><th class="num">話している</th></tr>
-          <tr><td>バイアス IDLE / LISTEN / SPEAK・YIELD</td><td class="num">+2.75 / 0 / −0.25</td><td class="num">+1.5 / 0 / −1.25</td></tr>
-          <tr><td><dfn data-k="ema">EMA</dfn> α</td><td class="num">0.8</td><td class="num">1.0（平滑なし）</td></tr>
-          <tr><td>確認 tick 数（onset / speak / yield）</td><td class="num" colspan="2">1 / 1 / 1</td></tr>
-        </table>
-        <p class="note" style="margin-top:1rem">入力は 6 フレームの平均と最終フレームを使う特徴 <code>pool6_mean_last</code>（3840 次元）。重み <code>probe_weights.npz</code> は約 78 MB で、実行は NumPy のみ。<dfn data-k="hyst">ヒステリシス</dfn>や無音ガードは<dfn data-k="fsm">状態機械</dfn>側が持ちます。</p>
-      </div>
-    </details>
-  </div>
+    <rect class="box" x="0" y="30" width="150" height="62" rx="8"/><text class="t" x="10" y="52">ブラウザ /talk</text><text class="m" x="10" y="70">talk_ui.html</text><text class="m" x="10" y="84">マイク入力・音声再生</text>
+    <rect class="box" x="0" y="112" width="150" height="62" rx="8"/><text class="t" x="10" y="134">Discord ブリッジ</text><text class="m" x="10" y="152">discord_duplex_bridge.py</text><text class="m" x="10" y="166">＋ audio-capture.exe</text>
+    <rect class="box dash" x="0" y="194" width="150" height="62" rx="8"/><text class="t" x="10" y="216">Tofu 配信本体</text><text class="m" x="10" y="234">別リポジトリ</text><text class="m" x="10" y="248">統合は未</text>
+    <path class="ln" d="M150 61H178M150 143H178M150 225H178M178 61V225"/>
+    <path class="ln" d="M178 79H216" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <text class="m" x="0" y="282">WebSocket /v1/duplex</text>
+    <text class="m" x="0" y="298">音声 PCM ↑ ／ イベント ↓</text>
+    <text class="m" x="0" y="320">Tofu は /v1/judge</text>
+    <text class="m" x="0" y="336">（テキスト応答）も使う予定</text>
+
+    <rect class="zone" x="200" y="26" width="380" height="404" rx="12"/>
+    <rect class="box" x="216" y="40" width="348" height="66" rx="8"/><text class="t" x="228" y="62">server.py</text><text class="m" x="228" y="80">WebSocket / HTTP の受け口・無音ガード（ListeningGuard）</text><text class="m" x="228" y="95">TTS 中継・ASR 呼び出し・ログ保存</text>
+
+    <rect class="box" x="216" y="146" width="104" height="66" rx="8"/><text class="t" x="226" y="168">proactive.py</text><text class="m" x="226" y="186">沈黙タイマー</text><text class="m" x="226" y="200">判定文・指示文</text>
+    <rect class="box" x="344" y="146" width="220" height="66" rx="8" style="stroke:var(--ink)"/><text class="t" x="356" y="168">DuplexSession（session.py）</text><text class="m" x="356" y="186">聞く⇄話すの状態機械・KV の管理</text><text class="m" x="356" y="200">プローブと Gemma を呼ぶ司令塔</text>
+
+    <rect class="box" x="216" y="254" width="150" height="86" rx="8"/><text class="t" x="226" y="276">プローブ（probe.py）</text><text class="m" x="226" y="294">GRU ×6 の判定器 3 本</text><text class="m" x="226" y="308">CPU・NumPy のみ</text><text class="m" x="226" y="322">ここだけ学習済み</text>
+    <rect class="box fz" x="386" y="254" width="178" height="86" rx="8"/><text class="t" x="396" y="276">Gemma 4 12B（凍結）</text><text class="m" x="396" y="294">＋ mmproj（音声の入口）</text><text class="m" x="396" y="308">llama_engine.py 経由で</text><text class="m" x="396" y="322">llama.dll / mtmd.dll・GPU</text>
+
+    <text class="m" x="228" y="372">同じプロセスの中。GPU に載るのは Gemma と mmproj だけ。</text>
+    <text class="m" x="228" y="388">Gemma は一度も書き換えない（学習 0）。</text>
+    <text class="m" x="228" y="410">tags.py（Tofu 互換タグ）/ audio_dsp.py（16 kHz 処理）も同居</text>
+
+    <path class="ln" d="M450 106V146" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <text class="m" x="458" y="122">音声 ↓</text><text class="m" x="458" y="136">判定・返答 ↑</text>
+    <path class="ln" d="M344 179H320" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <path class="ln" d="M370 212V233H300V254" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <text class="m" x="308" y="246">隠れ状態 ↓ 点数 ↑</text>
+    <path class="ln" d="M500 212V254" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <text class="m" x="508" y="230">音声を積む ↓</text><text class="m" x="508" y="244">隠れ状態・文字 ↑</text>
+
+    <rect class="box" x="620" y="30" width="160" height="72" rx="8"/><text class="t" x="630" y="52">speech.exe（TTS）</text><text class="m" x="630" y="70">:8081・GPU</text><text class="m" x="630" y="84">Irodori-TTS v5・4 step</text>
+    <path class="ln" d="M564 66H620" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <text class="m" x="572" y="58" style="font-size:10px">/v1/tts</text>
+    <rect class="box" x="620" y="136" width="160" height="72" rx="8"/><text class="t" x="630" y="158">speech.exe（ASR）</text><text class="m" x="630" y="176">:8085・CPU</text><text class="m" x="630" y="190">qwen3-asr 1.7B</text>
+    <path class="ln" d="M564 96H596V172H620" marker-end="url(#ar)"/>
+    <text class="m" x="620" y="226">発話 PCM → 文字</text><text class="m" x="620" y="240">画面表示・記録だけ</text>
+    <rect class="box dash" x="620" y="270" width="160" height="108" rx="8"/><text class="t" x="630" y="292">ファイル</text><text class="m" x="630" y="310">gemma-4-12b…q4_0.gguf</text><text class="m" x="630" y="324">mmproj…BF16.gguf</text><text class="m" x="630" y="338">probe_weights.npz</text><text class="m" x="630" y="352">probe_config.json</text>
+    <path class="ln dash" d="M564 300H620" marker-end="url(#ar)"/>
+    <text class="m" x="568" y="292" style="font-size:10px">読込</text>
+  </svg></div>
+  <figcaption>矢印は呼び出しの向き。ブラウザは返答テキストを受けて、サーバの <code>/v1/tts</code>（→ TTS）で声にして再生します。文字起こし（ASR）の結果はモデルへ入れません（履歴は生音声のまま）。</figcaption>
+  </figure>
+
+  <div class="tw"><table>
+    <tr><th>部品</th><th>役割</th><th>学習</th></tr>
+    <tr><td>Gemma 4 12B<br><span class="g">gemma-4-12b-it-qat-q4_0.gguf</span></td><td>音声と文章を読み、返答・相槌・自発の言葉・YES/NO 判定を作る。同時に、音声 1 フレームごとの<b>隠れ状態</b><span class="g">（モデルが内部に作る 3840 個の数字の並び。いま何を理解しているかのメモ）</span>を出す。QAT Q4_0 は 4bit 級の軽量版。</td><td>なし</td></tr>
+    <tr><td>mmproj</td><td>音声 40ms（640 サンプル）を、Gemma が読める埋め込みに変える入口。外部の音声エンコーダはない。</td><td>なし</td></tr>
+    <tr><td>llama_engine.py</td><td><code>llama.dll</code> と <code>mtmd.dll</code> を ctypes で直接呼ぶ層。音声を 40ms ずつ <b>KV キャッシュ</b><span class="g">（モデルが「ここまで聞いた」を覚えておく作業メモ）</span>に積み、位置を巻き戻し、隠れ状態を取り出す。</td><td>—</td></tr>
+    <tr><td>プローブ<br><span class="g">probe.py ＋ バンドル</span></td><td>隠れ状態 → 判定の点数。バンドルは <code>probe_weights.npz</code>（約 78 MB）と <code>probe_config.json</code>。純 NumPy で動き、GPU メモリはほぼ使わない。</td><td><b>あり</b>（この部品だけ）</td></tr>
+    <tr><td>DuplexSession<br><span class="g">session.py</span></td><td>司令塔。「聞いている / 話している」の 2 状態を持ち、Gemma に音声を積み、プローブを呼び、判定を安全側へ補正し、返答や相槌の生成を Gemma に指示する。</td><td>—</td></tr>
+    <tr><td>server.py</td><td><code>WS /v1/duplex</code>・<code>POST /v1/judge</code>・<code>POST /v1/tts</code>（中継）・<code>GET /talk</code>・<code>/health</code>。無音ガード、ASR の非同期呼び出し、ログ保存。</td><td>—</td></tr>
+    <tr><td>proactive.py</td><td>沈黙の長さを数え、YES/NO 判定文・生成指示・相槌の整形（疑問終止などの棄却）を持つ。</td><td>なし</td></tr>
+    <tr><td>speech.exe（TTS / ASR）</td><td>別プロセス。TTS は文字 → 声（Irodori-TTS v5）、ASR は声 → 文字（画面表示と記録だけ）。</td><td>—</td></tr>
+    <tr><td>talk_ui.html / Discord ブリッジ</td><td>クライアント。マイク音声を送り、返答を声にして再生する。再生の開始と停止（実際に届いた位置 <code>spokenPrefix</code>）をサーバへ返す。</td><td>—</td></tr>
+  </table></div>
+  <p class="src">GPU メモリの見積り（v09 文書）：Gemma 約 6.5 GiB ＋ KV 1.39 GiB ＋ mmproj 等 0.7〜1.0 GiB ＋ TTS 2.5〜3.6 GiB で合計 約 11〜12.5 GiB / 16 GiB（RTX 5070 Ti）。出典：<code>v09/docs/01</code>、<code>start_talk_v092.ps1</code>、<code>server.py</code> の docstring。</p>
 </section>
 
-<!-- 相槌 -->
-<section class="ch" id="ch-bc" data-title="相槌">
+<!-- 3 -->
+<section id="tick">
   <p class="no">03</p>
-  <h1>相槌は「いつ」と「何を」を別々に決める</h1>
-  <p class="lead"><dfn data-k="backchannel">相槌</dfn>の<b>いつ</b>は小さな GRU が確率で、<b>何を</b>は Gemma 自身が聞いている音声から 1 フレーズで決めます。タイマーも、定型文への逃げ道もありません。</p>
-  <div class="stage">
-    <div class="tabs" id="bc-tabs" role="tablist">
-      <button role="tab" data-t="when" aria-selected="true">いつ</button>
-      <button role="tab" data-t="what" aria-selected="false">何を</button>
-      <button role="tab" data-t="real" aria-selected="false">実例</button>
-    </div>
-
-    <div class="pane on" data-p="when">
-      <p>相槌ヘッドは 240ms ごとに「いま相槌を入れてよい間か」の確率を出します。<b>しきい値を超えた瞬間だけ</b>発火し、確率が一度下がるまで次は鳴りません（<dfn data-k="edge">立ち上がりエッジ</dfn>）。</p>
-      <div class="sx" style="margin-top:1.5rem"><svg id="when-svg" viewBox="0 0 680 190" role="img" aria-label="相槌確率としきい値の模式図"></svg></div>
-      <div class="ctl"><span>しきい値</span><input type="range" id="thr" min="0.5" max="0.99" step="0.01" value="0.90" aria-label="しきい値"><output id="thr-out">0.90</output></div>
-      <label class="chk"><input type="checkbox" id="rearm" checked>確率が 0.40 まで下がるまで再発火しない</label>
-      <p class="note" id="when-note" style="margin-top:.9rem"></p>
-      <p class="note" style="margin-top:.4rem">波形は説明用の模式で、実測ではありません。</p>
-      <div class="facts">
-        <div class="fact"><b>0 / 96</b><span>無音で誤発火</span></div>
-        <div class="fact"><b>0 / 24</b><span>雑音で誤発火</span></div>
-        <div class="fact"><b>0 / 124</b><span>相手の発声中に被せた</span></div>
-        <div class="fact"><b>3.42 回/分</b><span>20 秒超の語りでの頻度</span></div>
-      </div>
-      <p class="note" style="margin-top:.9rem">盲検 <code>eval_v2</code> 全 589 件のトレース再評価。語りで発火したクリップは 19 / 25（76.0%）。しきい値 0.90・解除 0.40・最小発話 1 tick・クールダウン 1 tick。</p>
-    </div>
-
-    <div class="pane" data-p="what">
-      <p>相槌の言葉は、聞いている最中の <dfn data-k="kv">KV</dfn> にある音声をそのまま使って作ります。文字起こしは使いません。作ったあとは<dfn data-k="rollback">巻き戻して</dfn>、何事もなかったことにします。</p>
-      <div style="margin-top:1.75rem">
-        <div class="kv" id="kv"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声 …</div><div class="g" id="kv-g">ヒント＋一言</div></div>
-        <div class="mark"><span id="kv-m"></span></div>
-      </div>
-      <div class="steps" id="steps"></div>
-      <div class="panel" id="what-panel" aria-live="polite" style="min-height:7rem"></div>
-      <details>
-        <summary>専門的に見る：生成の中身と棄却条件</summary>
-        <div class="in">
-          <ul class="pl">
-            <li>入力は聞き取り中の音声スパンのまま。<code>checkpoint()</code> で位置・音声トークン数を保存し、ヒント文を追記して貪欲デコード（<code>temperature=0</code>）、<code>generate_live_backchannel()</code> の最後で元の位置へ戻す。</li>
-            <li>ヒント文：「相手はまだ話の途中です。話を遮らずに、いま聞き取った相手の言葉や話題を自然に拾って、理解していることが伝わる軽い一言の相槌を返してください。」＋直前 3 件と同じ表現を避ける指示。</li>
-            <li>疑問の終わり方・直前との近い繰り返し・空文字は棄却。棄却されたら<b>何も言わない</b>（固定フレーズには逃げない）。</li>
-            <li>同じ聞き取りで相槌を挟んだ場合と挟まない場合を比べ、後続 663 tick で判定の不一致 0、<dfn data-k="bitexact">最大ロジット差 0.0</dfn>。</li>
-          </ul>
-        </div>
-      </details>
-    </div>
-
-    <div class="pane" data-p="real">
-      <p>実サーバに朗読 3 本を流した 141 秒の記録です。<b>点を選ぶと、その場面だけを詳しく表示</b>します。</p>
-      <div class="sx" style="margin-top:1.75rem"><svg id="tl" class="tl dim" viewBox="0 0 680 120" aria-label="相槌・返答・割り込みの時系列"></svg></div>
-      <div class="panel" id="tl-panel" aria-live="polite" style="min-height:8rem"></div>
-      <p class="note" id="tl-sum" style="margin-top:1rem"></p>
-    </div>
-  </div>
+  <h2>240ms に起きること</h2>
+  <p class="lead">マイク音声は 40ms ずつ（<b>フレーム</b>）に区切られ、6 つ集まるごとに 1 回判断します。この 1 回が <b>tick</b> <span class="g">（判定の 1 刻み = 240ms）</span>です。</p>
+  <ol class="chain">
+    <li><b>音声を受ける</b>サーバが 16 kHz の PCM を受け取り、640 サンプル（40ms）× 6 に区切る。厳密な 0 は微小値に置換（<code>audio_dsp.py</code>）。</li>
+    <li><b>Gemma に積む</b>6 フレームを KV キャッシュへ追記。各フレームの隠れ状態（3840 次元）を 6 本取り出す。</li>
+    <li class="hl"><b>プローブが採点</b>6 本の平均と最後の 1 本を GRU ×6 に入れ、クラスごとの点数（対数確率の平均）を出す。使うヘッドは今の状態で決まる。</li>
+    <li class="hl"><b>判定を決める</b>点数に<b>バイアス</b><span class="g">（クラスごとに足すおまけ点。慎重さの調整つまみ）</span>を足して最大を選ぶ。さらに連続確認とガードで補正。</li>
+    <li><b>行動する</b>SPEAK なら返答を生成、YIELD なら再生停止、相槌ヘッドが発火したら相槌を生成。無音なら KV を巻き戻して捨てる。</li>
+  </ol>
+  <p class="src">出典：<code>probe.py</code>（<code>_features</code> は <code>[フレームの平均, 最後のフレーム]</code>）、<code>protocol.py</code>（<code>pick_decision</code> は「点数 + バイアス」の最大）、<code>v09/docs/01</code>。</p>
 </section>
 
-<!-- 自発 -->
-<section class="ch" id="ch-proactive" data-title="自発">
+<!-- 4 -->
+<section id="decide">
   <p class="no">04</p>
-  <h1>沈黙のあと、話すか黙るかを 1 語で決める</h1>
-  <p class="lead">追加の学習はありません。沈黙が続いたときだけ、Gemma に <b>YES か NO の 1 語</b>を出させ、その<dfn data-k="logprob1">確率</dfn>で判断します（約 100ms）。</p>
-  <div class="stage">
-    <div class="tabs" id="pro-tabs" role="tablist">
-      <button role="tab" data-t="judge" aria-selected="true">判定</button>
-      <button role="tab" data-t="gen" aria-selected="false">生成</button>
-      <button role="tab" data-t="guard" aria-selected="false">歯止め</button>
-    </div>
+  <h2>判定：状態ごとの 3 択</h2>
+  <p class="lead">状態は「聞いている（LISTENING）」と「話している（PLAYING）」の 2 つ。状態ごとに別のヘッドが 3 択を出します。相槌ヘッドだけは聞いている間に並走します。</p>
 
-    <div class="pane on" data-p="judge">
-      <div class="seg" id="pro-seg" role="group">
-        <button data-s="cont" aria-pressed="true">続き</button>
-        <button data-s="init" aria-pressed="false">自分から</button>
-      </div>
-      <div class="panel" id="pro-panel" aria-live="polite" style="margin-top:1.5rem"></div>
-    </div>
+  <figure><div class="fx">
+  <svg viewBox="0 0 780 250" role="img" aria-label="状態遷移図">
+    <defs><marker id="a2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--i60)"/></marker></defs>
+    <rect class="box" x="0" y="20" width="290" height="210" rx="12"/>
+    <text class="t" x="16" y="46">聞いている（LISTENING）</text>
+    <text class="m" x="16" y="72">IDLE　無音や物音。無音なら KV を巻き戻して捨てる</text>
+    <text class="m" x="16" y="96">LISTEN　話の途中。聞き続ける</text>
+    <text class="m" x="16" y="120">SPEAK　話し終わり。返事を始める</text>
+    <line class="axis" x1="16" x2="274" y1="140" y2="140"/>
+    <text class="m" x="16" y="164">＋ 相槌ヘッド（並走・状態は変えない）</text>
+    <text class="m" x="16" y="188">発火したら、Gemma が一言作って再生する</text>
+    <rect class="box" x="490" y="20" width="290" height="210" rx="12"/>
+    <text class="t" x="506" y="46">話している（PLAYING）</text>
+    <text class="m" x="506" y="72">IDLE　相手は静か。話し続ける</text>
+    <text class="m" x="506" y="96">LISTEN　相槌や咳など。話し続ける</text>
+    <text class="m" x="506" y="120">YIELD　本気で話し始めた。声を止める</text>
+    <line class="axis" x1="506" x2="764" y1="140" y2="140"/>
+    <text class="m" x="506" y="164">返事の生成中も 240ms ごとに</text>
+    <text class="m" x="506" y="188">YIELD を監視する（P0-3）</text>
+    <path class="ln" d="M290 80H490" marker-end="url(#a2)"/>
+    <text class="m" x="298" y="72" style="font-size:10.5px">SPEAK 確定 → 返答開始</text>
+    <path class="ln" d="M490 170H290" marker-end="url(#a2)"/>
+    <text class="m" x="298" y="162" style="font-size:10.5px">YIELD または再生終了</text>
+    <text class="m" x="298" y="190" style="font-size:10.5px">発話が続いていれば音声を持ち越す</text>
+  </svg></div>
+  <figcaption>相手が話し始めて YIELD になったとき、冒頭の音声（直前の 480ms を含む）は LISTENING へ引き継ぎます。再生が自然に終わった場合も、発話が続いていれば引き継ぎます。</figcaption>
+  </figure>
 
-    <div class="pane" data-p="gen">
-      <p>YES と判定したら、同じ Gemma が 1〜2 文を作ります。<b>汎用の呼びかけ・同じ問いの言い換え・会話にない新事実</b>は避けるよう指示しています。メタ指示の漏れは 0%。</p>
-      <div class="seg" id="gen-seg" role="group" style="margin-top:1.5rem">
-        <button data-s="old" aria-pressed="false">旧</button>
-        <button data-s="new" aria-pressed="true">改</button>
-      </div>
-      <ul class="pl q" id="gen-list" style="margin-top:1.25rem"></ul>
-    </div>
+  <div class="tw"><table>
+    <tr><th>ヘッド</th><th>選ぶもの</th><th>構成</th></tr>
+    <tr><td>listening</td><td>IDLE / LISTEN / SPEAK</td><td rowspan="3">GRU<span class="g">（数字の列を順に読み、前の内容を少し覚えて答える小さなニューラルネット）</span>（hidden 128）× 6 個の<b>アンサンブル</b><span class="g">（複数の判定器の答えを平均して使う）</span>。入力は 3840 次元 × 2（平均＋最終）。</td></tr>
+    <tr><td>playing</td><td>IDLE / LISTEN / YIELD</td></tr>
+    <tr><td>backchannel</td><td>NO / ACT_BACKCHANNEL（二値）</td></tr>
+  </table></div>
 
-    <div class="pane" data-p="guard">
-      <ul class="pl">
-        <li><b>履歴が空なら</b>一度も発火しない。</li>
-        <li><b>一つの沈黙につき</b>最大 1 回。</li>
-        <li><b>相手が話し始めたら</b>判定も生成も即キャンセル。</li>
-        <li><b>連続の自発は 1 回まで。</b>相手の発話か通常の返答でリセット。放置しても独り言は続かない。</li>
-        <li>自発のあとは約 30 秒（125 tick）あけてから次を判定。</li>
-      </ul>
-    </div>
-  </div>
+  <h3>校正値（probe_config.json）</h3>
+  <div class="tw"><table>
+    <tr><th>項目</th><th class="n">聞いている</th><th class="n">話している</th><th>意味</th></tr>
+    <tr><td>バイアス IDLE</td><td class="n">+2.75</td><td class="n">+1.5</td><td>迷ったら「何もしない」に寄せる。大きいほど誤反応は減り、取りこぼしは増える</td></tr>
+    <tr><td>バイアス LISTEN</td><td class="n">0</td><td class="n">0</td><td>基準</td></tr>
+    <tr><td>バイアス SPEAK / YIELD</td><td class="n">−0.25</td><td class="n">−1.25</td><td>わずかに出にくくする。YIELD は特に慎重</td></tr>
+    <tr><td>点数の EMA<span class="g">（直近を重く混ぜて揺れをならす平均）</span>α</td><td class="n">0.8</td><td class="n">1.0</td><td>1.0 は平滑化なし</td></tr>
+    <tr><td>連続確認 tick（onset / speak / yield）</td><td class="n" colspan="2">1 / 1 / 1</td><td>単発のブレだけで切り替えないための<b>ヒステリシス</b><span class="g">（切り替えに余裕を持たせる仕組み）</span>の一部</td></tr>
+  </table></div>
+
+  <h3>判定を安全側へ補正するガード（server.py / session.py）</h3>
+  <ul class="pl">
+    <li><b>無音が 10 tick（2.4 秒）続いたら</b>聴取を打ち切る。発話があれば SPEAK、なければ IDLE。1 回の聴取は <b>45 秒</b>が上限。</li>
+    <li><b>発話確定後は IDLE で発話を消さない</b>（P0-4）。IDLE が 10 tick 連続したら SPEAK へフォールバック。</li>
+    <li>有音の tick で出た SPEAK は <b>1 tick だけ保留</b>（語尾の途中かもしれないため。応答は最大 240ms 遅れる）。</li>
+    <li>再生中の無音 tick では YIELD を出さない。生成中の無音 tick ではプローブを省く。</li>
+    <li>状態機械の内部を外から書き換えて迂回することは、テストの AST 検査で禁止している。</li>
+  </ul>
+  <p class="src">出典：<code>probe_config.json</code>、<code>server.py</code>（<code>GuardConfig</code>）、<code>v09/docs/01</code> §3。</p>
 </section>
 
-<!-- 検証 -->
-<section class="ch" id="ch-verify" data-title="検証">
+<!-- 5 -->
+<section id="train">
   <p class="no">05</p>
-  <h1>盲検 872 件で、ゲート 6 / 6 を通過</h1>
-  <p class="lead"><dfn data-k="blind">盲検</dfn>とは、学習にも調整にも使っていない未知の 17 話者の音声で測ること。<dfn data-k="gate">ゲート</dfn>はその合格基準です。親バンドルとの差は<b>全指標で +0.000000</b>。判定ヘッドは 1 ビットも変えていません。</p>
-  <div class="stage">
-    <div class="gates dim" id="gates"></div>
-    <div class="panel" id="gate-panel" aria-live="polite" style="min-height:8rem"></div>
+  <h2>どう作り、どう測ったか</h2>
+  <p class="lead">学習するのはプローブだけです。最大の教訓は、<b>特徴を取り出す経路を、実行時と完全に同じにする</b>こと。</p>
+  <ol class="chain">
+    <li><b>データ</b>日本語の話者音声。話者ごとに train / val / eval を完全分離。</li>
+    <li class="hl"><b>特徴抽出</b><code>extract_aligned.py</code>。実行時と同じ <code>DuplexSession</code> の経路（無音の巻き戻しも含む）で Gemma に通し、隠れ状態を保存。</li>
+    <li><b>学習</b><code>train_*_probe.py</code>。GRU ×6 を学習（GPU サーバ上）。</li>
+    <li><b>書き出し</b>バンドル化。PyTorch と NumPy の出力差は 1.2e-7 未満を確認。</li>
+    <li class="hl"><b>閉ループ評価</b><code>eval_candidate.py</code>。本物の <code>DuplexSession</code> に盲検 872 件を流す。</li>
+    <li><b>採択</b>Gate 2.5 の 6 項目をすべて満たしたものだけ。</li>
+  </ol>
+  <div class="tw"><table>
+    <tr><th>データ</th><th class="n">件数</th><th>備考</th></tr>
+    <tr><td>duplex_v2 train</td><td class="n">5,143</td><td>79 話者</td></tr>
+    <tr><td>duplex_v2 val</td><td class="n">555</td><td>15 話者。候補の選別に使う</td></tr>
+    <tr><td>eval_v2（盲検）</td><td class="n">872</td><td>17 話者。<b>盲検</b><span class="g">（学習にも調整にも一切使わないデータで測ること）</span>。最後に 1 回だけ流す</td></tr>
+    <tr><td>相槌ラベル</td><td class="n">train 7,946 / val 870 クリップ</td><td>盲検側の正解 262 イベント（85 クリップ）は校正の探索に不使用</td></tr>
+  </table></div>
 
-    <details>
-      <summary>正直な注意と、次にやること</summary>
-      <div class="in">
-        <ul class="pl">
-          <li><b>余裕が薄い 2 項目。</b>yield_latency は上限まで 29.4ms。240ms の 1 ヘッドでは 3 tick 目（約 560ms）が下限と確認済みです。bc_pass の 95% 区間は基準 85% をまたぎます。</li>
-          <li><b>相槌の言葉の適切さは数値化していません。</b>24 クリップの比較と実音声の試聴で確認しています。</li>
-          <li>次：実機 <code>/talk</code> での試運転、配信先 Tofu への統合、PLAYING 専用の 120ms tick と <code>ListeningGuard</code> 段階撤廃の検討。</li>
-        </ul>
-      </div>
-    </details>
+  <h3>ここまでに分かったこと</h3>
+  <div class="tw"><table>
+    <tr><th>段階</th><th>起きたこと</th><th>結論</th></tr>
+    <tr><td>Phase 0</td><td>抽出時（無音を全部積む）と実行時（巻き戻す）で、隠れ状態と判定がずれていた。</td><td>測定系を先に直した。率や中央値には<b>95% 信頼区間</b><span class="g">（本当の値がおそらく入る範囲）</span>を付ける</td></tr>
+    <tr><td>Phase 1.6〜1.7</td><td>20〜40 秒帯の学習 129 件が、長尺評価と<b>同じ文で正反対のラベル</b>だった。重みの調整では直らなかった。</td><td>その 129 件を除外して Gate 2.5 通過</td></tr>
+    <tr><td>Phase 2a</td><td>YIELD を速くする 10 候補を試した。</td><td>240ms の 1 ヘッドでは、相槌を聞き流す性能との両立で 3 tick 目（約 560ms）が下限。<b>改善なし</b>で現行を維持</td></tr>
+    <tr><td>Phase 2b</td><td>相槌用の独立二値ヘッドを追加。</td><td>既存 2 ヘッドの重みは不変。盲検で無音・雑音の誤発火 0、文末の誤爆 2.22%</td></tr>
+    <tr><td>Phase 2c</td><td>続き・自分から話す判定を、Gemma 自身の YES/NO 1 語で実現。</td><td>追加学習なし</td></tr>
+  </table></div>
+  <p class="src">出典：<code>v091/docs/logs/01〜07</code>、<code>v091/docs/plan.md</code>。学習は GPU サーバ（gpu02 など）。<code>scripts/audit_splits.py</code> が話者・8-gram・音声ハッシュの重複と、長さ／無音／RMS だけで判別できてしまう近道を検査します。</p>
+</section>
+
+<!-- 6 -->
+<section id="bc">
+  <p class="no">06</p>
+  <h2>相槌：いつ入れ、何を言うか</h2>
+  <p class="lead">v0.9.2 の目玉です。「いつ」は小さな GRU が、「何を」は Gemma 自身が決めます。<b>固定フレーズも、字数制限も、タイマーもありません。</b></p>
+
+  <h3>いつ：確率がしきい値を超えた瞬間だけ</h3>
+  <p>相槌ヘッドは tick ごとに「いま相槌を入れてよい間か」の確率を出します。<b>0.90 を超えた tick</b> で発火し、確率が <b>0.40 以下に戻るまでは再発火しません</b>（立ち上がりエッジのみ）。</p>
+  <figure><div class="fx"><svg id="hyst" viewBox="0 0 700 200" role="img" aria-label="しきい値と再武装の模式図"></svg></div>
+  <figcaption>模式（実測ではありません）。山の途中で 0.60 まで下がっても 0.40 を割らないので、同じ山では 1 回だけ鳴ります。</figcaption></figure>
+  <div class="tw"><table>
+    <tr><th>設定</th><th class="n">v0.9.1 採択（Phase 2b）</th><th class="n">v0.9.2</th></tr>
+    <tr><td>threshold（発火）</td><td class="n">0.75</td><td class="n">0.90</td></tr>
+    <tr><td>release_threshold（再武装）</td><td class="n">なし</td><td class="n">0.40</td></tr>
+    <tr><td>ema_alpha</td><td class="n">0.85</td><td class="n">1.0（平滑なし）</td></tr>
+    <tr><td>min_speech_ticks / cooldown_ticks</td><td class="n">5 / 12</td><td class="n">1 / 1</td></tr>
+  </table></div>
+  <div class="facts">
+    <div class="fact"><b>0 / 96</b><span>無音で誤発火</span></div>
+    <div class="fact"><b>0 / 24</b><span>雑音で誤発火</span></div>
+    <div class="fact"><b>0 / 124</b><span>相手の発声のまっただ中（listen_mid_tts）</span></div>
+    <div class="fact"><b>0 / 140</b><span>短い通常発話（speak_tts）</span></div>
+    <div class="fact"><b>19 / 25</b><span>20 秒超の語りで発火したクリップ（76.0%）</span></div>
+    <div class="fact"><b>3.42 回/分</b><span>同・頻度。間隔の中央値 4.56 秒</span></div>
+  </div>
+  <p class="src">盲検 eval_v2 の 589 件をトレースで再評価した値（log 08 §5）。Phase 2b の語り 84.0%・7.77 回/分は別の設定での値です。</p>
+
+  <h3>何を：聞いている音声から直接作り、元に戻す</h3>
+  <p>文字起こしは使いません。聞き取り中の KV にある<b>生の音声</b>を使って Gemma が 1 フレーズ作り、作った分を<b>巻き戻して</b>（<code>seq_rm</code>）なかったことにします。</p>
+  <figure>
+    <div class="kvrow"><span>① 発火した</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（まだ続いている）</div></div></div>
+    <div class="kvrow"><span>② 位置を記録</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声　▼ここを保存</div></div></div>
+    <div class="kvrow"><span>③ 生成</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声</div><div class="x">ヒント＋一言（Gemma が作る）</div></div></div>
+    <div class="kvrow"><span>④ 巻き戻す</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（続きから再開）</div><div class="gone">足した分は消えた</div></div></div>
+    <figcaption>③ のヒント文：「相手はまだ話の途中です。話を遮らずに、いま聞き取った相手の言葉や話題を自然に拾って、理解していることが伝わる軽い一言の相槌を返してください。」＋直前 3 件と同じ表現を避ける指示。</figcaption>
+  </figure>
+  <ul class="pl">
+    <li><b>戻し方が完全</b>：24 クリップ・40 回の相槌のあと、続く 663 tick で判定の不一致 0、ロジット差の最大 0.0（ビット完全一致）。</li>
+    <li><b>棄却したら黙る</b>：空・疑問の終わり方・直前との近い繰り返しは捨て、<b>固定フレーズには逃げず</b>無音でスキップする（<code>server.py</code> の dynamic モード）。</li>
+    <li>貪欲デコード（温度 0）。短文化の指示と、直前に使った語への反復ペナルティで繰り返しを抑える。</li>
+  </ul>
+
+  <h3>生成方式の比較（24 クリップ・1,197 tick・40 回）</h3>
+  <div class="tw"><table>
+    <tr><th>方式</th><th class="n">不一致</th><th class="n">疑問形漏れ</th><th class="n">クリップ内反復</th><th class="n">ユニーク率</th><th class="n">中央値遅延</th></tr>
+    <tr><td>A concise_greedy</td><td class="n">0/663</td><td class="n">0</td><td class="n">20.0%</td><td class="n">70.0%</td><td class="n">174.0 ms</td></tr>
+    <tr><td>B tofu_persona_greedy</td><td class="n">0/663</td><td class="n">1</td><td class="n">40.0%</td><td class="n">47.5%</td><td class="n">215.9 ms</td></tr>
+    <tr><td>C tofu_persona_temp03</td><td class="n">0/663</td><td class="n">1</td><td class="n">37.5%</td><td class="n">50.0%</td><td class="n">227.8 ms</td></tr>
+    <tr><td>v0.9.2 統合版</td><td class="n">0/663</td><td class="n">0</td><td class="n">0.0%（0/34）</td><td class="n">97.1%</td><td class="n">228.2 ms</td></tr>
+  </table></div>
+  <p class="src">統合版は 40 回中 34 回が有効で、残り 6 回（疑問終止 5・長文 1）は棄却。この検証時点では固定フレーズへ戻す設計で、最終仕様は「無音スキップ」へ変わりました。</p>
+
+  <h3>実例：相手の発話と、生成された相槌（ASR・テキスト入力なし）</h3>
+  <div class="tw"><table>
+    <tr><th>相手が言っていたこと（参照）</th><th>生成された相槌</th><th class="n">遅延</th></tr>
+    <tr><td>古い鉢から株を抜こうとしたら根がびっしり…</td><td class="nw">なるほど、鉢のことですね。</td><td class="n">220.6 ms</td></tr>
+    <tr><td>作品パネルの搬入は業者さんにお願いしてあるんだけど</td><td class="nw">なるほど、パネルの件ですね。</td><td class="n">237.7 ms</td></tr>
+    <tr><td>みんなで協力して脱出を目指すカードゲームと</td><td class="nw">協力ゲームですね。</td><td class="n">155.4 ms</td></tr>
+    <tr><td>三十キロ地点を過ぎたあたりから太ももが鉛のように…</td><td class="nw">えっ、足が重くなったんですね。</td><td class="n">287.3 ms</td></tr>
+    <tr><td>自転車をひっくり返してタイヤレバーで外してみたら小さなガラス片が</td><td class="nw">パンクしたんですね。</td><td class="n">203.8 ms</td></tr>
+    <tr><td>アウトドアショップの傾斜ボードで下り坂の感覚まで…</td><td class="nw">なるほど、登山靴ですね。</td><td class="n">217.9 ms</td></tr>
+  </table></div>
+  <p class="src">最後の行は話題を取り違えた例（傾斜ボード → 登山靴）です。適切さの自動評価はなく、こうした外れは試聴でしか見つかりません。</p>
+
+  <h3>実サーバでの通し再生（朗読 3 本・141 秒）</h3>
+  <figure><div class="fx"><svg id="tl" viewBox="0 0 700 90" role="img" aria-label="通し再生の時系列"></svg></div></figure>
+  <div class="tw"><table id="tltable"><tr><th class="n">秒</th><th>種類</th><th>内容</th><th class="n">確率 / 生成 ms</th></tr></table></div>
+  <p class="src">出典：<code>v092/work/v092_demo/v092_demo_long_backchannel.json</code>。入力は eval_v2 の朗読（マラソン → 保護猫 → 自転車パンク）をフェイクマイクで流したもので、実際の会話相手はいません。</p>
+</section>
+
+<!-- 7 -->
+<section id="pro">
+  <p class="no">07</p>
+  <h2>自発：沈黙のあと、話すか黙るか</h2>
+  <p class="lead">追加の学習はありません。沈黙が続いたときだけ、Gemma に <b>YES か NO の 1 語</b>を出させ、YES の確率が <b>0.05 以上</b>なら発火します（約 100ms）。</p>
+  <div class="tw"><table>
+    <tr><th></th><th>続き（continuation）</th><th>自分から（initiative）</th></tr>
+    <tr><td>いつ判定するか</td><td>沈黙 2.4 秒</td><td>沈黙 7.0 秒</td></tr>
+    <tr><td>Gemma への問い</td><td>直前の AI の発話は、話し途中で切れていて続けるのが自然か</td><td>沈黙は、困っている／問いに答えがない状況か。思い出している・作業中なら黙る</td></tr>
+    <tr><td>成績</td><td><b>AUC</b><span class="g">（2 つを見分ける力。0.5 はあてずっぽう、1.0 は完璧）</span> 1.0（実音声 16 件）、台本 60 件で正答 96.7%、誤発火 0</td><td>台本 60 件の AUC 0.881 → <b>0.926</b>。実音声の負例で誤発火 1/8 → <b>0/8</b></td></tr>
+    <tr><td>発火後</td><td>中断した説明の続きを 1〜2 文</td><td>直前の問い・未解決の話題を拾って 1 文。汎用の呼びかけ・言い換え・新事実の創作は避ける</td></tr>
+  </table></div>
+  <h3>歯止め</h3>
+  <ul class="pl">
+    <li>履歴が空なら一度も発火しない。一つの沈黙につき最大 1 回。相手が話し始めたら即キャンセル。</li>
+    <li><b>連続の自発は 1 回まで</b>（<code>max_consecutive_initiatives=1</code>）。相手の発話か通常の返答でリセット。</li>
+    <li>自発のあとは 125 tick（30 秒）空けてから次を判定。</li>
+  </ul>
+  <h3>生成の改善例（メタ指示の漏れ 0%）</h3>
+  <div class="tw"><table>
+    <tr><th>旧</th><th>改</th></tr>
+    <tr><td style="font-weight:400">えっ、まだ話してくれないんですか？</td><td style="color:var(--ink)">猫ちゃんがどんないたずらをしたのか詳しく教えてほしいです。</td></tr>
+    <tr><td style="font-weight:400">何かいいアイデア浮かんだ？</td><td style="color:var(--ink)">結論から先に書くか、それとも背景から順に説明するかどっちがいいかな。</td></tr>
+    <tr><td style="font-weight:400">考え込んでるんですか。少しヒントをあげましょうか。</td><td style="color:var(--ink)">考え込んでるみたいですけど、食べ物に関するものですよ。</td></tr>
+  </table></div>
+  <p class="src">出典：<code>proactive.py</code>（<code>ProactiveConfig</code> と CLI 既定値）、log 08 §3。</p>
+</section>
+
+<!-- 8 -->
+<section id="gate">
+  <p class="no">08</p>
+  <h2>検証：盲検 872 件、ゲート 6 / 6</h2>
+  <p class="lead">未知の 17 話者の音声を、本物の <code>DuplexSession</code> に流して測りました。親バンドル（v0.9.1 Phase 2b）との差は、全指標で <b>+0.000000</b>（全 872 件で判定・tick 数・遅延が一致）です。</p>
+  <div class="tw"><table id="gtable">
+    <tr><th>指標と、何を測っているか</th><th>測定値（● ）と基準（赤線）</th><th class="n">95% 区間</th><th class="n">余裕</th></tr>
+  </table></div>
+  <p class="src">定義は <code>eval_candidate.py</code> から。遅延は「出せたクリップだけ」の中央値で、判定が 240ms 刻みのため判定時刻も 240ms 単位です。図の赤線が基準値、● が測定値、横線が 95% 区間、淡い面が合格側。余裕は |測定値 − 基準| ÷ 基準。</p>
+  <div class="facts">
+    <div class="fact"><b>83.18%</b><span>speak_recall（参考）。話し終わりに返事を始められた割合。区間 78.77〜87.62</span></div>
+    <div class="fact"><b>0.9106</b><span>macro_f1（参考）</span></div>
+    <div class="fact"><b>0.00%</b><span>idle_false_speak（参考）</span></div>
   </div>
 </section>
 
-<!-- 用語 -->
-<section class="ch" id="ch-terms" data-title="用語">
-  <p class="no">—</p>
-  <h1>用語</h1>
-  <p class="lead">本文の点線の語は、ここと同じ説明が開きます。上がかんたんな説明、下が専門的な説明です。</p>
-  <dl class="g stage" id="gloss"></dl>
+<!-- 9 -->
+<section id="todo">
+  <p class="no">09</p>
+  <h2>残課題と、文書の食い違い</h2>
+  <h3>性能・運用</h3>
+  <div class="tw"><table>
+    <tr><th>項目</th><th>内容</th></tr>
+    <tr><td>yield_latency の余裕</td><td>570.6ms で上限 600ms まで 29.4ms（4.9%）。95% 区間の上端 606.2ms は上限を超える。240ms の 1 ヘッドでは 3 tick 目（約 560ms）が下限と確認済みなので、改善するなら PLAYING 専用の 120ms tick など構造を変える必要がある。</td></tr>
+    <tr><td>bc_pass の余裕</td><td>88.97% で基準 85% まで 3.97pt。95% 区間 80.62〜95.62% が基準をまたぐので、合格は統計的には確定していない。</td></tr>
+    <tr><td>相槌の適切さ</td><td>自動評価がない。話題を取り違える例が実際にある（傾斜ボード → 登山靴）。棄却は 40 回中 6 回。</td></tr>
+    <tr><td>相槌の頻度</td><td>20 秒超の語りで発火したクリップは 76.0%（Phase 2b は 84.0%）。約 4 分の 1 は一度も相槌が入らない。</td></tr>
+    <tr><td>自発の評価規模</td><td>実音声の負例は 8 件、continuation の実音声は 16 件だけ。</td></tr>
+    <tr><td>Tofu への統合・実機試運転</td><td>未着手または未了（plan.md Phase 3）。<code>ListeningGuard</code> の段階撤廃も検討のみ。</td></tr>
+  </table></div>
+  <h3>数値と文書の食い違い</h3>
+  <div class="tw"><table>
+    <tr><th>食い違い</th><th>内容と扱い</th></tr>
+    <tr><td>同じ重みなのに指標が違う</td><td>log 04（Phase 1.7）は mid_speech_interrupt 7.18%・speak_recall 82.27%・speak_latency 185.7ms・yield_recall 90.57%・bc_pass 91.18%。log 06 と log 08（Phase 2b / v0.9.2）は 6.22%・83.18%・190.9ms・89.94%・88.97%。listening / playing の重みの SHA256 は一致しているのに値が違い、<b>理由は文書に書かれていない</b>。ランタイム側の変更か測定条件の違いと思われるが未確認。本ページは新しい側（log 08）の値を使った。</td></tr>
+    <tr><td>パスが古い</td><td>log 08 は対象コードを <code>v091/</code> と書くが、実体は <code>v092/</code>（commit 28d1adf）。</td></tr>
+    <tr><td>題名が古い</td><td><code>v092/docs/plan.md</code> の題名は「v0.9.1 開発計画」のまま、中に v0.9.2 の節がある。</td></tr>
+    <tr><td>テスト数が 2 通り</td><td>log 08 の中で 117 passed と 121 passed の両方が出てくる。pytest は実行していないので本ページには載せていない。</td></tr>
+    <tr><td>棄却時の挙動</td><td>log 08 §2.1 は「静的フォールバック」、§5 とコードは「無音スキップ」。コード（§5）に従った。</td></tr>
+  </table></div>
 </section>
 
-<div class="pager" id="pager"></div>
+<footer>tofu-duplex v0.9.2 · v092/docs/model-explainer.html · 数値は上記のログと実装コードから転記。再測定はしていません。</footer>
 </main>
-
-<footer><div class="wrap">tofu-duplex v0.9.2 · 数値は <code>v092/docs/logs/08-v092-dynamic-backchannel-and-proactive.md</code> と実装コードに基づく</div></footer>
-
-<aside id="pop" role="dialog" aria-live="polite" aria-label="用語の説明">
-  <button class="x" aria-label="閉じる">×</button>
-  <h4></h4>
-  <div class="l">かんたんに</div><p class="e"></p>
-  <div class="l">専門的には</div><p class="t"></p>
-</aside>
 
 <script>
 "use strict";
-const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const $=(s,r=document)=>r.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const NS="http://www.w3.org/2000/svg";
 
-/* ---------- 用語 ---------- */
-const GL={
-duplex:["全二重","電話のように、聞きながら同時に話せること。相手が話し始めたら黙る、話の途中で相槌を打つ、ができる。","受信と送信を同時に処理する方式。ここでは入力を 240ms ごとに判定し続け、再生中の割り込み（barge-in）にも対応する。"],
-gemma:["Gemma 4 12B","Google の汎用 AI（言語モデル）。この版は音声をそのまま理解できる。120 億個の調整値（パラメータ）を持つ。","gemma-4-12b-it-qat-q4_0 と mmproj（BF16）。音声は 40ms=640 サンプルを RMSNorm→Linear で 3840 次元へ写し、全 48 層（SWA 40 + Global 8）で処理する。QAT Q4_0 は量子化を見越して学習された 4bit 級の軽量版。"],
-frozen:["凍結","モデルの中身を一切書き換えずに使うこと。元の賢さが壊れない。","重みを更新しない。v09 では機械的に作った学習データで会話知能が落ちた反省から、本体は純正のまま使う方針になった。"],
-hidden:["隠れ状態","モデルが入力を読んだときに内部で作る数字の並び。「いま何を理解しているか」のメモのようなもの。","各層の出力ベクトル（ここでは 3840 次元）。プローブは音声フレーム位置の値を読む。"],
-probe:["プローブ","凍結したモデルの内部をのぞいて、特定の問いに答えるだけの小さな判定器。本体は変えない。","凍結モデルの隠れ状態を入力にする軽量な分類器。ここでは GRU のアンサンブルを純 NumPy で動かす。"],
-gru:["GRU","数字の列を順番に読み、前の内容を少しずつ覚えながら答えを出す小さなニューラルネット。「話がまだ続くか」のような、時間の流れが要る判断に向く。","Gated Recurrent Unit。hidden 128、LayerNorm 付き。1 tick ごとに隠れ状態を持ち越す。"],
-ensemble:["アンサンブル","同じ問いに複数の判定器が答え、平均して使うこと。1 つの外れ値を他が打ち消す。","6 メンバーの log-softmax を平均して出力する。"],
-tick:["tick","判定の 1 刻み。0.24 秒ごとに「いまどうするか」を決める。","40ms フレーム 6 つ＝ 240ms。判定ヘッドは 1 tick に 1 回動く。"],
-bias:["バイアス","各選択肢に足すおまけ点。慎重さの調整つまみ。","判定ヘッドのスコアにクラス別の定数を加え、最大のクラスを選ぶ。聞いている／話している状態で別々に持つ。"],
-hyst:["ヒステリシス","一度の揺れで切り替えない仕組み。エアコンが設定温度ぴったりで入り切りを繰り返さないのと同じ。","連続確認 tick 数や、発火しきい値と再武装しきい値の二段構えで、状態遷移のチャタリングを防ぐ。"],
-ema:["EMA","直近の値を重く、昔の値を軽く混ぜて、ガタつきをなだらかにする平均。","x_t = α·新しい値 + (1−α)·前の値。α = 1 なら平滑化なし。"],
-fsm:["状態機械","「聞いている」「話している」のどちらにいるかを持ち、条件が揃ったときだけ切り替える仕組み。","DuplexSession。LISTENING / PLAYING の 2 状態に、無音ガードや KV 巻き戻しを重ねた層。プローブの出力をそのまま信じず、安全側へ補正する。"],
-kv:["KV キャッシュ","モデルが「ここまで聞いた」内容を覚えておく作業メモ。毎回最初から読み直さなくて済む。","Attention の Key / Value の保存領域。n_ctx = 8192、KV は q8_0。"],
-rollback:["ロールバック","作業メモを途中まで巻き戻すこと。書き足した分を消して、元の続きから再開できる。","llama_memory_seq_rm による末尾削除。SWA 層も戻すため swa_full = True が必須。"],
-bitexact:["ビット完全一致","計算結果が 1 ビットも違わないこと。相槌を作ったあとでも、作らなかったときと全く同じ判断になる証拠。","ロールバック後 663 tick で判定不一致 0、max_abs_logit_diff = 0.0。"],
-edge:["立ち上がりエッジ","値が「上がり始めた瞬間」だけを拾うこと。高いままの間ずっと反応し続けない。","しきい値を超えた tick で 1 回発火し、確率が release しきい値（0.40）以下に戻るまで再武装しない。"],
-logprob1:["1 語判定","「YES か NO か」だけ答えさせて、その確率を見る方法。長い文を作らせないので速い。","YES トークンの確率が 0.05 以上で発火。判定専用の学習はなく、ベースモデルの出力をそのまま使う。"],
-blind:["盲検","学習や調整に一切使っていないデータで測ること。試験問題を事前に見せないのと同じ。","eval_v2 の 872 件は話者も学習と分離（未知 17 話者）。校正の探索にも使っていない。"],
-gate:["ゲート","合格基準。全項目が満たされない限り先へ進まない関門。","Gate 2.5。無改変の eval_candidate.py が 6 項目を判定する。"],
-ci:["95% 信頼区間","測定のぶれの幅。「本当の値はおそらくこの範囲」。","ブートストラップ法で求める。区間が基準線をまたぐと、合否は統計的には確定しない。"],
-recall:["再現率","本物のうち、ちゃんと拾えた割合。","正例のうち正しく検出できたものの比率。"],
-auc:["AUC","2 つを見分ける力。0.5 はあてずっぽう、1.0 は完璧。","ROC 曲線の下の面積。しきい値に依存しない判別力の指標。"],
-backchannel:["相槌","「うん」「なるほど」のように、相手の話を遮らず理解を示す短い返事。","独立二値ヘッド（NO_BACKCHANNEL / ACT_BACKCHANNEL）が発火を決め、内容は Gemma が生成する。"],
-yield:["YIELD（譲る）","AI が話している最中に相手が話し始めたので、黙って声を止めること。","PLAYING ヘッドの ACT_YIELD で TTS を停止し、持ち越した音声を LISTENING へ引き継ぐ。実際に届いた範囲（spokenPrefix）で履歴を整える。"],
-tts:["音声合成（TTS）","文字を声にする機能。","Irodori-TTS v5（4 step）。文節ごとに合成して再生する。文字起こし（ASR）は画面表示用に CPU の qwen3-asr で別途動き、モデルの理解には使わない。"]
-};
-
-/* ---------- 用語ポップオーバー ---------- */
-const pop=$("#pop");let popTerm=null;
-function openTerm(el){
-  const g=GL[el.dataset.k];if(!g)return;
-  if(popTerm)popTerm.setAttribute("aria-expanded","false");
-  popTerm=el;el.setAttribute("aria-expanded","true");
-  $("h4",pop).textContent=g[0];$(".e",pop).textContent=g[1];$(".t",pop).textContent=g[2];
-  pop.classList.add("on");
-}
-function closeTerm(){pop.classList.remove("on");if(popTerm)popTerm.setAttribute("aria-expanded","false");popTerm=null}
-document.addEventListener("click",e=>{
-  const d=e.target.closest("dfn[data-k]");
-  if(d){e.preventDefault();popTerm===d?closeTerm():openTerm(d);return}
-  if(e.target.closest("#pop .x")||!e.target.closest("#pop"))closeTerm();
-});
-document.addEventListener("keydown",e=>{
-  if(e.key==="Escape")closeTerm();
-  const d=e.target.closest&&e.target.closest("dfn[data-k]");
-  if(d&&(e.key==="Enter"||e.key===" ")){e.preventDefault();popTerm===d?closeTerm():openTerm(d)}
-});
-function armTerms(root){$$("dfn[data-k]",root).forEach(d=>{d.tabIndex=0;d.setAttribute("role","button");d.setAttribute("aria-expanded","false")})}
-
-/* ---------- 章 ---------- */
-const CH=["home","arch","probe","bc","proactive","verify","terms"];
-const titles=Object.fromEntries(CH.map(c=>[c,$("#ch-"+c).dataset.title]));
-const nav=$("#nav");
-nav.innerHTML=CH.map(c=>`<button data-c="${c}">${titles[c]}</button>`).join("");
-nav.addEventListener("click",e=>{const b=e.target.closest("button");if(b)go(b.dataset.c)});
-function go(c,push=true){
-  if(!CH.includes(c))c="home";
-  closeTerm();
-  $$(".ch").forEach(s=>s.classList.toggle("on",s.id==="ch-"+c));
-  $$("button",nav).forEach(b=>{if(b.dataset.c===c)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")});
-  const i=CH.indexOf(c),p=CH[i-1],n=CH[i+1];
-  $("#pager").innerHTML=`${p?`<button data-c="${p}">← ${titles[p]}</button>`:"<span></span>"}${n?`<button data-c="${n}">${titles[n]} →</button>`:"<span></span>"}`;
-  if(push&&location.hash!=="#"+c)history.pushState(null,"","#"+c);
-  scrollTo({top:0,behavior:"instant"});
-  document.title=(c==="home"?"":titles[c]+" · ")+"tofu-duplex v0.9.2 — モデル解説";
-  const cur=$("#ch-"+c);if(!cur.dataset.armed){armTerms(cur);cur.dataset.armed=1}
-  if(c==="bc")drawWhen(),drawTL();
-}
-$("#pager").addEventListener("click",e=>{const b=e.target.closest("button[data-c]");if(b)go(b.dataset.c)});
-addEventListener("popstate",()=>go(location.hash.slice(1),false));
-
-/* ---------- 汎用 ---------- */
-function tabs(root,tabsEl,onTab){
-  tabsEl.addEventListener("click",e=>{
-    const b=e.target.closest("button");if(!b)return;
-    $$("button",tabsEl).forEach(x=>x.setAttribute("aria-selected",x===b));
-    $$(".pane",root).forEach(p=>p.classList.toggle("on",p.dataset.p===b.dataset.t));
-    armTerms(root);onTab&&onTab(b.dataset.t);
-  });
-}
-function seg(el,cb){
-  el.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
-    $$("button",el).forEach(x=>x.setAttribute("aria-pressed",x===b));cb(b.dataset.s)});
-}
-const el=(tag,attrs={},html="")=>{const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(html)e.innerHTML=html;return e};
-
-/* ---------- 概要 ---------- */
-const HOME=[
- ["arch","構造","音声が行動になるまでの 5 段"],
- ["probe","判定","聞く・話す・譲る、を決める判定器"],
- ["bc","相槌","いつ、何を言うか"],
- ["proactive","自発","沈黙のあとの一言"],
- ["verify","検証","盲検 872 件、ゲート 6 / 6"]
-];
-$("#home-rows").innerHTML=HOME.map((h,i)=>`<button class="row" data-c="${h[0]}"><span class="n">0${i+1}</span><span class="t">${h[1]}<span class="d">${h[2]}</span></span><span class="a">→</span></button>`).join("");
-$("#home-rows").addEventListener("click",e=>{const b=e.target.closest("button");if(b)go(b.dataset.c)});
-
-/* ---------- 構造 ---------- */
-const FLOW=[
- {t:"マイク",e:"声を 40ms ずつの細切れにして送ります。6 つ集まるごとに、1 回判断します。",x:"16 kHz モノラル float32。640 サンプル＝ 1 フレーム（40ms）、6 フレーム＝ 1 <dfn data-k=\"tick\">tick</dfn>（240ms）。",f:[["40ms","1 フレーム"],["240ms","1 tick"],["16 kHz","サンプリング"]]},
- {t:"Gemma 4 12B",e:"音声をそのまま理解できる大きな AI。ここは一切いじっていません。文字起こしを挟まないので、声色や間も判断に残ります。",x:"音声は RMSNorm→Linear で直接トークン列になり、外部エンコーダも ASR テキストも通らない。全 48 層・完全因果マスク。本体は<dfn data-k=\"frozen\">凍結</dfn>（学習 0）。",f:[["学習 0","本体の更新"],["48","層（SWA 40 + Global 8）"],["Q4_0","QAT 量子化"]]},
- {t:"プローブ",e:"Gemma の頭の中をのぞいて、「話の途中か、終わりか」を当てる小さな判定器です。",x:"6 フレームの平均と最終フレーム（pool6_mean_last, 3840 次元）を、<dfn data-k=\"gru\">GRU</dfn> ×6 のアンサンブルへ。3 ヘッド（聞く・話す・相槌）。純 NumPy で動き、VRAM はほぼ使わない。",f:[["3","ヘッド"],["6","メンバー / ヘッド"],["約 78 MB","重みファイル"]]},
- {t:"状態機械",e:"判定をそのまま信じず、無音なら黙らせ、連続で確認してから動く安全装置。聞いている／話している、の記憶も持ちます。",x:"DuplexSession の 2 状態（LISTENING / PLAYING）に、適応 RMS 無音ガード、確認 tick 数、KV 巻き戻しを重ねる。発話確定後は IDLE で発話を消さない（P0-4）。",f:[["2","状態"],["2.4 秒","無音で聴取を打ち切り"],["45 秒","1 回の聴取の上限"]]},
- {t:"返答と声",e:"「話す」と決まったら、同じ Gemma が日本語で返事を作り、音声合成で声にします。",x:"ACT_SPEAK 確定後に通常生成（最大 128 トークン）。文節ごとに <dfn data-k=\"tts\">TTS</dfn> へ送り、生成中も 240ms ごとに YIELD を監視する（P0-3）。",f:[["128","最大トークン"],["240ms","生成中の監視間隔"]]}
-];
+/* ---- しきい値の模式図（静的） ---- */
 (function(){
-  const flow=$("#flow"),panel=$("#flow-panel");
-  flow.innerHTML=FLOW.map((n,i)=>`<button aria-pressed="false" data-i="${i}"><span class="n">0${i+1}</span><span class="t">${n.t}</span></button>`).join("");
-  const sel=i=>{
-    $$("button",flow).forEach((b,k)=>b.setAttribute("aria-pressed",k===i));
-    const n=FLOW[i];
-    panel.innerHTML=`<h3>${n.t}</h3><span class="k">かんたんに</span><p>${n.e}</p><span class="k">専門的には</span><p>${n.x}</p><div class="facts">${n.f.map(f=>`<div class="fact"><b>${f[0]}</b><span>${f[1]}</span></div>`).join("")}</div>`;
-    armTerms(panel);
-  };
-  flow.addEventListener("click",e=>{const b=e.target.closest("button");if(b)sel(+b.dataset.i)});
-  sel(1);
-})();
-
-/* ---------- 判定 ---------- */
-const CLS={
- listen:[
-  ["ACT_IDLE","無音や物音。何もしない。"],
-  ["ACT_LISTEN","話の途中、言いよどみ。まだ聞き続ける。"],
-  ["ACT_SPEAK","話し終わり。ここで返事を始める。"]],
- play:[
-  ["ACT_IDLE","相手は静か。そのまま話し続ける。"],
-  ["ACT_LISTEN","相槌や咳など、割り込みではない音。話し続ける。"],
-  ["ACT_YIELD","本気で話し始めた。声を止めて<dfn data-k=\"yield\">譲る</dfn>。"]]
-};
-function drawCls(s){
-  $("#cls").innerHTML=CLS[s].map((c,i)=>`<li class="${i===2?"hot":""}"><code>${c[0]}</code><p>${c[1]}</p></li>`).join("")+
-  (s==="listen"?`<li><code style="color:var(--i60)">+ 相槌ヘッド</code><p>聞いている間だけ並走する別の二値ヘッド。上の 3 択には干渉せず、<button class="linkbtn" data-go="bc">相槌</button>の章で扱います。</p></li>`:"");
-}
-seg($("#state-seg"),s=>{drawCls(s);armTerms($("#cls"));$("#bias-block").hidden=s==="play"});drawCls("listen");
-$("#cls").addEventListener("click",e=>{const b=e.target.closest("[data-go]");if(b)go(b.dataset.go)});
-(function(){
-  const base={IDLE:-2.4,LISTEN:-1.0,SPEAK:-0.7},fixed={IDLE:0,LISTEN:0,SPEAK:-0.25};
-  const inp=$("#bias"),out=$("#bias-out"),box=$("#bias-bars");
-  function draw(){
-    const b=+inp.value;out.textContent=b.toFixed(2);
-    const tot={IDLE:base.IDLE+b,LISTEN:base.LISTEN+fixed.LISTEN,SPEAK:base.SPEAK+fixed.SPEAK};
-    const ex=Object.fromEntries(Object.entries(tot).map(([k,v])=>[k,Math.exp(v)]));
-    const z=Object.values(ex).reduce((a,c)=>a+c,0),win=Object.keys(tot).sort((a,c)=>tot[c]-tot[a])[0];
-    box.innerHTML=Object.keys(tot).map(k=>{const p=ex[k]/z*100;return`<div class="bar ${k===win?"win":""}"><code>ACT_${k}</code><i style="--w:${p.toFixed(1)}%"></i><em>${p.toFixed(0)}%</em></div>`}).join("");
-  }
-  inp.addEventListener("input",draw);$("#bias-reset").addEventListener("click",()=>{inp.value=2.75;draw()});draw();
-})();
-
-/* ---------- 相槌：いつ ---------- */
-const BUMPS=[[12,.93,2.2],[30,.84,2.5],[46,.92,1.8],[50,.94,1.8],[68,.88,2.2]];
-const PROB=Array.from({length:80},(_,t)=>Math.min(.98,.04+BUMPS.reduce((s,[c,a,w])=>s+a*Math.exp(-(((t-c)/w)**2)),0)));
-function fires(thr,rearm){
-  const out=[];let armed=true;
-  PROB.forEach((p,t)=>{
-    if(armed&&p>=thr){out.push(t);armed=false}
-    else if(!armed&&p<=(rearm?.40:thr))armed=true;
-  });return out;
-}
-function drawWhen(){
-  const svg=$("#when-svg"),thr=+$("#thr").value,rearm=$("#rearm").checked;
-  $("#thr-out").textContent=thr.toFixed(2);
-  const L=34,R=8,T=10,B=24,W=680,H=190,pw=W-L-R,ph=H-T-B;
-  const X=t=>L+t/(PROB.length-1)*pw,Y=p=>T+(1-p)*ph;
-  const f=fires(thr,rearm);
+  const bumps=[[12,.93,2.2],[30,.84,2.5],[46,.92,1.8],[50,.94,1.8],[68,.88,2.2]];
+  const P=Array.from({length:80},(_,t)=>Math.min(.98,.04+bumps.reduce((s,[c,a,w])=>s+a*Math.exp(-(((t-c)/w)**2)),0)));
+  const thr=.9,rel=.4,L=34,R=8,T=14,B=26,W=700,H=200,pw=W-L-R,ph=H-T-B;
+  const X=t=>L+t/(P.length-1)*pw,Y=p=>T+(1-p)*ph;
+  const fires=[];let armed=true;
+  P.forEach((p,t)=>{if(armed&&p>=thr){fires.push(t);armed=false}else if(!armed&&p<=rel)armed=true});
   let s=`<line class="axis" x1="${L}" x2="${W-R}" y1="${Y(0)}" y2="${Y(0)}"/>`;
-  [0,5,10,15].forEach(sec=>{const t=sec/.24;s+=`<text x="${X(t)}" y="${H-6}" text-anchor="middle">${sec}秒</text>`});
-  [0,.5,1].forEach(v=>s+=`<text x="${L-6}" y="${Y(v)+4}" text-anchor="end">${v}</text>`);
-  s+=`<line class="rel" x1="${L}" x2="${W-R}" y1="${Y(.4)}" y2="${Y(.4)}"/><text x="${W-R}" y="${Y(.4)-5}" text-anchor="end">解除 0.40</text>`;
-  s+=`<path class="curve" d="${PROB.map((p,t)=>(t?"L":"M")+X(t).toFixed(1)+" "+Y(p).toFixed(1)).join("")}"/>`;
-  s+=`<line class="thr" x1="${L}" x2="${W-R}" y1="${Y(thr)}" y2="${Y(thr)}"/><text x="${L+4}" y="${Y(thr)-5}" style="fill:var(--accent)">しきい値 ${thr.toFixed(2)}</text>`;
-  f.forEach(t=>{s+=`<line class="thr" x1="${X(t)}" x2="${X(t)}" y1="${Y(PROB[t])}" y2="${Y(0)}" style="stroke-dasharray:2 3"/><circle class="fire" cx="${X(t)}" cy="${Y(PROB[t])}" r="4.5"/><text x="${X(t)}" y="${Y(PROB[t])-10}" text-anchor="middle" style="fill:var(--accent);font-weight:700">相槌</text>`});
-  svg.innerHTML=s;
-  const hump=f.filter(t=>t>=44&&t<=56).length;
-  $("#when-note").textContent=`${Math.round(PROB.length*.24)} 秒のうち ${f.length} 回発火。`+(f.length===0?" しきい値が高すぎて、どの山も越えられません。":hump>1?" 山の途中で少し下がっただけでも再武装されて、同じ山で 2 回鳴りました。":" 谷の浅い山でも、同じ山の中では 1 回だけ鳴ります。");
-}
-$("#thr").addEventListener("input",drawWhen);$("#rearm").addEventListener("change",drawWhen);
-
-/* ---------- 相槌：何を ---------- */
-const STEPS=[
- ["相槌ヘッドが発火","聞き取りは続いている途中で、KV には相手の声がそのまま積まれています。ここで一言いれてよい、と小さな GRU が判断しました。"],
- ["位置を記録","あとで確実に戻れるよう、ここまでの位置と音声トークン数を保存します。"],
- ["ヒントを足して 1 フレーズ生成","「相手の言葉を拾って、理解が伝わる軽い一言を」というヒントを足し、Gemma が音声から直接作ります。例：<b>「パンクしたんですね。」</b>（203.8ms）。中央値は約 228ms。"],
- ["巻き戻す","足した分をすべて消し、保存した位置へ戻します。聞き取りは何事もなかったように続き、判定が変わった tick は 0 / 663 でした。"]
-];
-(function(){
-  let cur=0;const box=$("#steps"),p=$("#what-panel"),kv=$("#kv"),m=$("#kv-m");
-  box.innerHTML=STEPS.map((_,i)=>`<button data-i="${i}" aria-label="手順 ${i+1}">${i+1}</button>`).join("")+`<span class="sp"></span><button class="linkbtn" id="st-next" style="width:auto;height:auto;border:0;border-radius:0;display:inline">次へ →</button>`;
-  function draw(){
-    $$("button[data-i]",box).forEach((b,i)=>i===cur?b.setAttribute("aria-current","step"):b.removeAttribute("aria-current"));
-    kv.classList.toggle("g3",cur===2);
-    const at=[null,"100%","66.7%","100%"][cur];
-    m.style.opacity=at?1:0;if(at){m.style.left=at;m.textContent=cur===3?"戻った位置":"保存した位置"}
-    p.innerHTML=`<h3>${STEPS[cur][0]}</h3><p style="margin-top:.5rem">${STEPS[cur][1]}</p>`;
-    $("#st-next").textContent=cur===STEPS.length-1?"最初から":"次へ →";
-  }
-  box.addEventListener("click",e=>{
-    if(e.target.id==="st-next"){cur=(cur+1)%STEPS.length;draw();return}
-    const b=e.target.closest("button[data-i]");if(b){cur=+b.dataset.i;draw()}
-  });
-  draw();
+  [0,5,10,15].forEach(sec=>s+=`<text class="m" x="${X(sec/.24)}" y="${H-8}" text-anchor="middle">${sec}秒</text>`);
+  [0,.5,1].forEach(v=>s+=`<text class="m" x="${L-6}" y="${Y(v)+4}" text-anchor="end">${v}</text>`);
+  s+=`<line class="axis" stroke-dasharray="3 3" x1="${L}" x2="${W-R}" y1="${Y(rel)}" y2="${Y(rel)}"/><text class="m" x="${W-R}" y="${Y(rel)-5}" text-anchor="end">再武装 0.40</text>`;
+  s+=`<path class="curve" d="${P.map((p,t)=>(t?"L":"M")+X(t).toFixed(1)+" "+Y(p).toFixed(1)).join("")}"/>`;
+  s+=`<line class="ac" x1="${L}" x2="${W-R}" y1="${Y(thr)}" y2="${Y(thr)}"/><text class="m" x="${L+4}" y="${Y(thr)-6}" style="fill:var(--accent)">発火 0.90</text>`;
+  fires.forEach(t=>s+=`<circle class="acf" cx="${X(t)}" cy="${Y(P[t])}" r="4.5"/><text x="${X(t)}" y="${Y(P[t])-10}" text-anchor="middle" style="fill:var(--accent);font-weight:700">相槌</text>`);
+  s+=`<text class="m" x="${X(30)+16}" y="${Y(.62)}">0.84 止まり → 鳴らない</text>`;
+  $("#hyst").innerHTML=s;
 })();
 
-/* ---------- 相槌：実例 ---------- */
+/* ---- 通し再生 ---- */
 const EV=[
- {t:14.4,k:"nod",x:"すごいですね。",p:.9433,l:77.7,s:133.8},
- {t:22.8,k:"nod",x:"えっ、30キロ地点ですか。",p:.9106,l:158.6,s:215.5},
- {t:31.92,k:"nod",x:"わあ。",p:.9362,l:81.4,s:145.2},
- {t:36.24,k:"reply",x:"すごいです、本当におめでとうございます。ご学友、最後まで走り切ったのは本当に素晴らしいことですよ。",g:354.5,s:348.5,d:9.84},
- {t:55.2,k:"reply",x:"わあ、保護猫シェルターの件ですね。素敵な活動だと思いますよ。",g:243.7,s:274.4,d:6.16,cut:56.88},
- {t:56.88,k:"yield",pre:"わあ、保護猫",full:"わあ、保護猫シェルターの件ですね。素敵な活動だと思いますよ。"},
- {t:63.12,k:"nod",x:"ええ、詳しく教えてくださるんですね。",p:.9359,l:155.5,s:222.8},
- {t:67.2,k:"nod",x:"あ、猫ちゃんですね。",p:.9123,l:120.7,s:166.8},
- {t:76.8,k:"nod",x:"そっとしてくれたのですね。",p:.9334,l:134.8,s:152.4},
- {t:83.28,k:"reply",x:"それは運命的な出会いですね。その子との生活が始まるのが楽しみですね。",g:292.6,s:298.2,d:7.32},
- {t:100.56,k:"nod",x:"あ、何かが飛んできたんですね。",p:.9056,l:158.6,s:212.1},
- {t:105.12,k:"nod",x:"えっ、自転車から何か飛び出してきたんですか。",p:.9443,l:199.5,s:226.6},
- {t:110.16,k:"nod",x:"うわぁ、びっくりしましたね。",p:.9089,l:155.5,s:158.3},
- {t:123.12,k:"nod",x:"パンクって大変ですよね。",p:.9153,l:131.3,s:184.6},
- {t:125.28,k:"reply",x:"自転車のパンクは大変でしたね。でも自力で直せたのはすごいです。",g:335.0,s:298.5,d:7.16},
- {t:139.92,k:"judge",p:0,th:.05}
-];
-function drawTL(){
-  const svg=$("#tl");if(svg.dataset.done)return;svg.dataset.done=1;
-  const W=680,L=8,R=8,TOT=140.88,X=t=>L+t/TOT*(W-L-R),axis=100;
-  let s=`<line class="axis" x1="${L}" x2="${W-R}" y1="${axis}" y2="${axis}"/>`;
-  [0,30,60,90,120].forEach(t=>s+=`<text x="${X(t)}" y="${axis+16}" text-anchor="middle">${t}秒</text>`);
-  svg.innerHTML=s;
-  EV.forEach((v,i)=>{
-    let g;
-    if(v.k==="nod"){g=el("g",{role:"button",tabindex:0,"data-i":i,"aria-label":"相槌 "+v.x});
-      g.append(el("circle",{cx:X(v.t),cy:34,r:5.5,fill:"var(--accent)"}),el("rect",{x:X(v.t)-9,y:18,width:18,height:40,fill:"transparent"}));}
-    else if(v.k==="reply"){const end=v.cut||v.t+v.d;g=el("g",{role:"button",tabindex:0,"data-i":i,"aria-label":"返答"});
-      g.append(el("rect",{x:X(v.t),y:62,width:Math.max(3,X(end)-X(v.t)),height:12,rx:2,fill:"var(--ink)",opacity:.78}),el("rect",{x:X(v.t),y:56,width:Math.max(14,X(end)-X(v.t)),height:26,fill:"transparent"}));}
-    else if(v.k==="yield"){g=el("g",{role:"button",tabindex:0,"data-i":i,"aria-label":"割り込み"});
-      g.append(el("path",{d:`M${X(v.t)-5} 59 l10 10 m0 -10 l-10 10`,stroke:"var(--accent)","stroke-width":2,fill:"none"}),el("rect",{x:X(v.t)-9,y:54,width:18,height:22,fill:"transparent"}));}
-    else{g=el("g",{role:"button",tabindex:0,"data-i":i,"aria-label":"自発判定"});
-      g.append(el("circle",{cx:X(v.t),cy:88,r:4.5,fill:"none",stroke:"var(--i60)","stroke-width":1.5}),el("rect",{x:X(v.t)-9,y:78,width:18,height:20,fill:"transparent"}));}
-    svg.append(g);
-  });
-  const panel=$("#tl-panel");
-  const sel=i=>{
-    $$("g[role=button]",svg).forEach(g=>g.classList.toggle("sel",+g.dataset.i===i));
-    const v=EV[i],tm=`${v.t.toFixed(1)} 秒`;let h;
-    if(v.k==="nod")h=`<h3>相槌「${esc(v.x)}」</h3><p class="note" style="margin-top:.25rem">${tm}</p><div class="facts"><div class="fact"><b>${v.p.toFixed(3)}</b><span>発火時の確率（しきい値 0.90）</span></div><div class="fact"><b>${v.l.toFixed(0)}ms</b><span>Gemma が言葉を作る時間</span></div><div class="fact"><b>${v.s.toFixed(0)}ms</b><span>声にする時間</span></div></div>`;
-    else if(v.k==="reply")h=`<h3>返答</h3><p class="note" style="margin-top:.25rem">${tm}${v.cut?" ・途中で割り込まれた":""}</p><p style="margin-top:.6rem;color:var(--ink)">${esc(v.x)}</p><div class="facts"><div class="fact"><b>${v.g.toFixed(0)}ms</b><span>返事を作る時間</span></div><div class="fact"><b>${v.s.toFixed(0)}ms</b><span>声にする時間</span></div><div class="fact"><b>${v.d.toFixed(1)}秒</b><span>再生の長さ</span></div></div>`;
-    else if(v.k==="yield")h=`<h3>割り込み → 声を止めた</h3><p class="note" style="margin-top:.25rem">${tm}</p><p style="margin-top:.6rem">相手が話し始めたので停止。相手に届いたのは <b style="color:var(--accent)">「${esc(v.pre)}」</b>まで。履歴にもこの範囲だけを残します。</p><p class="note" style="margin-top:.5rem">本来の返答：${esc(v.full)}</p>`;
-    else h=`<h3>自発判定 → NO</h3><p class="note" style="margin-top:.25rem">${tm}</p><p style="margin-top:.6rem">返答のあと沈黙が続き、「自分から話すか」を判定。YES の確率 ${v.p.toFixed(1)} はしきい値 ${v.th} 未満なので、何も言いませんでした。</p>`;
-    panel.innerHTML=h;
-  };
-  svg.addEventListener("click",e=>{const g=e.target.closest("g[role=button]");if(g)sel(+g.dataset.i)});
-  svg.addEventListener("keydown",e=>{const g=e.target.closest("g[role=button]");if(g&&(e.key==="Enter"||e.key===" ")){e.preventDefault();sel(+g.dataset.i)}});
-  /* 凡例 */
-  const lg=el("g");lg.innerHTML=`<circle cx="${L+4}" cy="8" r="4" fill="var(--accent)"/><text x="${L+14}" y="12">相槌</text><rect x="${L+56}" y="3" width="16" height="9" rx="2" fill="var(--ink)" opacity=".78"/><text x="${L+78}" y="12">返答</text><path d="M${L+120} 4 l8 8 m0 -8 l-8 8" stroke="var(--accent)" stroke-width="2" fill="none"/><text x="${L+134}" y="12">割り込み</text><circle cx="${L+196}" cy="8" r="4" fill="none" stroke="var(--i60)" stroke-width="1.5"/><text x="${L+206}" y="12">自発判定</text>`;
-  svg.append(lg);
-  sel(0);
-  const nods=EV.filter(v=>v.k==="nod").map(v=>v.l).sort((a,b)=>a-b),mid=(nods[4]+nods[5])/2;
-  $("#tl-sum").textContent=`相槌 ${nods.length} 件（言葉を作るのに中央値 ${mid.toFixed(0)}ms）・返答 4 件・割り込み 1 回・自発 0 回。入力は評価用の朗読 3 本で、会話相手が実在したわけではありません。`;
-}
-
-/* ---------- 自発 ---------- */
-const PRO={
- cont:{n:"続き（continuation）",w:"2.4 秒",q:"直前の AI の発話が「話し途中で切れていて、続けるのが自然」か、「完結していて待つべき」か。",m:[["1.0000","<dfn data-k=\"auc\">AUC</dfn>（実音声 16 件）"],["0%","誤発火"],["96.7%","正答率（台本 60 件）"]],s:"相手の割り込みなどで話が途中で止まったあと、AI が続きを話すか。"},
- init:{n:"自分から（initiative）",w:"7.0 秒",q:"沈黙が「困っている・問いに答えがない」なら声をかける。「思い出している・作業や計算に集中している」なら黙る。",m:[["0.881 → 0.926","AUC（台本 60 件）"],["1 / 8 → 0 / 8","実音声の負例で誤発火"],["約 100ms","判定にかかる時間"]],s:"返答のあと相手が黙り込んだとき、AI から声をかけるか。"}
-};
-function drawPro(k){
-  const d=PRO[k];
-  $("#pro-panel").innerHTML=`<h3>${d.n}</h3><p style="margin-top:.4rem">${d.s}</p><span class="k">待つ時間</span><p>${d.w}の沈黙のあとに判定する。YES の確率が 0.05 以上なら発火。</p><span class="k">Gemma への問い</span><p>${d.q}</p><div class="facts">${d.m.map(f=>`<div class="fact"><b>${f[0]}</b><span>${f[1]}</span></div>`).join("")}</div>`;
-  armTerms($("#pro-panel"));
-}
-seg($("#pro-seg"),drawPro);drawPro("cont");
-tabs($("#ch-proactive"),$("#pro-tabs"));
-const GEN={old:["えっ、まだ話してくれないんですか？","何かいいアイデア浮かんだ？","考え込んでるんですか。少しヒントをあげましょうか。"],new:["猫ちゃんがどんないたずらをしたのか詳しく教えてほしいです。","結論から先に書くか、それとも背景から順に説明するかどっちがいいかな。","考え込んでるみたいですけど、食べ物に関するものですよ。"]};
-function drawGen(k){$("#gen-list").innerHTML=GEN[k].map(t=>`<li class="${k==="old"?"old":""}">${esc(t)}</li>`).join("")}
-seg($("#gen-seg"),drawGen);drawGen("new");
-
-/* ---------- 検証 ---------- */
-const GATES=[
- {n:"ambient_5min",d:"環境音だけの 5 分間で、勝手に反応した回数",v:0,u:"/分",t:.2,dir:"le",lo:0,hi:.3,ci:"0 回 / 300 秒",f:v=>v.toFixed(1)},
- {n:"mid_speech_interrupt",d:"相手が話している最中に、誤って割り込んだ割合",v:6.22,u:"%",t:10,dir:"le",lo:0,hi:15,ci:[2.93,9.72]},
- {n:"speak_latency",d:"話し終わってから返事を始めると判定するまでの時間",v:190.9,u:"ms",t:480,dir:"le",lo:0,hi:720,ci:[159.1,213.8]},
- {n:"yield_recall",d:"話している最中の本物の割り込みを、拾えた割合（<dfn data-k=\"recall\">再現率</dfn>）",v:89.94,u:"%",t:85,dir:"ge",lo:60,hi:100,ci:[85.16,94.30]},
- {n:"yield_latency",d:"相手が割り込んでから、声を止めると判定するまでの時間",v:570.6,u:"ms",t:600,dir:"le",lo:0,hi:900,ci:[534.4,606.2]},
- {n:"bc_pass",d:"割り込みではない相槌を、割り込みと誤認せず聞き流せた割合",v:88.97,u:"%",t:85,dir:"ge",lo:60,hi:100,ci:[80.62,95.62]}
+ [14.4,"相槌","すごいですね。","p 0.943 / 78"],
+ [22.8,"相槌","えっ、30キロ地点ですか。","p 0.911 / 159"],
+ [31.92,"相槌","わあ。","p 0.936 / 81"],
+ [36.24,"返答","すごいです、本当におめでとうございます。ご学友、最後まで走り切ったのは本当に素晴らしいことですよ。","355"],
+ [55.2,"返答","わあ、保護猫シェルターの件ですね。素敵な活動だと思いますよ。","244"],
+ [56.88,"割り込み","声を止めた。相手に届いたのは「わあ、保護猫」まで","—"],
+ [63.12,"相槌","ええ、詳しく教えてくださるんですね。","p 0.936 / 156"],
+ [67.2,"相槌","あ、猫ちゃんですね。","p 0.912 / 121"],
+ [76.8,"相槌","そっとしてくれたのですね。","p 0.933 / 135"],
+ [83.28,"返答","それは運命的な出会いですね。その子との生活が始まるのが楽しみですね。","293"],
+ [100.56,"相槌","あ、何かが飛んできたんですね。","p 0.906 / 159"],
+ [105.12,"相槌","えっ、自転車から何か飛び出してきたんですか。","p 0.944 / 200"],
+ [110.16,"相槌","うわぁ、びっくりしましたね。","p 0.909 / 156"],
+ [123.12,"相槌","パンクって大変ですよね。","p 0.915 / 131"],
+ [125.28,"返答","自転車のパンクは大変でしたね。でも自力で直せたのはすごいです。","335"],
+ [139.92,"自発判定","initiative → NO（確率 0.0 ＜ 0.05）。何も言わない","—"]
 ];
 (function(){
-  const box=$("#gates"),panel=$("#gate-panel"),W=680,Hh=22;
-  const fmt=(g,v)=>(g.f?g.f(v):(g.u==="ms"?v.toFixed(1):v.toFixed(g.u==="%"?2:1)))+g.u;
-  box.innerHTML=GATES.map((g,i)=>{
-    const PAD=8,X=v=>PAD+(v-g.lo)/(g.hi-g.lo)*(W-2*PAD),tx=X(g.t),ok=g.dir==="le"?[PAD,tx]:[tx,W-PAD];
-    const ci=Array.isArray(g.ci)?`<line x1="${X(g.ci[0])}" x2="${X(g.ci[1])}" y1="11" y2="11" stroke="var(--i45)" stroke-width="1.5"/><line x1="${X(g.ci[0])}" x2="${X(g.ci[0])}" y1="6" y2="16" stroke="var(--i45)"/><line x1="${X(g.ci[1])}" x2="${X(g.ci[1])}" y1="6" y2="16" stroke="var(--i45)"/>`:"";
-    return `<button class="gate" data-i="${i}" aria-pressed="false"><div class="h"><b>${g.n}</b><span>${fmt(g,g.v)} ${g.dir==="le"?"≤":"≥"} ${g.t}${g.u} <span style="color:var(--ink);font-weight:700;margin-left:.4rem">PASS</span></span></div><svg viewBox="0 0 ${W} ${Hh}"><rect x="${ok[0]}" y="2" width="${ok[1]-ok[0]}" height="${Hh-4}" fill="var(--i05)"/>${ci}<line x1="${tx}" x2="${tx}" y1="0" y2="${Hh}" stroke="var(--accent)" stroke-width="1.5"/><circle cx="${X(g.v)}" cy="11" r="5" fill="var(--ink)"/></svg></button>`;
-  }).join("");
-  const margin=g=>Math.abs(g.v-g.t)/g.t*100;
-  const sel=i=>{
-    $$(".gate",box).forEach((b,k)=>{b.classList.toggle("sel",k===i);b.setAttribute("aria-pressed",k===i)});
-    const g=GATES[i],isCI=Array.isArray(g.ci),ci=isCI?`${g.ci[0]} 〜 ${g.ci[1]}${g.u}`:g.ci;
-    const cross=Array.isArray(g.ci)&&(g.ci[0]<g.t&&g.ci[1]>g.t);
-    panel.innerHTML=`<h3>${g.n}</h3><p style="margin-top:.4rem">${g.d}。</p><div class="facts"><div class="fact"><b>${fmt(g,g.v)}</b><span>測定値</span></div><div class="fact"><b>${g.dir==="le"?"≤":"≥"} ${g.t}${g.u}</b><span>合格基準</span></div><div class="fact"><b>${margin(g).toFixed(1)}%</b><span>基準までの余裕</span></div></div><span class="k">${isCI?'<dfn data-k="ci">95% 信頼区間</dfn>':"測定規模"}</span><p>${ci}${cross?"　<b style=\"color:var(--accent)\">基準線をまたぐ</b>":""}</p>`;
-    armTerms(panel);
-  };
-  box.addEventListener("click",e=>{const b=e.target.closest(".gate");if(b)sel(+b.dataset.i)});
-  sel(4);
+  const W=700,L=8,R=8,TOT=140.88,X=t=>L+t/TOT*(W-L-R);
+  let s=`<line class="axis" x1="${L}" x2="${W-R}" y1="66" y2="66"/>`;
+  [0,30,60,90,120].forEach(t=>s+=`<text class="m" x="${X(t)}" y="84" text-anchor="middle">${t}秒</text>`);
+  const dur={36.24:9.84,55.2:1.68,83.28:7.32,125.28:7.16};
+  EV.forEach(([t,k])=>{
+    if(k==="相槌")s+=`<circle class="acf" cx="${X(t)}" cy="22" r="5"/>`;
+    else if(k==="返答")s+=`<rect x="${X(t)}" y="36" width="${Math.max(3,X(t+dur[t])-X(t))}" height="11" rx="2" fill="var(--ink)" opacity=".75"/>`;
+    else if(k==="割り込み")s+=`<path d="M${X(t)-5} 33l10 10m0-10l-10 10" stroke="var(--accent)" stroke-width="2" fill="none"/>`;
+    else s+=`<circle cx="${X(t)}" cy="58" r="4" fill="none" stroke="var(--i60)" stroke-width="1.5"/>`;
+  });
+  s+=`<text class="m" x="${L}" y="9">● 相槌　▬ 返答（長さ＝再生時間）　✕ 割り込み　○ 自発判定</text>`;
+  $("#tl").innerHTML=s;
+  $("#tltable").insertAdjacentHTML("beforeend",EV.map(([t,k,x,m])=>`<tr><td class="n">${t.toFixed(1)}</td><td class="nw ${k==="割り込み"?"ng":""}" style="${k==="割り込み"?"":"font-weight:400;color:var(--i60)"}">${k}</td><td>${esc(x)}</td><td class="n">${m}</td></tr>`).join(""));
 })();
 
-/* ---------- 用語集 ---------- */
-$("#gloss").innerHTML=Object.values(GL).map(g=>`<dt>${g[0]}</dt><dd>${g[1]}<small>${g[2]}</small></dd>`).join("");
-
-/* ---------- 起動 ---------- */
-go(location.hash.slice(1),false);
-tabs($("#ch-bc"),$("#bc-tabs"),t=>{if(t==="when")drawWhen();if(t==="real")drawTL()});
+/* ---- ゲート表 ---- */
+(function(){
+  const G=[
+   {n:"ambient_5min",d:"環境音だけの 5 分間で、勝手に反応した回数（/分）",v:0,t:.2,dir:"le",lo:0,hi:.3,u:"/分",ci:"0 回 / 300 秒",txt:"0.0"},
+   {n:"mid_speech_interrupt",d:"相手がまだ話している途中のクリップ（209 件）で、AI が返事を始めてしまった割合",v:6.22,t:10,dir:"le",lo:0,hi:15,u:"%",ci:[2.93,9.72]},
+   {n:"speak_latency_ms",d:"相手が話し終えてから、SPEAK を出すまでの時間（中央値）",v:190.9,t:480,dir:"le",lo:0,hi:720,u:"ms",ci:[159.1,213.8]},
+   {n:"yield_recall",d:"AI の再生中に本物の割り込みが来たクリップで、YIELD を出せた割合",v:89.94,t:85,dir:"ge",lo:60,hi:100,u:"%",ci:[85.16,94.30]},
+   {n:"yield_latency_ms",d:"割り込みの発話が始まってから、YIELD を出すまでの時間（中央値）",v:570.6,t:600,dir:"le",lo:0,hi:900,u:"ms",ci:[534.4,606.2]},
+   {n:"bc_pass",d:"AI の再生中に相槌程度の声が来たクリップで、割り込みと誤認せず聞き流せた割合",v:88.97,t:85,dir:"ge",lo:60,hi:100,u:"%",ci:[80.62,95.62]}
+  ];
+  const W=240,H=22,PAD=8;
+  const rows=G.map(g=>{
+    const X=v=>PAD+(v-g.lo)/(g.hi-g.lo)*(W-2*PAD),tx=X(g.t),ok=g.dir==="le"?[PAD,tx]:[tx,W-PAD];
+    const isCI=Array.isArray(g.ci);
+    const ci=isCI?`<line x1="${X(g.ci[0])}" x2="${X(g.ci[1])}" y1="11" y2="11" stroke="var(--i45)" stroke-width="1.5"/><line x1="${X(g.ci[0])}" x2="${X(g.ci[0])}" y1="6" y2="16" stroke="var(--i45)"/><line x1="${X(g.ci[1])}" x2="${X(g.ci[1])}" y1="6" y2="16" stroke="var(--i45)"/>`:"";
+    const svg=`<svg viewBox="0 0 ${W} ${H}" style="min-width:0;width:15rem"><rect x="${ok[0]}" y="2" width="${ok[1]-ok[0]}" height="${H-4}" fill="var(--i05)"/>${ci}<line x1="${tx}" x2="${tx}" y1="0" y2="${H}" stroke="var(--accent)" stroke-width="2"/><circle cx="${X(g.v)}" cy="11" r="4.5" fill="var(--ink)"/></svg>`;
+    const cross=isCI&&g.ci[0]<g.t&&g.ci[1]>g.t;
+    const margin=Math.abs(g.v-g.t)/g.t*100;
+    const val=g.txt||`${g.v}${g.u}`;
+    return `<tr><td style="min-width:15rem">${g.n}<br><span class="g" style="font-weight:400">${g.d}</span></td><td class="nw">${svg}<span class="g">${val} ${g.dir==="le"?"≤":"≥"} ${g.t}${g.u}　<b class="ok">PASS</b></span></td><td class="n ${cross?"ng":""}">${isCI?g.ci[0]+" 〜 "+g.ci[1]+(cross?"<br>基準をまたぐ":""):g.ci}</td><td class="n ${margin<6?"ng":""}">${g.n==="ambient_5min"?"—":margin.toFixed(1)+"%"}</td></tr>`;
+  }).join("");
+  $("#gtable").insertAdjacentHTML("beforeend",rows);
+})();
 </script>
 </body>
 </html>
