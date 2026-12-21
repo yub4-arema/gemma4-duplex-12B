@@ -119,7 +119,7 @@ class SessionConfig:
     # Why on by default: a reply that dodges the question (`えっ、何ですか`) kept in history teaches the next
     # reply to dodge too; 14 turns in a row were measured without this.
     quarantine_escape_replies: bool = True
-    in_gen_probe_token_interval: int = 8
+    in_gen_probe_token_interval: int = 4
     speech_onset_confirm_ticks: int = 1
     speak_confirm_ticks: int = 1
     yield_confirm_ticks: int = 1
@@ -1186,8 +1186,10 @@ class DuplexSession:
             if flushed_now:
                 _flush_clause()
 
-            # P0-3: once first TTS clause is out, check buffered incoming PCM at clause / interval boundaries.
-            if first_clause_sent and pop_incoming_pcm is not None and (
+            # P0-3: continuously check buffered incoming PCM during generation so that if the user
+            # keeps speaking after an early ACT_SPEAK, the model yields before TTS even starts.
+            # On silent PCM `probe_gate` skips the probe at ~0 ms cost.
+            if pop_incoming_pcm is not None and (
                 flushed_now or (len(gen_tokens) % max(1, self.cfg.in_gen_probe_token_interval) == 0)
             ):
                 raw_pcm = pop_incoming_pcm()

@@ -201,6 +201,13 @@ class RealtimeAudioOutput:
         with self._lock:
             return self._bc_gen
 
+    def remaining_reply_ms(self, reply_id: str) -> float:
+        with self._lock:
+            rem_samples = sum(
+                max(0, pcm.size - offset) for rid, _cl, pcm, offset in self._reply_queue if rid == reply_id
+            )
+            return rem_samples * 1000.0 / max(1, self.sample_rate)
+
     def has_pending_reply(self, reply_id: str) -> bool:
         with self._lock:
             return any(item[0] == reply_id for item in self._reply_queue)
@@ -569,8 +576,10 @@ class DiscordDuplexBridge:
                 await r.synth_chain
             except asyncio.CancelledError:
                 return
-        while self.reply is r and not r.cancelled and self.output.has_pending_reply(r.id):
-            await asyncio.sleep(0.03)
+        # Return to LISTENING as the final trimmed post-roll fade-out finishes (~80 ms) so the
+        # model is already listening the instant the last spoken syllable ends.
+        while self.reply is r and not r.cancelled and self.output.remaining_reply_ms(r.id) > 80.0:
+            await asyncio.sleep(0.015)
         if self.reply is not r or r.cancelled:
             return
         self.reply = None

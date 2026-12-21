@@ -1786,8 +1786,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--hold-speak-on-voice",
         action=flag,
-        default=True,
-        help="Hold a probe ACT_SPEAK on a tick that holds sound for one tick (the speaker may be mid-word).",
+        default=False,
+        help="Hold a probe ACT_SPEAK on a tick that holds sound for one tick (off by default in v0.9.3: trust the probe + continuous P0-3).",
     )
     p.add_argument("--in-gen-silence-skip", action=flag, default=True, help="No P0-3 probe on silent PCM.")
     p.add_argument(
