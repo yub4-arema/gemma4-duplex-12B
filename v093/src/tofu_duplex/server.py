@@ -5,7 +5,7 @@ Exposes:
 - `GET /talk` (and `/`): the one-page microphone chat `talk_ui.html`, with `GET /v1/talk/default-prompt`
   (condensed persona, plain text) and `POST /v1/tts` (same-origin proxy to the TTS server).
 - `POST /v1/judge`: Tofulive text turns (comment / manual / topic / Thinker memo) via `DuplexSession.generate_text_turn`.
-- `WS /v1/duplex`: continuous 16 kHz PCM streaming, 240 ms probe decisions, clause streaming, P0-3 `ACT_YIELD` barge-in, `playback.started` / `playback.stopped` (`spokenPrefix`), and non-blocking async CPU ASR (`transcript.ready`).
+- `WS /v1/duplex`: continuous 16 kHz PCM streaming with optional per-connection noise-gated input AGC, 240 ms probe decisions, clause streaming, P0-3 `ACT_YIELD` barge-in, `playback.started` / `playback.stopped` (`spokenPrefix`), and non-blocking async CPU ASR (`transcript.ready`).
 
 Safety guards (`GuardConfig`) force a decision when the probe keeps listening through silence or past a span
 cap, and rebuild the session after a failed decode; each trigger is counted in `/health` `guard_counts`.
@@ -51,7 +51,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 import numpy as np
 
-from .audio_dsp import trim_wav_silence
+from .audio_dsp import StreamingAGC, trim_wav_silence
 from .probe import OptionCProbe, parse_bias
 from .proactive import (
     CONTINUATION_GEN_INSTRUCTION,
@@ -669,6 +669,7 @@ class DuplexRuntime:
         proactive_cfg: ProactiveConfig | None = None,
         memory_summary_enabled: bool = True,
         memory_summary_max_tokens: int = 112,
+        input_agc_enabled: bool = False,
     ) -> None:
         if backchannel_mode not in ("dynamic", "static"):
             raise ValueError(f"backchannel_mode must be 'dynamic' or 'static', got {backchannel_mode!r}")
@@ -686,6 +687,7 @@ class DuplexRuntime:
         self.proactive_cfg = proactive_cfg or ProactiveConfig()
         self.memory_summary_enabled = bool(memory_summary_enabled)
         self.memory_summary_max_tokens = max(32, int(memory_summary_max_tokens))
+        self.input_agc_enabled = bool(input_agc_enabled)
         if session_cfg is None:
             session_cfg = SessionConfig(**probe.session_config_overrides()) if probe else SessionConfig()
         self.session_cfg = session_cfg
@@ -737,6 +739,7 @@ class DuplexRuntime:
             "continuation_enabled": bool(self.proactive_cfg.continuation_enabled),
             "initiative_enabled": bool(self.proactive_cfg.initiative_enabled),
             "memory_summary_enabled": bool(self.memory_summary_enabled),
+            "input_agc_enabled": bool(self.input_agc_enabled),
         }
 
     def recover(self, during: str) -> None:
@@ -809,6 +812,7 @@ def create_app(
     backchannel_max_tokens: int = 24,
     proactive_cfg: ProactiveConfig | None = None,
     trim_tts_silence: bool = True,
+    input_agc: bool = False,
     memory_summary_enabled: bool = True,
     memory_summary_max_tokens: int = 112,
 ) -> FastAPI:
@@ -835,6 +839,7 @@ def create_app(
         proactive_cfg=proactive_cfg,
         memory_summary_enabled=memory_summary_enabled,
         memory_summary_max_tokens=memory_summary_max_tokens,
+        input_agc_enabled=input_agc,
     )
 
     recorder = SessionRecorder(log_dir) if log_dir is not None else None
@@ -948,6 +953,7 @@ def create_app(
         cut_off_id: str | None = None  # a streamed reply P0-3 stopped, waiting for what was heard of it
         utterance_ids = itertools.count(1)
         guard = ListeningGuard(runtime.guard_cfg)
+        input_agc_proc = StreamingAGC(enabled=input_agc)
         conn = recorder.new_connection() if recorder else 0
         wav_files = runtime.backchannel_wav_names()
         bc_idx = 0
@@ -963,6 +969,12 @@ def create_app(
         def _record_mic(samples: np.ndarray) -> None:
             if recorder and samples.size:
                 recorder.mic(conn, samples)
+
+        def _decode_input_pcm(data: bytes) -> np.ndarray:
+            samples = _decode_pcm_bytes(data, pcm_format)
+            if samples.size and input_agc_proc.enabled:
+                return input_agc_proc.process(samples)
+            return samples
 
         def _client_metric(data: dict[str, Any]) -> None:
             _log("client.metric", **{k: v for k, v in data.items() if k not in ("type", "conn")})
@@ -1063,7 +1075,7 @@ def create_app(
                 recv_task = None
                 # Once a control message is waiting, later audio queues behind it to keep the order.
                 if msg.get("bytes") and not deferred:
-                    samples = _decode_pcm_bytes(msg["bytes"], pcm_format)
+                    samples = _decode_input_pcm(msg["bytes"])
                     _record_mic(samples)
                     with in_gen_pcm_lock:
                         in_gen_pcm_queue.append(samples)
@@ -1454,7 +1466,7 @@ def create_app(
                 raw_bytes = msg.get("bytes")
                 if not raw_bytes:
                     continue
-                samples = _decode_pcm_bytes(raw_bytes, pcm_format)
+                samples = _decode_input_pcm(raw_bytes)
                 if samples.size == 0:
                     continue
                 _record_mic(samples)
@@ -1745,7 +1757,7 @@ def create_app(
                 # Audio set aside during a generation that the disconnect ended.
                 for m in deferred:
                     if m.get("bytes"):
-                        _record_mic(_decode_pcm_bytes(m["bytes"], pcm_format))
+                        _record_mic(_decode_input_pcm(m["bytes"]))
                 _log("ws.close", **close_info)
                 recorder.end_connection(conn)
 
@@ -1780,6 +1792,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--max-listen-seconds", type=float, default=defaults.max_listen_seconds, help="0 disables the span cap."
     )
     flag = argparse.BooleanOptionalAction
+    p.add_argument(
+        "--input-agc",
+        action=flag,
+        default=True,
+        help="Noise-gated server-side input AGC for every /v1/duplex connection.",
+    )
     p.add_argument("--trim-tts-silence", action=flag, default=True, help="Trim leading/trailing dead air from TTS WAVs.")
     p.add_argument("--stream-reply", action=flag, default=True, help="Send a voice reply while it is written.")
     p.add_argument("--playing-silence-guard", action=flag, default=True, help="Never yield on a silent tick.")
@@ -1957,6 +1975,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         backchannel_max_tokens=args.backchannel_max_tokens,
         proactive_cfg=proactive_cfg,
         trim_tts_silence=args.trim_tts_silence,
+        input_agc=args.input_agc,
         memory_summary_enabled=args.memory_summary,
         memory_summary_max_tokens=args.memory_summary_max_tokens,
     )

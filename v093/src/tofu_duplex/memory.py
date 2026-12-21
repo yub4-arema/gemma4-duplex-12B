@@ -15,7 +15,8 @@ from typing import Sequence
 MEMORY_SUMMARY_SYSTEM = (
     "あなたは会話の記憶係です。これまでの会話メモと新しく古くなったやり取りを統合し、"
     "重要な話題・相手の状況・好み・約束だけを短い日本語の箇条書き（最大4行、合計220文字以内）に更新してください。"
-    "誰の話かを取り違えないよう、各行に主語（ご学友／トウフ）を必ず明記してください。"
+    "誰が実際に発話したかだけを根拠にし、各行に主語（ご学友／トウフ）を必ず明記してください。"
+    "トウフが相手の話を受け止めたり复述したりしただけの内容は、トウフの記憶にせずご学友側の事実として扱ってください。"
     "挨拶・相槌・言い淀み・前置き・解説は書かず、箇条書き本体のみ出力してください。"
 )
 
@@ -28,6 +29,7 @@ _LEADING_CHATTER_RE = re.compile(
     r"^(?:(?:更新後|統合後|新しい)?(?:の)?(?:会話)?メモ|要約)\s*[:：]\s*",
     re.MULTILINE,
 )
+_SUBJECT_BULLET_RE = re.compile(r"^-\s*(?:ご学友|トウフ)(?:は|が|の|[:：])")
 
 
 @dataclass
@@ -47,15 +49,19 @@ def build_memory_update_prompt(current_summary: str, turns: Sequence[EvictedTurn
         lines.append("【これまでの会話メモ】")
         lines.append(cur)
         lines.append("")
-    lines.append("【新しく古くなったやり取り】")
-    for t in turns:
-        u = (t.user_text or "").strip()
-        a = (t.ai_text or "").strip()
+    user_lines = [(t.user_text or "").strip() for t in turns]
+    ai_lines = [(t.ai_text or "").strip() for t in turns]
+    lines.append("【ご学友が実際に発話した内容】")
+    for u in user_lines:
         if u:
-            lines.append(f"相手: {u}")
+            lines.append(f"ご学友: {u}")
+    lines.append("")
+    lines.append("【トウフが実際に発話した内容】")
+    for a in ai_lines:
         if a:
             lines.append(f"トウフ: {a}")
     lines.append("")
+    lines.append("ご学友の記憶はご学友の発話だけを、トウフの記憶はトウフ自身の状況・好み・約束だけを根拠にしてください。")
     lines.append("上記を統合した最新の会話メモ（最大4行の短い箇条書き・220文字以内）だけを書いてください。")
     return "\n".join(lines)
 
@@ -66,7 +72,7 @@ def clean_memory_summary(raw: str, max_chars: int = 320) -> str:
     text = _LEADING_CHATTER_RE.sub("", text).strip()
     if not text:
         return ""
-    # Normalize blank lines and cap to 5 concise lines.
+    # Normalize blank lines, drop bullets whose speaker is ambiguous, and cap to 4 concise lines.
     kept: list[str] = []
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -76,8 +82,10 @@ def clean_memory_summary(raw: str, max_chars: int = 320) -> str:
             line = f"- {line}"
         elif line[0] in ("・", "•", "*"):
             line = f"- {line[1:].strip()}"
+        if not _SUBJECT_BULLET_RE.match(line):
+            continue
         kept.append(line)
-        if len(kept) >= 5:
+        if len(kept) >= 4:
             break
     out = "\n".join(kept).strip()
     if len(out) > max_chars:

@@ -55,7 +55,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const TAG = /(?:\[|\(|（|［)\s*(?:(?:motion|expr)\s*:[^\]\)）］\r\n]*|skip)\s*(?:\]|\)|）|］)/gi;
-const VOICE_TAG = /\[[\x20-\x5A\x5C\x5E-\x7E]{1,80}\]|<\/?(?:soft|whisper|slow|fast|forceful|emphasis|stress)>|<(?!/)[A-Za-z][A-Za-z0-9 ,_-]{1,60}>/g;
+const VOICE_TAG = /\[[\x20-\x5A\x5C\x5E-\x7E]{1,80}\]|<\/?(?:soft|whisper|slow|fast|forceful|emphasis|stress)>|<(?!\/)[A-Za-z][A-Za-z0-9 ,_-]{1,60}>/g;
 const INCOMPLETE_TAG = /(?:\[[^\]]*|<\/?[A-Za-z0-9 ,_-]*)$/;
 const VOICE_DBFS = -45;
 const MIN_SPOKEN_CHARS = 6;  // a shorter piece alone ("えっ、") comes out of the TTS as noise
@@ -321,7 +321,7 @@ function finishMuted(r) {
 
 async function finishReply(r) {
   await r.chain;
-  const wait = () => r.nextTime - ctx.currentTime;
+  const wait = () => r.nextTime - ctx.currentTime - 0.08;
   while (reply === r && wait() > 0) await new Promise((ok) => setTimeout(ok, Math.min(100, wait() * 1000 + 10)));
   if (reply !== r) return;
   reply = null;
@@ -388,6 +388,8 @@ function onMessage(event) {
     }
     case "transcript.ready":
       addUserText(msg.text);
+      break;
+    case "memory.updated":
       break;
     case "session.recovered":
       cancelReply();

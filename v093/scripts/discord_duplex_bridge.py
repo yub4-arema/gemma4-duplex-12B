@@ -1,4 +1,4 @@
-"""Full-duplex Discord voice bridge for `tofu-duplex` v0.9.2.
+"""Full-duplex Discord voice bridge for `tofu-duplex` v0.9.3.
 
 Captures the partner's voice directly from Discord via Tofu's WASAPI process-loopback CLI
 (`audio-capture.exe --rate 16000 --pad-ms 40 --process-name Discord`) and plays Tofu's
@@ -801,7 +801,7 @@ class DiscordDuplexBridge:
 
 
 def _parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="Discord full-duplex audio bridge for tofu-duplex v0.9.2")
+    ap = argparse.ArgumentParser(description="Discord full-duplex audio bridge for tofu-duplex v0.9.3")
     ap.add_argument("--server-url", default="http://127.0.0.1:8083")
     ap.add_argument("--source", choices=("discord", "mic"), default="discord")
     ap.add_argument("--process-name", default="Discord")
@@ -813,7 +813,12 @@ def _parse_args() -> argparse.Namespace:
     ap.add_argument("--speed", type=float, default=1.05)
     ap.add_argument("--steps", type=int, default=None)
     ap.add_argument("--system-file", default="")
-    ap.add_argument("--agc", action=argparse.BooleanOptionalAction, default=True, help="Noise-gated input AGC.")
+    ap.add_argument(
+        "--agc",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Client-side noise-gated input AGC (off by default; the server applies its shared input AGC).",
+    )
     ap.add_argument("--input-gain-db", type=float, default=0.0, help="Fixed input gain in dB before AGC.")
     ap.add_argument("--target-dbfs", type=float, default=-24.0, help="AGC target active speech RMS (dBFS).")
     ap.add_argument("--max-gain-db", type=float, default=26.0, help="AGC maximum boost in dB.")
