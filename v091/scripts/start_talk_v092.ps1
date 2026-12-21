@@ -13,7 +13,9 @@ param(
   [string]$ProbeDir = "",
   [string]$Tofu = "$env:USERPROFILE\dev\tofu\Tofu",
   [string]$Speech = "$env:LOCALAPPDATA\Programs\speech.cpp\current\speech.exe",
-  [string]$Voice = "$env:USERPROFILE\dev\tofu\voice\tofu-v5.voice.gguf",
+  [string]$TtsModel = "irodori-tts-v5-mf:q8_0",
+  [string]$Voice = "$env:USERPROFILE\dev\tofu\voice\tofu-v5-mf.voice.gguf",
+  [int]$TtsSteps = 4,
   [string]$Asr = "qwen3-asr-1.7b:q6_k",
   [int]$Port = 8083,
   [int]$TtsPort = 8081,
@@ -71,15 +73,10 @@ try {
   } elseif (Test-Up "http://127.0.0.1:$TtsPort/health") {
     Write-Host "起動済みの TTS (:$TtsPort) を使います"
   } else {
-    $startSpeech = Join-Path $Tofu "scripts\start-speech.ps1"
-    if (Test-Path $startSpeech) {
-      $tts = Start-Process powershell.exe -NoNewWindow -PassThru -ArgumentList `
-        "-NoProfile -ExecutionPolicy Bypass -File `"$startSpeech`" -Exe `"$Speech`" -Voice `"$Voice`" -Port $TtsPort"
-    } else {
-      $env:GGML_VK_DISABLE_COOPMAT2 = "1"
-      $tts = Start-Process $Speech -NoNewWindow -PassThru -ArgumentList `
-        "serve irodori-tts-v5:q8_0 --device gpu --port $TtsPort --add-voice `"tofu=$Voice`" --voice tofu --steps 16"
-    }
+    $env:GGML_VK_DISABLE_COOPMAT2 = "1"
+    Write-Host "TTS ($TtsModel, steps=$TtsSteps, voice=$(Split-Path $Voice -Leaf)) を起動します..."
+    $tts = Start-Process $Speech -NoNewWindow -PassThru -ArgumentList `
+      "serve $TtsModel --device gpu --port $TtsPort --add-voice `"tofu=$Voice`" --voice tofu --steps $TtsSteps"
     Wait-Up "http://127.0.0.1:$TtsPort/health" $tts "speech.exe"
   }
 

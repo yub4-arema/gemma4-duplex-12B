@@ -104,7 +104,7 @@ def _test_health(url: str) -> bool:
         return False
 
 
-def _start_speech_server(exe: Path, voice: Path, port: int) -> tuple[subprocess.Popen[bytes] | None, str]:
+def _start_speech_server(exe: Path, voice: Path, port: int, model: str = "irodori-tts-v5-mf:q8_0", steps: int = 4) -> tuple[subprocess.Popen[bytes] | None, str]:
     url = f"http://127.0.0.1:{port}"
     if _test_health("http://127.0.0.1:8081"):
         print("Using existing TTS server at http://127.0.0.1:8081", flush=True)
@@ -117,7 +117,7 @@ def _start_speech_server(exe: Path, voice: Path, port: int) -> tuple[subprocess.
     cmd = [
         str(exe),
         "serve",
-        "irodori-tts-v5:q8_0",
+        model,
         "--device",
         "gpu",
         "--port",
@@ -127,9 +127,9 @@ def _start_speech_server(exe: Path, voice: Path, port: int) -> tuple[subprocess.
         "--voice",
         "tofu",
         "--steps",
-        "16",
+        str(steps),
     ]
-    print(f"Starting speech.exe on port {port}...", flush=True)
+    print(f"Starting speech.exe ({model}, steps={steps}) on port {port}...", flush=True)
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + 120.0
     while time.monotonic() < deadline:
@@ -149,18 +149,21 @@ def _stop_tree(proc: subprocess.Popen[bytes] | None) -> None:
     subprocess.run(["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def _tts_pcm(tts_url: str, text: str, speed: float = 1.0) -> tuple[np.ndarray, float]:
+def _tts_pcm(tts_url: str, text: str, speed: float = 1.0, steps: int | None = None) -> tuple[np.ndarray, float, float]:
     clean = speakable_text(text)
     if not clean:
-        return np.zeros(0, dtype=np.float32), 0.0
+        return np.zeros(0, dtype=np.float32), 0.0, 0.0
+    t0 = time.perf_counter()
     try:
-        wav_bytes = synthesize_speech(tts_url, clean, speed, timeout=60.0)
+        wav_bytes = synthesize_speech(tts_url, clean, speed, timeout=60.0, steps=steps)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
         arr, sr = _decode_wav_bytes(wav_bytes)
         arr24 = _resample(arr, sr, OUT_SR)
-        return arr24, arr24.size / OUT_SR
+        return arr24, arr24.size / OUT_SR, round(dt_ms, 1)
     except Exception as exc:
+        dt_ms = (time.perf_counter() - t0) * 1000.0
         print(f"[warn] TTS failed for {clean!r}: {exc}", flush=True)
-        return np.zeros(0, dtype=np.float32), max(0.6, len(clean) * 0.14)
+        return np.zeros(0, dtype=np.float32), max(0.6, len(clean) * 0.14), round(dt_ms, 1)
 
 
 def _mix_to_mp3(
@@ -378,8 +381,8 @@ def run_closed_loop_replay(
             if bc_res.text:
                 phrase = bc_res.text
                 recent_bcs.append(phrase)
-                bc_pcm, bc_dur = _tts_pcm(tts_url, phrase, speed=1.15)
-                bc_start = t_now + bc_res.latency_ms / 1000.0
+                bc_pcm, bc_dur, bc_tts_ms = _tts_pcm(tts_url, phrase, speed=1.15)
+                bc_start = t_now + (bc_res.latency_ms + bc_tts_ms) / 1000.0
                 seg = {"kind": "backchannel", "text": phrase, "start_s": bc_start, "pcm": bc_pcm, "gain": 0.78}
                 ai_segments.append(seg)
                 active_bc_seg = seg
@@ -391,10 +394,11 @@ def run_closed_loop_replay(
                     "dynamic": True,
                     "prob": round(float(res.backchannel_prob), 4),
                     "latency_ms": bc_res.latency_ms,
+                    "tts_ms": bc_tts_ms,
                     "tts_dur_s": round(bc_dur, 2),
                 }
                 events.append(ev)
-                print(f"  [{t_now:6.2f}s] NOD(AI) 「{phrase}」 (p={ev['prob']}, {bc_res.latency_ms:.0f}ms)", flush=True)
+                print(f"  [{t_now:6.2f}s] NOD(AI) 「{phrase}」 (p={ev['prob']}, llm={bc_res.latency_ms:.0f}ms, tts={bc_tts_ms:.0f}ms)", flush=True)
             else:
                 events.append(
                     {
@@ -416,8 +420,8 @@ def run_closed_loop_replay(
             gen_res = session.generate_reply()
             gen_ms = (time.perf_counter() - t0) * 1000.0
             ai_text = gen_res.text.strip()
-            tts_pcm, tts_dur = _tts_pcm(tts_url, ai_text)
-            play_start = t_now + min(gen_ms / 1000.0, 1.2)
+            tts_pcm, tts_dur, tts_ms = _tts_pcm(tts_url, ai_text)
+            play_start = t_now + min((gen_ms + tts_ms) / 1000.0, 1.2)
             play_end = play_start + max(0.4, tts_dur)
             seg = {"kind": "reply", "text": ai_text, "start_s": play_start, "pcm": tts_pcm, "gain": 1.0}
             ai_segments.append(seg)
@@ -433,12 +437,13 @@ def run_closed_loop_replay(
                 "type": "reply",
                 "text": ai_text,
                 "gen_ms": round(gen_ms, 1),
+                "tts_ms": tts_ms,
                 "tts_dur_s": round(tts_dur, 2),
                 "guard": guard_name,
                 "fallback_speak": res.fallback_speak,
             }
             events.append(ev)
-            print(f"  [{t_now:6.2f}s] AI 「{ai_text}」 ({gen_ms:.0f}ms, tts={tts_dur:.2f}s)", flush=True)
+            print(f"  [{t_now:6.2f}s] AI 「{ai_text}」 (llm={gen_ms:.0f}ms, tts={tts_ms:.0f}ms, dur={tts_dur:.2f}s)", flush=True)
             continue
 
         # 6. Proactive continuation / initiative
@@ -484,8 +489,8 @@ def run_closed_loop_replay(
                 if not ai_text or ai_text.startswith("[skip]"):
                     session.reopen_listening()
                 else:
-                    tts_pcm, tts_dur = _tts_pcm(tts_url, ai_text)
-                    play_start = t_now + min(gen_ms / 1000.0, 1.2)
+                    tts_pcm, tts_dur, tts_ms = _tts_pcm(tts_url, ai_text)
+                    play_start = t_now + min((gen_ms + tts_ms) / 1000.0, 1.2)
                     play_end = play_start + max(0.4, tts_dur)
                     seg = {"kind": f"proactive.{trigger}", "text": ai_text, "start_s": play_start, "pcm": tts_pcm, "gain": 1.0}
                     ai_segments.append(seg)
@@ -540,9 +545,11 @@ def run_closed_loop_replay(
         tp = e["type"]
         if tp == "backchannel":
             mode = "動的" if e["dynamic"] else "静的FB"
-            md_lines.append(f"- `{t:6.2f}s` **[NOD/{mode}]** 「{e['text']}」 _(p={e['prob']}, {e['latency_ms']}ms)_")
+            tts_info = f", tts={e['tts_ms']}ms" if "tts_ms" in e else ""
+            md_lines.append(f"- `{t:6.2f}s` **[NOD/{mode}]** 「{e['text']}」 _(p={e['prob']}, llm={e['latency_ms']}ms{tts_info})_")
         elif tp == "reply":
-            md_lines.append(f"- `{t:6.2f}s` **トウフ**: {e['text']} _({e['gen_ms']}ms, TTS {e['tts_dur_s']}s)_")
+            tts_info = f", tts={e['tts_ms']}ms" if "tts_ms" in e else ""
+            md_lines.append(f"- `{t:6.2f}s` **トウフ**: {e['text']} _(llm={e['gen_ms']}ms{tts_info}, dur={e['tts_dur_s']}s)_")
         elif tp in ("proactive.continuation", "proactive.initiative"):
             md_lines.append(f"- `{t:6.2f}s` **トウフ ({tp})**: {e['text']} _({e['gen_ms']}ms, TTS {e['tts_dur_s']}s)_")
         elif tp == "yield":
@@ -561,7 +568,9 @@ def main() -> int:
     ap.add_argument("--mmproj", default=str(Path.home() / "models" / "mmproj-gemma-4-12B-it-BF16.gguf"))
     ap.add_argument("--probe-dir", default=str(ROOT / "work" / "probe_bundles" / "v092_duplex_12b"))
     ap.add_argument("--speech-exe", default=str(Path(os.environ["LOCALAPPDATA"]) / "Programs" / "speech.cpp" / "current" / "speech.exe"))
-    ap.add_argument("--voice", default=str(Path.home() / "dev" / "tofu" / "voice" / "tofu-v5.voice.gguf"))
+    ap.add_argument("--tts-model", default="irodori-tts-v5-mf:q8_0")
+    ap.add_argument("--voice", default=str(Path.home() / "dev" / "tofu" / "voice" / "tofu-v5-mf.voice.gguf"))
+    ap.add_argument("--tts-steps", type=int, default=4)
     ap.add_argument("--tts-port", type=int, default=18081)
     ap.add_argument("--out-dir", default=str(ROOT / "work" / "v092_demo"))
     args = ap.parse_args()
@@ -571,7 +580,7 @@ def main() -> int:
     speech_proc: subprocess.Popen[bytes] | None = None
     eng: Gemma4AudioEngine | None = None
     try:
-        speech_proc, tts_url = _start_speech_server(Path(args.speech_exe), Path(args.voice), args.tts_port)
+        speech_proc, tts_url = _start_speech_server(Path(args.speech_exe), Path(args.voice), args.tts_port, model=args.tts_model, steps=args.tts_steps)
         print("Loading Gemma 4 12B + v092_duplex_12b probe...", flush=True)
         probe = OptionCProbe(args.probe_dir)
         eng = Gemma4AudioEngine(

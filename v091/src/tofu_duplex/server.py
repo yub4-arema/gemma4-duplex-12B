@@ -82,8 +82,9 @@ logger = logging.getLogger("tofu_duplex")
 _SENTENCE_END_RE = re.compile("[。！？!?\n]")
 _COMPOUND_END = "！？!?"
 _AVATAR_TAG_RE = re.compile(r"\[(?:motion|expr):[^\]]*\]")
-# Why 11: the same threshold as Tofu's `sentences.ts`, so both cut the first sentence alike.
-_FIRST_COMMA_MIN_CHARS = 11
+# Cut the first clause early at 6+ chars on a comma (matching talk_ui.html's MIN_SPOKEN_CHARS)
+# so TTS starts synthesizing sooner and lowers TTFA.
+_FIRST_COMMA_MIN_CHARS = 6
 
 DEFAULT_TTS_URL = "http://127.0.0.1:8081"
 TALK_UI_PATH = Path(__file__).with_name("talk_ui.html")
@@ -111,6 +112,7 @@ class TtsRequest(BaseModel):
 
     text: str
     speed: float = Field(default=DEFAULT_TTS_SPEED, ge=0.5, le=2.0)
+    steps: int | None = Field(default=None, ge=1, le=64)
 
 
 def speakable_text(text: str) -> str:
@@ -119,13 +121,21 @@ def speakable_text(text: str) -> str:
     return clean if any(c.isalnum() for c in clean) else ""
 
 
-def synthesize_speech(base_url: str, text: str, speed: float, timeout: float = 60.0) -> bytes:
+def synthesize_speech(
+    base_url: str,
+    text: str,
+    speed: float,
+    timeout: float = 60.0,
+    steps: int | None = None,
+) -> bytes:
     """WAV bytes from speech.cpp's `/v1/audio/speech` with the Tofu voice."""
     # Why retries: speech.cpp answers 400 when the predicted length falls under 0.5 s, which a short
     # text reaches at a high speed, and some reach with the tail pad.
     attempts = [(text + _TTS_TAIL_PAD, speed), (text + _TTS_TAIL_PAD, DEFAULT_TTS_SPEED), (text, DEFAULT_TTS_SPEED)]
     for n, (spoken, rate) in enumerate(attempts, start=1):
-        body = {"input": spoken, "voice": "tofu", "speed": rate, "seed": 1, "response_format": "wav"}
+        body: dict[str, Any] = {"input": spoken, "voice": "tofu", "speed": rate, "seed": 2, "response_format": "wav"}
+        if steps is not None:
+            body["steps"] = int(steps)
         req = urllib.request.Request(
             f"{base_url.rstrip('/')}/v1/audio/speech",
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -771,7 +781,7 @@ def create_app(
             _record(204)
             return Response(status_code=204)
         try:
-            wav = await asyncio.to_thread(synthesize_speech, tts_url, text, req.speed)
+            wav = await asyncio.to_thread(synthesize_speech, tts_url, text, req.speed, steps=req.steps)
         except (urllib.error.URLError, OSError) as exc:
             _record(502)
             raise HTTPException(status_code=502, detail=f"TTS server failed: {exc}") from exc
