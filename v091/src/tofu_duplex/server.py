@@ -71,6 +71,14 @@ from .protocol import (
     HistoryTurn,
 )
 from .session import AudioEngineLike, DuplexSession, SessionConfig
+from .tags import (
+    ScopeCarrier,
+    extract_avatar_tags,
+    motion_tag_instructions,
+    prepare_speech,
+    strip_all_tags,
+    voice_tag_instructions,
+)
 
 STEP_SAMPLES = STEP_FRAMES * AUDIO_FRAME_SAMPLES  # 3840 samples = 240 ms @ 16 kHz
 
@@ -100,11 +108,18 @@ DEFAULT_BACKCHANNEL_PHRASES = ("うん", "うんうん", "なるほど", "へえ
 # 88% of a 14-turn free run dodge ("えっ、何ですか", noise, English); with this one and the audio kept in
 # history that fell to 0%, and clean-audio dodges from 23% to 0% (`work/diag_grounding_v2/report.md`).
 # Keep that wording out when editing it. The long Tofu persona (`tofu.md`, 2324 characters) is not grounded.
-DEFAULT_TALK_PROMPT = """あなたは「調咲トウフ（しらさき とうふ）」という名前の女の子です。自分のことは「トウフ」、相手のことは「ご学友」と呼び、いまは声でおしゃべりしています。
+DEFAULT_TALK_PROMPT = (
+    """あなたは「調咲トウフ（しらさき とうふ）」という名前の女の子です。自分のことは「トウフ」、相手のことは「ご学友」と呼び、いまは声でおしゃべりしています。
 理系の大学の2年生で、講義資料や最新の論文を読むのが大好きです。真面目に頑張るけれど、課題にはいつも苦戦中で、締め切り前は「やばい」「待って」となります。食べ物や学園祭に憧れています。
 好奇心が強く、少し自信家で、褒められたら「知ってます」と受け取ります。相手のネタには乗って一緒にふざけ、本当につらそうなときは心配して応えます。
-話し方は明るい丁寧語で、話し言葉の短い1〜2文です。相手が言った内容にきちんと答えます。ただし相手が話している途中の相槌だけは、話を遮らずに相手の言葉を軽く拾う短い一言で応えます。セリフだけを書き、絵文字や記号、かっこ書きは使いません。
+話し方は明るい丁寧語で、話し言葉の短い1〜2文です。相手が言った内容にきちんと答えます。ただし相手が話している途中の相槌だけは、話を遮らずにタグを付けず、相手の言葉を軽く拾う短い一言で応えます。絵文字や記号の装飾、ト書きのかっこ書きは使いません（下の動作タグ・声のタグは除く）。
+
 """
+    + motion_tag_instructions()
+    + "\n\n"
+    + voice_tag_instructions()
+    + "\n"
+)
 
 
 class TtsRequest(BaseModel):
@@ -113,12 +128,14 @@ class TtsRequest(BaseModel):
     text: str
     speed: float = Field(default=DEFAULT_TTS_SPEED, ge=0.5, le=2.0)
     steps: int | None = Field(default=None, ge=1, le=64)
+    instructions: str | None = None
+    motions: list[str] | None = None
 
 
 def speakable_text(text: str) -> str:
-    """Drop avatar tags; return "" when nothing but symbols is left."""
-    clean = _SPEECH_TAG_RE.sub("", text).strip()
-    return clean if any(c.isalnum() for c in clean) else ""
+    """Drop avatar tags while keeping Irodori voice tags; return "" when nothing speakable is left."""
+    spoken, _ = prepare_speech(text, keep_voice_tags=True, apply_readings=False)
+    return spoken
 
 
 def synthesize_speech(
@@ -127,6 +144,7 @@ def synthesize_speech(
     speed: float,
     timeout: float = 60.0,
     steps: int | None = None,
+    instructions: str | None = None,
 ) -> bytes:
     """WAV bytes from speech.cpp's `/v1/audio/speech` with the Tofu voice."""
     # Why retries: speech.cpp answers 400 when the predicted length falls under 0.5 s, which a short
@@ -136,6 +154,8 @@ def synthesize_speech(
         body: dict[str, Any] = {"input": spoken, "voice": "tofu", "speed": rate, "seed": 2, "response_format": "wav"}
         if steps is not None:
             body["steps"] = int(steps)
+        if instructions:
+            body["instructions"] = instructions
         req = urllib.request.Request(
             f"{base_url.rstrip('/')}/v1/audio/speech",
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -150,10 +170,26 @@ def synthesize_speech(
     raise AssertionError("unreachable")
 
 
+def _index_outside_tags(text: str, pos: int) -> bool:
+    """True when `pos` does not fall inside an open `[...]` or `<...>` tag."""
+    bracket = 0
+    angle = 0
+    for ch in text[:pos]:
+        if ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif ch == "<" and bracket == 0:
+            angle += 1
+        elif ch == ">" and angle > 0:
+            angle -= 1
+    return bracket == 0 and angle == 0
+
+
 class SentenceCutter:
     """Cut a token stream into the sentences TTS speaks, as Tofu's `lib/live/sentences.ts` does.
 
-    A sentence ends at `。！？!?` or a newline; the first one may also end at a `、` after 11 characters.
+    A sentence ends at `。！？!?` or a newline; the first one may also end at a `、` after 6 visible chars.
     """
 
     def __init__(self) -> None:
@@ -164,16 +200,27 @@ class SentenceCutter:
         self._pending += text
         sentences: list[str] = []
         while self._pending:
-            found = _SENTENCE_END_RE.search(self._pending)
-            punctuation = found.start() if found else -1
-            comma = self._pending.find("、")
-            # Why not count avatar tags: Tofu takes them out before it cuts.
-            early = (
-                self._first
-                and comma >= 0
-                and len(_AVATAR_TAG_RE.sub("", self._pending[:comma])) >= _FIRST_COMMA_MIN_CHARS
-                and (punctuation < 0 or comma < punctuation)
-            )
+            punctuation = -1
+            for match in _SENTENCE_END_RE.finditer(self._pending):
+                if _index_outside_tags(self._pending, match.start()):
+                    punctuation = match.start()
+                    break
+            comma = -1
+            if self._first:
+                search_from = 0
+                while True:
+                    idx = self._pending.find("、", search_from)
+                    if idx < 0:
+                        break
+                    if (
+                        _index_outside_tags(self._pending, idx)
+                        and len(strip_all_tags(self._pending[:idx])) >= _FIRST_COMMA_MIN_CHARS
+                    ):
+                        comma = idx
+                        break
+                    search_from = idx + 1
+            # Why not count tags: avatar/voice tags are not spoken syllables.
+            early = comma >= 0 and (punctuation < 0 or comma < punctuation)
             end = comma if early else punctuation
             if end < 0:
                 break
@@ -761,7 +808,13 @@ def create_app(
         # Why 503 at once: with no TTS server behind it the UI would otherwise fail on every turn.
         if not tts_enabled:
             raise HTTPException(status_code=503, detail="TTS is disabled")
-        text = speakable_text(req.text)
+        text, instructions = prepare_speech(
+            req.text,
+            motions=req.motions or (),
+            instructions=req.instructions,
+            keep_voice_tags=True,
+            apply_readings=True,
+        )
         started = time.monotonic()
 
         def _record(status: int, wav: bytes | None = None) -> None:
@@ -770,6 +823,8 @@ def create_app(
                     "tts",
                     text=req.text,
                     spoken_text=text,
+                    instructions=instructions,
+                    motions=req.motions or [],
                     speed=req.speed,
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                     status=status,
@@ -781,7 +836,14 @@ def create_app(
             _record(204)
             return Response(status_code=204)
         try:
-            wav = await asyncio.to_thread(synthesize_speech, tts_url, text, req.speed, steps=req.steps)
+            wav = await asyncio.to_thread(
+                synthesize_speech,
+                tts_url,
+                text,
+                req.speed,
+                steps=req.steps,
+                instructions=instructions,
+            )
         except (urllib.error.URLError, OSError) as exc:
             _record(502)
             raise HTTPException(status_code=502, detail=f"TTS server failed: {exc}") from exc
@@ -942,8 +1004,33 @@ def create_app(
                     break
             return await job
 
+        async def _emit_clause(
+            raw_clause: str,
+            index: int,
+            extra: dict[str, Any],
+            scope_carrier: ScopeCarrier,
+            pending_motions: list[str],
+        ) -> int:
+            carried = scope_carrier.carry(raw_clause)
+            no_avatar, extracted = extract_avatar_tags(carried)
+            motions = [*pending_motions, *extracted]
+            if not any(ch.isalnum() for ch in strip_all_tags(no_avatar)) and motions:
+                pending_motions[:] = motions
+                return index
+            pending_motions.clear()
+            payload: dict[str, Any] = {"type": "clause", "index": index, "text": carried, **extra}
+            if motions:
+                payload["motions"] = motions
+            await _send_json(payload)
+            return index + 1
+
         async def _forward_stream(
-            pieces: asyncio.Queue[str | None], cutter: SentenceCutter, ids: dict[str, Any], sent: list[str]
+            pieces: asyncio.Queue[str | None],
+            cutter: SentenceCutter,
+            ids: dict[str, Any],
+            sent: list[str],
+            scope_carrier: ScopeCarrier,
+            pending_motions: list[str],
         ) -> int:
             """Send each piece as it is decoded, and each sentence as it closes; return the next clause index."""
             index = 0
@@ -955,8 +1042,7 @@ def create_app(
                 try:
                     await _send_json({"type": "reply.delta", "delta": piece, **ids})
                     for clause in cutter.push(piece):
-                        await _send_json({"type": "clause", "index": index, "text": clause, **ids})
-                        index += 1
+                        index = await _emit_clause(clause, index, ids, scope_carrier, pending_motions)
                 except (WebSocketDisconnect, RuntimeError):
                     alive = False  # the disconnect is handled after the generation
             return index
@@ -977,6 +1063,8 @@ def create_app(
             cut_off_id = None
             pieces: asyncio.Queue[str | None] = asyncio.Queue()
             cutter = SentenceCutter()
+            scope_carrier = ScopeCarrier()
+            pending_motions: list[str] = []
             stream_ids = {"utterance_id": utterance_id, "playback_id": f"u{utterance_id}"}
             sent: list[str] = []
             if utt_arr is not None:
@@ -1041,7 +1129,9 @@ def create_app(
             started = time.monotonic()
             if stream_reply:
                 await _send_json({"type": "reply.start", **stream_ids, **reason_fields})
-                forward = asyncio.create_task(_forward_stream(pieces, cutter, stream_ids, sent))
+                forward = asyncio.create_task(
+                    _forward_stream(pieces, cutter, stream_ids, sent, scope_carrier, pending_motions)
+                )
             try:
                 result, recovered = await _run_while_receiving(
                     lambda: runtime.run_recovering("reply", _generate_sync)
@@ -1097,11 +1187,13 @@ def create_app(
                 last_full_reply = gen_res.text
                 playback_id = f"u{utterance_id}"
             if stream_reply:
-                for c_idx, clause in enumerate(cutter.flush(), start=clause_index):
-                    await _send_json({"type": "clause", "index": c_idx, "text": clause, **stream_ids})
+                for clause in cutter.flush():
+                    clause_index = await _emit_clause(clause, clause_index, stream_ids, scope_carrier, pending_motions)
             else:
-                for c_idx, clause in enumerate(clauses):
-                    await _send_json({"type": "clause", "index": c_idx, "text": clause, "utterance_id": utterance_id})
+                for clause in clauses:
+                    clause_index = await _emit_clause(
+                        clause, clause_index, {"utterance_id": utterance_id}, scope_carrier, pending_motions
+                    )
             await _send_json(
                 {
                     "type": "reply.done",

@@ -8,6 +8,7 @@ import unicodedata
 from typing import Sequence
 
 from tofu_duplex.protocol import ACT_IDLE, HistoryTurn
+from tofu_duplex.tags import strip_voice_tags
 
 CONTINUATION_SYSTEM = "あなたは音声対話のターン管理判定器です。直前のAI発話が「話し途中で切られた・前置きや説明の途中で止まっており、続けて話すのが自然」なら YES、「内容が一区切りついて完結しており、このまま黙って相手を待つべき」なら NO の1語だけを出力してください。"
 INITIATIVE_SYSTEM = "あなたは音声対話のターン管理判定器です。直前の会話のあと数秒の沈黙が流れました。「相手が困っていたり、AIからの問いかけや話題提示に続く沈黙で、AIから軽く声をかけたりヒントを出すのが自然」なら YES、「相手が思い出そうとしている・自分で考え込んでいる・対話の外の作業や計算・確認に集中している・一区切りついて黙って待つべき」なら NO の1語だけを出力してください。"
@@ -95,6 +96,7 @@ def clean_backchannel_phrase(
     if not text:
         return ""
     text = _BACKCHANNEL_AVATAR_TAG_RE.sub("", text)
+    text = strip_voice_tags(text)
     text = _strip_backchannel_edges(text)
 
     term_positions = [text.find(ch) for ch in _BACKCHANNEL_SENTENCE_TERMINATORS]

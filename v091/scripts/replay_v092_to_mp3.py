@@ -55,6 +55,7 @@ from tofu_duplex.server import (
     synthesize_speech,
 )
 from tofu_duplex.session import DuplexSession, SessionConfig
+from tofu_duplex.tags import prepare_speech
 
 OUT_SR = 24000
 
@@ -150,12 +151,12 @@ def _stop_tree(proc: subprocess.Popen[bytes] | None) -> None:
 
 
 def _tts_pcm(tts_url: str, text: str, speed: float = 1.0, steps: int | None = None) -> tuple[np.ndarray, float, float]:
-    clean = speakable_text(text)
+    clean, instructions = prepare_speech(text, keep_voice_tags=True, apply_readings=True)
     if not clean:
         return np.zeros(0, dtype=np.float32), 0.0, 0.0
     t0 = time.perf_counter()
     try:
-        wav_bytes = synthesize_speech(tts_url, clean, speed, timeout=60.0, steps=steps)
+        wav_bytes = synthesize_speech(tts_url, clean, speed, timeout=60.0, steps=steps, instructions=instructions)
         dt_ms = (time.perf_counter() - t0) * 1000.0
         arr, sr = _decode_wav_bytes(wav_bytes)
         arr24 = _resample(arr, sr, OUT_SR)
