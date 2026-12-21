@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_backchannel_head import tone  # noqa: E402
+from test_backchannel_head import constant_bc_member, tone, write_bundle  # noqa: E402
 from test_server_backchannel import (  # noqa: E402
     ServerBcEngine,
     _bc_probe,
@@ -796,14 +796,42 @@ def test_v092_bundle_loads_and_shares_weights_with_parent() -> None:
     parent = json.loads((PARENT_BUNDLE / "probe_config.json").read_text(encoding="utf-8"))
     assert cfg["model_version"] == "v0.9.2"
     assert cfg["parent_bundle"] == PARENT_BUNDLE.name
-    assert cfg["backchannel_calibration"]["cooldown_ticks"] == 22
-    assert {k: v for k, v in cfg["backchannel_calibration"].items() if k != "cooldown_ticks"} == {
-        k: v for k, v in parent["backchannel_calibration"].items() if k != "cooldown_ticks"
+    assert cfg["backchannel_calibration"] == {
+        "threshold": 0.9,
+        "release_threshold": 0.4,
+        "ema_alpha": 1.0,
+        "min_speech_ticks": 1,
+        "cooldown_ticks": 1,
+        "confirm_ticks": 1,
     }
     assert cfg["heads"]["backchannel"] == parent["heads"]["backchannel"]
     digest = hashlib.sha256((V092_BUNDLE / "probe_weights.npz").read_bytes()).hexdigest()
     assert digest == PARENT_WEIGHTS_SHA256
     assert hashlib.sha256((PARENT_BUNDLE / "probe_weights.npz").read_bytes()).hexdigest() == PARENT_WEIGHTS_SHA256
+
+
+def test_backchannel_rising_edge_release_threshold_prevents_same_pause_double_fire(tmp_path: Path) -> None:
+    """With release_threshold set and cooldown/min_speech=1, consecutive high ticks fire once until prob drops."""
+    bundle = write_bundle(
+        tmp_path / "edge-bundle",
+        [constant_bc_member()],
+        backchannel_calibration={
+            "threshold": 0.9,
+            "release_threshold": 0.4,
+            "ema_alpha": 1.0,
+            "min_speech_ticks": 1,
+            "cooldown_ticks": 1,
+            "confirm_ticks": 1,
+        },
+    )
+    probe = OptionCProbe(bundle)
+    engine = ServerBcEngine()
+    sess = DuplexSession(engine, system_text="固定", history=[], cfg=SessionConfig(**probe.session_config_overrides()), seed=1, probe=probe)
+    sess.start(playing=False)
+
+    # Constant high probability fires only on the first tick, then stays disarmed without any multi-tick cooldown timer.
+    fires = [sess.step_audio(tone(ACT_LISTEN, bc_high=True), auto=True).backchannel for _ in range(5)]
+    assert fires == [True, False, False, False, False]
 
 
 # ---------------------------------------------------------------------------

@@ -306,18 +306,26 @@ class OptionCProbe:
                     raise ValueError(f"Head {BACKCHANNEL!r} must output {BACKCHANNEL_CLASSES}, got {spec['classes']}")
                 self._backchannel_head = _Head(spec, weights, BACKCHANNEL, self.feature_mode, self.embedding_dim)
                 bc_cal = config.get("backchannel_calibration") or {}
-                cal = {
+                release_raw = bc_cal.get("release_threshold")
+                cal: dict[str, float | int | None] = {
                     "threshold": float(bc_cal.get("threshold", 0.50)),
+                    "release_threshold": float(release_raw) if release_raw is not None else None,
                     "ema_alpha": float(bc_cal.get("ema_alpha", 0.85)),
                     "min_speech_ticks": int(bc_cal.get("min_speech_ticks", 5)),
                     "cooldown_ticks": int(bc_cal.get("cooldown_ticks", 12)),
                     "confirm_ticks": int(bc_cal.get("confirm_ticks", 1)),
                 }
                 vals = [cal["threshold"], cal["ema_alpha"], cal["min_speech_ticks"], cal["cooldown_ticks"], cal["confirm_ticks"]]
+                if cal["release_threshold"] is not None:
+                    vals.append(cal["release_threshold"])
                 if not np.isfinite(np.array(vals, dtype=np.float64)).all():
                     raise ValueError("Backchannel calibration must be finite")
                 if not 0.0 < float(cal["threshold"]) < 1.0:
                     raise ValueError(f"backchannel threshold must be in (0, 1), got {cal['threshold']}")
+                if cal["release_threshold"] is not None and not (0.0 <= float(cal["release_threshold"]) < float(cal["threshold"])):
+                    raise ValueError(
+                        f"backchannel release_threshold must be in [0, threshold), got {cal['release_threshold']}"
+                    )
                 if not 0.0 < float(cal["ema_alpha"]) <= 1.0:
                     raise ValueError(f"backchannel ema_alpha must be in (0, 1], got {cal['ema_alpha']}")
                 for key in ("min_speech_ticks", "cooldown_ticks", "confirm_ticks"):
@@ -354,6 +362,7 @@ class OptionCProbe:
             cal = self.backchannel_calibration
             out.update(
                 backchannel_threshold=cal["threshold"],
+                backchannel_release_threshold=cal.get("release_threshold"),
                 backchannel_ema_alpha=cal["ema_alpha"],
                 backchannel_min_speech_ticks=cal["min_speech_ticks"],
                 backchannel_cooldown_ticks=cal["cooldown_ticks"],

@@ -48,9 +48,9 @@
 
 ### v0.9.2: 文脈理解のある動的相槌生成・自発会話高度化・正式パッケージ化（完了、盲検 Gate 2.5 ゼロ回帰）
 - **正式バンドル**: `v091/work/probe_bundles/v092_duplex_12b`（重み SHA256 は Phase 2b 採択バンドルと完全一致、`/health`・FastAPI メタデータを `0.9.2` へ更新）。
-- **文脈理解のある AI 自発相槌**: `DuplexSession.generate_live_backchannel()` によりライブ音声スパン KV から ASR なしで直接 1 フレーズ理解相槌（2〜14 文字）を生成し、ビット完全一致（`0/663 ticks` 不一致・`max_abs_logit_diff = 0.0`）でロールバック。直前相槌デコード反復ペナルティ＋疑問終止語／near-repeat クリーナでクリップ内反復率 `0.0%`（ユニーク率 `97.1%`、中央値 `228.2 ms`）を達成。`/talk` UI へ最小 `.nod` 表示と中断可能 TTS 再生を配線した。
+- **モデル主導・自主性重視の動的相槌**: `min_speech_ticks=1`・`cooldown_ticks=1`・`ema_alpha=1.0` で機械的タイマー縛りを撤廃し、素の GRU 確信度 `threshold=0.90` ＋ 立ち上がりエッジ `release_threshold=0.40` のみで動作（盲検 `eval_v2` で無音/雑音/発声中/短文誤発火すべて **`0.0%`**、`listen_long20s` `76.0%`・`3.42 回/分`）。固定セリフへの静的フォールバック・文字数上限・例示テンプレを全面撤廃し、`DuplexSession.generate_live_backchannel()` でライブ音声スパン KV からビット完全一致（`0/663 ticks` 不一致・`max_abs_logit_diff = 0.0`）ロールバック生成する。`/talk` UI へ最小 `.nod` 表示と中断可能 TTS 再生、および `v091/scripts/start_talk_v092.ps1` を配線した。
 - **自発会話の高度化**: targeted-negative 判定プロンプト（AUC `0.881→0.926`、実音声負例誤発火 `0/8`）、文脈回収型の自発生成指示（メタ漏れ `0%`）、`max_consecutive_initiatives`（サービング既定 `1`）を追加。
-- **検証**: 無改変 `eval_candidate.py` 盲検 `eval_v2` (872 件) + `ambient_5min.wav` で **Gate 2.5 6/6 ALL PASS（全件差分 `+0.000000`）**、`pytest v091/tests -q` で **`117 passed`**（詳細: `logs/08-v092-dynamic-backchannel-and-proactive.md`）。
+- **検証**: 無改変 `eval_candidate.py` 盲検 `eval_v2` (872 件) + `ambient_5min.wav` で **Gate 2.5 6/6 ALL PASS（全件差分 `+0.000000`）**、ローカル RTX 5070 Ti 閉ループ実音声 MP3 再生検証完了、`pytest v091/tests -q` で **`121 passed`**（詳細: `logs/08-v092-dynamic-backchannel-and-proactive.md`）。
 
 ### Phase 3 以降（次段階）
 - 実機 `/talk` での `v092_duplex_12b` 試運転（文脈理解相槌＋継続発話＋自発会話＋TTS の体感確認）、配信先 `Tofu` リポジトリへの統合、必要に応じて `PLAYING` 専用 120ms tick 化や `ListeningGuard` 段階撤廃の検討。

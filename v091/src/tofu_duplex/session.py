@@ -116,6 +116,7 @@ class SessionConfig:
     speak_confirm_ticks: int = 1
     yield_confirm_ticks: int = 1
     backchannel_threshold: float = 0.50
+    backchannel_release_threshold: float | None = None
     backchannel_ema_alpha: float = 0.85
     backchannel_min_speech_ticks: int = 5
     backchannel_cooldown_ticks: int = 12
@@ -465,6 +466,7 @@ class DuplexSession:
         self._bc_speech_ticks: int = 0
         self._bc_cooldown_remaining: int = 0
         self._bc_streak: int = 0
+        self._bc_armed: bool = True
 
     def _open_span(self, evt_id: int, prefix_in_kv: bool = False) -> None:
         self._reset_backchannel_state()
@@ -927,10 +929,14 @@ class DuplexSession:
                 self._bc_speech_ticks += 1
                 if self._bc_cooldown_remaining > 0:
                     self._bc_cooldown_remaining -= 1
+                rel = self.cfg.backchannel_release_threshold
+                if rel is not None and not self._bc_armed and prob < float(rel):
+                    self._bc_armed = True
                 candidate = (
                     self.speech_seen_in_span
                     and self._bc_speech_ticks >= max(1, int(self.cfg.backchannel_min_speech_ticks))
                     and self._bc_cooldown_remaining == 0
+                    and (rel is None or self._bc_armed)
                     and prob >= float(self.cfg.backchannel_threshold)
                 )
                 if candidate:
@@ -941,6 +947,8 @@ class DuplexSession:
                     bc_fire = True
                     self._bc_cooldown_remaining = max(1, int(self.cfg.backchannel_cooldown_ticks))
                     self._bc_streak = 0
+                    if rel is not None:
+                        self._bc_armed = False
             return ProbeResult(
                 dec,
                 raw_dec,
@@ -1331,7 +1339,7 @@ class DuplexSession:
         listen_onset = self._listen_onset_streak
         speak_streak = self._speak_streak
         speak_held = self._speak_held
-        bc_state = (self._bc_prob_ema, self._bc_speech_ticks, self._bc_cooldown_remaining, self._bc_streak)
+        bc_state = (self._bc_prob_ema, self._bc_speech_ticks, self._bc_cooldown_remaining, self._bc_streak, self._bc_armed)
         try:
             sys_ids = [
                 BOS_ID,
@@ -1370,6 +1378,7 @@ class DuplexSession:
                 self._bc_speech_ticks,
                 self._bc_cooldown_remaining,
                 self._bc_streak,
+                self._bc_armed,
             ) = bc_state
 
     def generate_live_backchannel(
