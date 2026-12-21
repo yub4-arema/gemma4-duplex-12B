@@ -27,21 +27,14 @@
 
 ---
 
-## Phase 2: 実 Discord 通話試運転＆テール遅延詰め（次ステップ）
-1. **実通話検証**: `.\v093\scripts\start_discord_v093.ps1` で Discord 実通話ログを取得し、以下を確認する：
-   - `StreamingAGC` による小音量発話（前回消失した `-50 dBFS` 帯）の 100% 拾い上げと通知音リミット動作。
-   - 無音トリム後の句間テンポ・割り込み（yield）・動的相槌の自然さ。
-   - 長時間通話での自動要約メモリの更新頻度と記憶精度。
-2. **p95 テール遅延（Turn 2 の `eos=1647ms` 等）の短縮**:
-   - 実通話ログを計測し、必要なら `silence_ticks` / 語尾ポーズ検出や `steps=3` の音質・速度比較（さらに ~15–20 ms 短縮）を詰める。
-   - 要約更新の KV 再構築を複数ターン一括（例: 2 ターンごと）や再生末尾タイミングへ逃がせるか検討する。
+## Phase 2: 自動音声調整のサーバ統合＆実 GPU 割り込み・回帰検証（Devin SWE-2.1 Max 実行中）
+1. **サーバ側への自動音声レベル調整（`StreamingAGC`）統合**: `/v1/duplex` 入力に組み込み、Discord・ブラウザ `/talk`・配信統合のどれでも手動音量調整不要で `-24 dBFS` 帯へ自動正規化（無音ノイズ増幅 0・二重 AGC 防止）。
+2. **連続 P0-3（生成中 `in_gen_barge_in`）実 GPU 検証** & **主語明記メモリ後の 10 ターン再計測** & **`talk_ui.html` 仕上げ**（残 80 ms 先回り復帰・`memory.updated` 対応）。
 
 ---
 
-## Phase 3: 監査テスト追加＆回帰ゲート（Claude 監査担当）
-- `AGENTS.md` の Maker/Auditor 分離規約に従い、テスト改修・新規テスト追加は監査担当（Claude）側で実施：
-  - `v093/tests/` へ `memory.py`・`trim_wav_silence`・`StreamingAGC`・`<...>` タグ正規化・タグ安全 `spokenPrefix`・`should_abort` 即中断不変条件のテストを追加し、旧 v0.9.2 バージョン文字列アサーション（`test_v092_dynamic_bc_and_proactive.py`）を v0.9.3 へ整合させる。
-  - 盲検 `eval_v2` Gate 2.5（プローブ精度）ゼロ回帰を最終確認。
+## Phase 3: 監査テスト追加＆回帰ゲート（Devin SWE-2.1 Max 担当）
+- `v093/tests/` に v0.9.3 新機能（`memory.py`・`trim_wav_silence`・`StreamingAGC`・`<...>` 正規化・タグ安全 `spokenPrefix`・`should_abort` 即中断不変条件）の決定論的テストを追加し、AST 防火壁と盲検 `eval_v2` 回帰ゲートを確認する。
 
 ---
 
