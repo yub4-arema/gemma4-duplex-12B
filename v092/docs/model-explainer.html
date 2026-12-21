@@ -1,0 +1,744 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tofu-duplex v0.9.2 — モデル解説</title>
+<meta name="description" content="学習していない Gemma 4 12B に、話すタイミングを読ませる。tofu-duplex v0.9.2 のインタラクティブ解説。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=LINE+Seed+JP:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#111; --paper:#fff; --accent:#a60a0a;
+  --font:"LINE Seed JP",ui-sans-serif,system-ui,-apple-system,"Segoe UI","Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP","Meiryo",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --i70:color-mix(in srgb,var(--ink) 70%,transparent);
+  --i60:color-mix(in srgb,var(--ink) 60%,transparent);
+  --i45:color-mix(in srgb,var(--ink) 45%,transparent);
+  --i30:color-mix(in srgb,var(--ink) 30%,transparent);
+  --i15:color-mix(in srgb,var(--ink) 15%,transparent);
+  --i10:color-mix(in srgb,var(--ink) 10%,transparent);
+  --i05:color-mix(in srgb,var(--ink) 5%,transparent);
+  --ease:cubic-bezier(.4,0,.2,1);
+}
+@media (prefers-color-scheme:dark){:root{--ink:#ececec;--paper:#121212;--accent:#e5736b;color-scheme:dark}}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{background:var(--paper);-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{font-family:var(--font);color:var(--ink);background:var(--paper);font-size:16px;line-height:1.5;min-height:100svh;overflow-x:clip}
+::selection{background:color-mix(in srgb,var(--accent) 20%,transparent)}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:inherit}
+a{color:inherit;text-decoration:none}
+ul,ol{list-style:none}
+:focus-visible{outline:2px solid var(--i60);outline-offset:3px;border-radius:2px}
+.wrap{max-width:760px;margin-inline:auto;padding-inline:clamp(1.25rem,4vw,2.5rem)}
+
+/* header */
+.top{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--paper) 92%,transparent);backdrop-filter:blur(6px);border-bottom:1px solid var(--i10)}
+.top .wrap{display:flex;align-items:center;justify-content:space-between;gap:1.5rem;height:3.25rem}
+.brand{font-weight:700;font-size:.875rem;white-space:nowrap}
+.brand span{font-weight:400;color:var(--i60);margin-left:.5em}
+nav{display:flex;gap:1.1rem;overflow-x:auto;scrollbar-width:none;margin-right:-.25rem}
+nav::-webkit-scrollbar{display:none}
+nav button{font-size:.875rem;color:var(--i60);white-space:nowrap;padding:.25rem 0;transition:color .15s var(--ease)}
+nav button:hover{color:var(--ink)}
+nav button[aria-current="page"]{color:var(--ink);font-weight:700}
+
+/* chapter */
+main{padding-block:clamp(2.5rem,7vw,4.5rem) 3rem}
+.ch{display:none}
+.ch.on{display:block;animation:in .2s var(--ease)}
+@keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.no{font-size:.8125rem;color:var(--i45);font-variant-numeric:tabular-nums;letter-spacing:.04em}
+h1{font-size:clamp(1.75rem,4.6vw,2.5rem);font-weight:700;line-height:1.4;margin-top:.5rem;text-wrap:balance;word-break:auto-phrase;overflow-wrap:anywhere}
+.lead{word-break:auto-phrase;margin-top:1.25rem;font-size:1.05rem;line-height:1.95;color:var(--i70);text-wrap:pretty}
+.lead b,p b{color:var(--ink);font-weight:700}
+.stage{margin-top:clamp(2rem,5vw,3rem)}
+p{line-height:1.85;color:var(--i70);font-size:1rem}
+p+p{margin-top:1rem}
+small,.note{font-size:.8125rem;color:var(--i60);line-height:1.7}
+code{font-family:var(--mono);font-size:.88em;background:var(--i05);padding:.1em .4em;border-radius:.25rem}
+
+/* terms */
+dfn{font-style:normal;text-decoration:underline dotted var(--i45);text-underline-offset:4px;cursor:help;transition:text-decoration-color .15s var(--ease)}
+dfn:hover,dfn[aria-expanded="true"]{text-decoration-color:var(--ink);text-decoration-style:solid}
+#pop{position:fixed;left:50%;bottom:1rem;z-index:30;width:min(34rem,calc(100vw - 1.5rem));transform:translate(-50%,12px);opacity:0;pointer-events:none;background:var(--paper);border:1px solid var(--i15);border-radius:1rem;padding:1.1rem 1.25rem 1.2rem;box-shadow:0 8px 32px color-mix(in srgb,var(--ink) 12%,transparent);transition:opacity .15s var(--ease),transform .15s var(--ease)}
+#pop.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+#pop h4{font-size:.95rem;font-weight:700;padding-right:2rem}
+#pop .l{margin-top:.75rem;font-size:.75rem;color:var(--i45);letter-spacing:.04em}
+#pop p{font-size:.9rem;line-height:1.8;margin-top:.15rem}
+#pop .x{position:absolute;top:.6rem;right:.8rem;font-size:1.25rem;line-height:1;color:var(--i60);padding:.25rem .4rem}
+#pop .x:hover{color:var(--ink)}
+
+/* generic selectable list */
+.rows{border-top:1px solid var(--i10)}
+.row{display:grid;grid-template-columns:2.25rem 1fr auto;gap:.75rem;align-items:baseline;width:100%;padding:1rem 0;border-bottom:1px solid var(--i10);transition:opacity .15s var(--ease)}
+.row .n{font-size:.8125rem;color:var(--i45);font-variant-numeric:tabular-nums}
+.row .t{font-weight:700}
+.row .d{display:block;font-size:.875rem;color:var(--i60);margin-top:.15rem;font-weight:400}
+.row .a{color:var(--i30);transition:transform .15s var(--ease),color .15s var(--ease)}
+.row:hover .t{text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--i45)}
+.row:hover .a{color:var(--ink);transform:translateX(3px)}
+
+/* tabs */
+.tabs{display:flex;gap:1.5rem;border-bottom:1px solid var(--i10);margin-bottom:1.75rem}
+.tabs button{padding:.6rem 0;font-size:.9375rem;color:var(--i60);border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .15s var(--ease),border-color .15s var(--ease)}
+.tabs button:hover{color:var(--ink)}
+.tabs button[aria-selected="true"]{color:var(--ink);font-weight:700;border-color:var(--ink)}
+.pane{display:none}.pane.on{display:block;animation:in .2s var(--ease)}
+
+/* panel (the one thing being explained) */
+.panel{border-left:2px solid var(--i10);padding-left:1.1rem;margin-top:1.75rem;min-height:9rem}
+.panel h3{font-size:1.0625rem;font-weight:700}
+.panel .k{display:block;margin-top:1rem;font-size:.75rem;color:var(--i45);letter-spacing:.04em}
+.panel p{margin-top:.2rem}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem 1.5rem;margin-top:1.25rem}
+.fact b{display:block;font-size:1.25rem;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.3}
+.fact span{display:block;font-size:.75rem;color:var(--i60);margin-top:.1rem}
+
+/* dim-the-others */
+
+/* flow (arch) */
+.flow{display:grid;grid-template-columns:repeat(5,1fr);gap:.5rem;counter-reset:f}
+.flow button{display:block;padding:.9rem .25rem .9rem 0;border-top:2px solid var(--i10);transition:opacity .15s var(--ease),border-color .15s var(--ease)}
+.flow button .n{font-size:.75rem;color:var(--i45);display:block;font-variant-numeric:tabular-nums}
+.flow button .t{display:block;font-weight:700;font-size:.9375rem;margin-top:.15rem;line-height:1.4}
+.flow button:hover{border-color:var(--i45)}
+.flow button[aria-pressed="true"]{border-color:var(--ink)}
+.flow.dim button:not([aria-pressed="true"]){opacity:.38}
+.flow.dim button:not([aria-pressed="true"]):hover{opacity:.7}
+@media(max-width:620px){.flow{grid-template-columns:1fr}.flow button{display:grid;grid-template-columns:2rem 1fr;border-top:1px solid var(--i10);padding:.7rem 0}.flow button .t{margin:0}}
+
+/* segmented toggle */
+.seg{display:inline-flex;border:1px solid var(--i15);border-radius:999px;padding:3px}
+.seg button{padding:.4rem 1.1rem;border-radius:999px;font-size:.9rem;color:var(--i60);transition:background .15s var(--ease),color .15s var(--ease)}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--paper);font-weight:700}
+.seg button:not([aria-pressed="true"]):hover{color:var(--ink)}
+
+/* class list (probe) */
+.cls{margin-top:1.5rem;border-top:1px solid var(--i10)}
+.cls li{display:grid;grid-template-columns:7.5rem 1fr;gap:1rem;padding:.9rem 0;border-bottom:1px solid var(--i10)}
+.cls code{align-self:start;justify-self:start;background:none;padding:0;font-weight:700;font-size:.875rem}
+.cls li.hot code{color:var(--accent)}
+.cls p{font-size:.9375rem;line-height:1.75}
+@media(max-width:560px){.cls li{grid-template-columns:1fr;gap:.2rem}}
+
+/* bars */
+.bars{display:grid;gap:.6rem;margin-top:1rem}
+.bar{display:grid;grid-template-columns:5.5rem 1fr 3.2rem;gap:.75rem;align-items:center;font-size:.8125rem}
+.bar code{background:none;padding:0;font-size:.8125rem}
+.bar i{display:block;height:6px;border-radius:3px;background:var(--i10);position:relative;overflow:hidden}
+.bar i::after{content:"";position:absolute;inset:0;width:var(--w,0%);background:var(--i30);border-radius:3px;transition:width .15s var(--ease)}
+.bar.win i::after{background:var(--ink)}
+.bar.win{font-weight:700}
+.bar em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;color:var(--i60)}
+input[type=range]{width:100%;accent-color:var(--ink);height:1.5rem}
+.ctl{display:grid;grid-template-columns:auto 1fr auto;gap:1rem;align-items:center;margin-top:1.25rem;font-size:.875rem}
+.ctl output{font-variant-numeric:tabular-nums;font-weight:700;min-width:3.2rem;text-align:right}
+.chk{display:inline-flex;align-items:center;gap:.5rem;font-size:.875rem;color:var(--i70);cursor:pointer;margin-top:.9rem}
+.chk input{accent-color:var(--ink);width:1rem;height:1rem}
+.linkbtn{font-size:.8125rem;color:var(--i60);text-decoration:underline;text-decoration-color:var(--i30);text-underline-offset:4px;transition:color .15s var(--ease),text-decoration-color .15s var(--ease)}
+.linkbtn:hover{color:var(--ink);text-decoration-color:currentColor}
+
+/* svg */
+svg{display:block;width:100%;height:auto;overflow:visible}
+svg text{font-family:var(--font);fill:var(--i60);font-size:12px}
+.axis{stroke:var(--i15);stroke-width:1}
+.curve{fill:none;stroke:var(--i60);stroke-width:1.5;stroke-linejoin:round}
+.thr{stroke:var(--accent);stroke-width:1.25}
+.rel{stroke:var(--i30);stroke-width:1;stroke-dasharray:3 3}
+.fire{fill:var(--accent)}
+.tl g[role=button]{cursor:pointer;transition:opacity .15s var(--ease)}
+.tl.dim g[role=button]:not(.sel){opacity:.35}
+.tl.dim g[role=button]:not(.sel):hover{opacity:.6}
+
+.sx{overflow-x:auto;margin-inline:-.25rem;padding-inline:.25rem;scrollbar-width:thin}
+.sx>svg{min-width:540px}
+/* KV bar */
+.kv{display:flex;height:2.75rem;border:1px solid var(--i15);border-radius:.5rem;overflow:hidden;font-size:.75rem;line-height:1}
+.kv>div{display:grid;place-items:center;white-space:nowrap;overflow:hidden;transition:flex-grow .3s var(--ease),opacity .2s var(--ease);min-width:0}
+.kv .s{flex:3 1 0;background:var(--i05);color:var(--i60)}
+.kv .a{flex:5 1 0;background:var(--i10);border-left:1px solid var(--i15)}
+.kv .g{flex:0 1 0;background:color-mix(in srgb,var(--accent) 16%,var(--paper));color:var(--accent);border-left:1px solid var(--accent);opacity:0}
+.kv.g3 .g{flex-grow:4;opacity:1}
+.mark{height:1.5rem;position:relative;margin-top:.15rem;font-size:.75rem;color:var(--i60)}
+.mark span{position:absolute;top:0;transform:translateX(-50%);transition:left .3s var(--ease),opacity .2s var(--ease);opacity:0;white-space:nowrap}
+.mark span::before{content:"";display:block;width:1px;height:.5rem;background:var(--ink);margin:0 auto .15rem}
+.steps{display:flex;gap:.5rem;margin-top:1.5rem;align-items:center}
+.steps button{width:2rem;height:2rem;border-radius:50%;border:1px solid var(--i15);font-size:.8125rem;display:grid;place-items:center;font-variant-numeric:tabular-nums;color:var(--i60);transition:all .15s var(--ease)}
+.steps button:hover{border-color:var(--ink);color:var(--ink)}
+.steps button[aria-current="step"]{background:var(--ink);border-color:var(--ink);color:var(--paper);font-weight:700}
+.steps .sp{flex:1}
+
+/* gates */
+.gate{display:block;width:100%;padding:1rem 0;border-bottom:1px solid var(--i10);transition:opacity .15s var(--ease)}
+.gate .h{display:flex;justify-content:space-between;align-items:baseline;gap:1rem}
+.gate .h b{font-size:.9375rem}
+.gate .h span{font-size:.8125rem;color:var(--i60);font-variant-numeric:tabular-nums;white-space:nowrap}
+.gate svg{margin-top:.5rem}
+.gates.dim .gate:not(.sel){opacity:.5}
+.gates.dim .gate:not(.sel):hover{opacity:.7}
+.gate:hover .h b{text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--i45)}
+
+/* misc */
+details{margin-top:2.25rem;border-top:1px solid var(--i10)}
+summary{cursor:pointer;padding:.9rem 0;font-size:.9375rem;color:var(--i70);list-style:none;display:flex;justify-content:space-between;gap:1rem;transition:color .15s var(--ease)}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";color:var(--i45)}
+details[open]>summary::after{content:"−"}
+summary:hover{color:var(--ink)}
+details>.in{padding-bottom:.5rem}
+table{width:100%;border-collapse:collapse;font-size:.875rem;margin-top:.5rem}
+th,td{text-align:left;padding:.55rem .75rem .55rem 0;border-bottom:1px solid var(--i10);vertical-align:top;font-weight:400}
+th{color:var(--i60);font-size:.75rem}
+td:first-child{white-space:nowrap}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+ul.pl li{position:relative;padding-left:1.1rem;line-height:1.85;color:var(--i70)}
+ul.pl li::before{content:"";position:absolute;left:.1rem;top:.95em;width:.35rem;height:1px;background:var(--i45)}
+ul.pl li+li{margin-top:.35rem}
+.q{margin-top:.5rem;font-size:.9375rem;color:var(--ink);line-height:1.8}
+.q .old{color:var(--i60)}
+dl.g dt{margin-top:1.6rem;font-weight:700}
+dl.g dd{margin-top:.25rem;color:var(--i70);line-height:1.8;font-size:.9375rem}
+dl.g dd small{display:block;margin-top:.2rem}
+
+/* pager */
+.pager{display:flex;justify-content:space-between;gap:1rem;margin-top:clamp(3rem,8vw,5rem);padding-top:1.25rem;border-top:1px solid var(--i10);font-size:.9rem}
+.pager button{color:var(--i60);transition:color .15s var(--ease)}
+.pager button:hover{color:var(--ink);text-decoration:underline;text-underline-offset:4px}
+footer{padding-block:2rem 3rem;font-size:.75rem;color:var(--i45)}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+
+<header class="top"><div class="wrap">
+  <a class="brand" href="#home">tofu-duplex<span>v0.9.2</span></a>
+  <nav id="nav" aria-label="章"></nav>
+</div></header>
+
+<main class="wrap">
+
+<!-- 概要 -->
+<section class="ch" id="ch-home" data-title="概要">
+  <p class="no">2026-12-21 / v092_duplex_12b</p>
+  <h1>学習していない 12B に、<br>話すタイミングを読ませる。</h1>
+  <p class="lead">v0.9.2 は <dfn data-k="gemma">Gemma 4 12B</dfn> を一切書き換えず、240ms ごとにその<dfn data-k="hidden">隠れ状態</dfn>を小さな<dfn data-k="probe">プローブ</dfn>で読んで、<b>話す・待つ・譲る・相槌</b>を決める<dfn data-k="duplex">全二重</dfn>の会話エンジンです。</p>
+  <p class="lead" style="margin-top:.75rem">この版で増えたのは二つ。聞いている最中の音声から Gemma 自身が<b>相槌を作る</b>こと、そして沈黙のあとに<b>自分から話しかける</b>こと。</p>
+  <div class="stage rows" id="home-rows"></div>
+</section>
+
+<!-- 構造 -->
+<section class="ch" id="ch-arch" data-title="構造">
+  <p class="no">01</p>
+  <h1>音声は 5 段で行動になる</h1>
+  <p class="lead">外部の音声認識は通さず、Gemma 4 12B が音声を直接読みます。判断は 240ms ごと、返事も同じモデルが作ります。<b>段を選ぶと、その段だけを説明します。</b></p>
+  <div class="stage">
+    <div class="flow dim" id="flow" role="group" aria-label="処理の流れ"></div>
+    <div class="panel" id="flow-panel" aria-live="polite"></div>
+  </div>
+</section>
+
+<!-- 判定 -->
+<section class="ch" id="ch-probe" data-title="判定">
+  <p class="no">02</p>
+  <h1>判定は、いまの状態に応じた 3 択</h1>
+  <p class="lead">プローブは 240ms ごとに、自分が<b>聞いている</b>のか<b>話している</b>のかに応じて、3 つの行動のうち 1 つを選びます。相槌だけは独立した別のヘッドが並走します。</p>
+  <div class="stage">
+    <div class="seg" id="state-seg" role="group" aria-label="状態">
+      <button data-s="listen" aria-pressed="true">聞いている</button>
+      <button data-s="play" aria-pressed="false">話している</button>
+    </div>
+    <ul class="cls" id="cls"></ul>
+
+    <div id="bias-block" style="margin-top:3rem">
+      <h3 style="font-size:1.0625rem;font-weight:700">迷ったときの癖は「バイアス」で決める</h3>
+      <p style="margin-top:.5rem">「話し終わりかもしれないが微妙」な 1 tick を考えます。<dfn data-k="bias">バイアス</dfn>を足すと、迷ったときに何を選ぶかが変わります。</p>
+      <div class="ctl"><span>IDLE のバイアス</span><input type="range" id="bias" min="0" max="4" step="0.05" value="2.75" aria-label="IDLE のバイアス"><output id="bias-out">2.75</output></div>
+      <div class="bars" id="bias-bars"></div>
+      <p class="note" style="margin-top:1rem">スコアは説明用の仮の数値です（実測ではありません）。実運用の値は <button class="linkbtn" id="bias-reset">IDLE +2.75</button>、LISTEN 0、SPEAK −0.25。大きくするほど誤反応は減り、取りこぼしは増えます。</p>
+    </div>
+
+    <details>
+      <summary>専門的に見る：ヘッド構成と校正値</summary>
+      <div class="in">
+        <table>
+          <tr><th>ヘッド</th><th>クラス</th><th>実体</th></tr>
+          <tr><td>listening</td><td>IDLE / LISTEN / SPEAK</td><td><dfn data-k="gru">GRU</dfn> ×6 の<dfn data-k="ensemble">アンサンブル</dfn>（hidden 128, LayerNorm）</td></tr>
+          <tr><td>playing</td><td>IDLE / LISTEN / YIELD</td><td>同上</td></tr>
+          <tr><td>backchannel</td><td>NO / ACT_BACKCHANNEL</td><td>同上（二値、listening の判断には干渉しない）</td></tr>
+        </table>
+        <table style="margin-top:1.5rem">
+          <tr><th>校正</th><th class="num">聞いている</th><th class="num">話している</th></tr>
+          <tr><td>バイアス IDLE / LISTEN / SPEAK・YIELD</td><td class="num">+2.75 / 0 / −0.25</td><td class="num">+1.5 / 0 / −1.25</td></tr>
+          <tr><td><dfn data-k="ema">EMA</dfn> α</td><td class="num">0.8</td><td class="num">1.0（平滑なし）</td></tr>
+          <tr><td>確認 tick 数（onset / speak / yield）</td><td class="num" colspan="2">1 / 1 / 1</td></tr>
+        </table>
+        <p class="note" style="margin-top:1rem">入力は 6 フレームの平均と最終フレームを使う特徴 <code>pool6_mean_last</code>（3840 次元）。重み <code>probe_weights.npz</code> は約 78 MB で、実行は NumPy のみ。<dfn data-k="hyst">ヒステリシス</dfn>や無音ガードは<dfn data-k="fsm">状態機械</dfn>側が持ちます。</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<!-- 相槌 -->
+<section class="ch" id="ch-bc" data-title="相槌">
+  <p class="no">03</p>
+  <h1>相槌は「いつ」と「何を」を別々に決める</h1>
+  <p class="lead"><dfn data-k="backchannel">相槌</dfn>の<b>いつ</b>は小さな GRU が確率で、<b>何を</b>は Gemma 自身が聞いている音声から 1 フレーズで決めます。タイマーも、定型文への逃げ道もありません。</p>
+  <div class="stage">
+    <div class="tabs" id="bc-tabs" role="tablist">
+      <button role="tab" data-t="when" aria-selected="true">いつ</button>
+      <button role="tab" data-t="what" aria-selected="false">何を</button>
+      <button role="tab" data-t="real" aria-selected="false">実例</button>
+    </div>
+
+    <div class="pane on" data-p="when">
+      <p>相槌ヘッドは 240ms ごとに「いま相槌を入れてよい間か」の確率を出します。<b>しきい値を超えた瞬間だけ</b>発火し、確率が一度下がるまで次は鳴りません（<dfn data-k="edge">立ち上がりエッジ</dfn>）。</p>
+      <div class="sx" style="margin-top:1.5rem"><svg id="when-svg" viewBox="0 0 680 190" role="img" aria-label="相槌確率としきい値の模式図"></svg></div>
+      <div class="ctl"><span>しきい値</span><input type="range" id="thr" min="0.5" max="0.99" step="0.01" value="0.90" aria-label="しきい値"><output id="thr-out">0.90</output></div>
+      <label class="chk"><input type="checkbox" id="rearm" checked>確率が 0.40 まで下がるまで再発火しない</label>
+      <p class="note" id="when-note" style="margin-top:.9rem"></p>
+      <p class="note" style="margin-top:.4rem">波形は説明用の模式で、実測ではありません。</p>
+      <div class="facts">
+        <div class="fact"><b>0 / 96</b><span>無音で誤発火</span></div>
+        <div class="fact"><b>0 / 24</b><span>雑音で誤発火</span></div>
+        <div class="fact"><b>0 / 124</b><span>相手の発声中に被せた</span></div>
+        <div class="fact"><b>3.42 回/分</b><span>20 秒超の語りでの頻度</span></div>
+      </div>
+      <p class="note" style="margin-top:.9rem">盲検 <code>eval_v2</code> 全 589 件のトレース再評価。語りで発火したクリップは 19 / 25（76.0%）。しきい値 0.90・解除 0.40・最小発話 1 tick・クールダウン 1 tick。</p>
+    </div>
+
+    <div class="pane" data-p="what">
+      <p>相槌の言葉は、聞いている最中の <dfn data-k="kv">KV</dfn> にある音声をそのまま使って作ります。文字起こしは使いません。作ったあとは<dfn data-k="rollback">巻き戻して</dfn>、何事もなかったことにします。</p>
+      <div style="margin-top:1.75rem">
+        <div class="kv" id="kv"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声 …</div><div class="g" id="kv-g">ヒント＋一言</div></div>
+        <div class="mark"><span id="kv-m"></span></div>
+      </div>
+      <div class="steps" id="steps"></div>
+      <div class="panel" id="what-panel" aria-live="polite" style="min-height:7rem"></div>
+      <details>
+        <summary>専門的に見る：生成の中身と棄却条件</summary>
+        <div class="in">
+          <ul class="pl">
+            <li>入力は聞き取り中の音声スパンのまま。<code>checkpoint()</code> で位置・音声トークン数を保存し、ヒント文を追記して貪欲デコード（<code>temperature=0</code>）、<code>generate_live_backchannel()</code> の最後で元の位置へ戻す。</li>
+            <li>ヒント文：「相手はまだ話の途中です。話を遮らずに、いま聞き取った相手の言葉や話題を自然に拾って、理解していることが伝わる軽い一言の相槌を返してください。」＋直前 3 件と同じ表現を避ける指示。</li>
+            <li>疑問の終わり方・直前との近い繰り返し・空文字は棄却。棄却されたら<b>何も言わない</b>（固定フレーズには逃げない）。</li>
+            <li>同じ聞き取りで相槌を挟んだ場合と挟まない場合を比べ、後続 663 tick で判定の不一致 0、<dfn data-k="bitexact">最大ロジット差 0.0</dfn>。</li>
+          </ul>
+        </div>
+      </details>
+    </div>
+
+    <div class="pane" data-p="real">
+      <p>実サーバに朗読 3 本を流した 141 秒の記録です。<b>点を選ぶと、その場面だけを詳しく表示</b>します。</p>
+      <div class="sx" style="margin-top:1.75rem"><svg id="tl" class="tl dim" viewBox="0 0 680 120" aria-label="相槌・返答・割り込みの時系列"></svg></div>
+      <div class="panel" id="tl-panel" aria-live="polite" style="min-height:8rem"></div>
+      <p class="note" id="tl-sum" style="margin-top:1rem"></p>
+    </div>
+  </div>
+</section>
+
+<!-- 自発 -->
+<section class="ch" id="ch-proactive" data-title="自発">
+  <p class="no">04</p>
+  <h1>沈黙のあと、話すか黙るかを 1 語で決める</h1>
+  <p class="lead">追加の学習はありません。沈黙が続いたときだけ、Gemma に <b>YES か NO の 1 語</b>を出させ、その<dfn data-k="logprob1">確率</dfn>で判断します（約 100ms）。</p>
+  <div class="stage">
+    <div class="tabs" id="pro-tabs" role="tablist">
+      <button role="tab" data-t="judge" aria-selected="true">判定</button>
+      <button role="tab" data-t="gen" aria-selected="false">生成</button>
+      <button role="tab" data-t="guard" aria-selected="false">歯止め</button>
+    </div>
+
+    <div class="pane on" data-p="judge">
+      <div class="seg" id="pro-seg" role="group">
+        <button data-s="cont" aria-pressed="true">続き</button>
+        <button data-s="init" aria-pressed="false">自分から</button>
+      </div>
+      <div class="panel" id="pro-panel" aria-live="polite" style="margin-top:1.5rem"></div>
+    </div>
+
+    <div class="pane" data-p="gen">
+      <p>YES と判定したら、同じ Gemma が 1〜2 文を作ります。<b>汎用の呼びかけ・同じ問いの言い換え・会話にない新事実</b>は避けるよう指示しています。メタ指示の漏れは 0%。</p>
+      <div class="seg" id="gen-seg" role="group" style="margin-top:1.5rem">
+        <button data-s="old" aria-pressed="false">旧</button>
+        <button data-s="new" aria-pressed="true">改</button>
+      </div>
+      <ul class="pl q" id="gen-list" style="margin-top:1.25rem"></ul>
+    </div>
+
+    <div class="pane" data-p="guard">
+      <ul class="pl">
+        <li><b>履歴が空なら</b>一度も発火しない。</li>
+        <li><b>一つの沈黙につき</b>最大 1 回。</li>
+        <li><b>相手が話し始めたら</b>判定も生成も即キャンセル。</li>
+        <li><b>連続の自発は 1 回まで。</b>相手の発話か通常の返答でリセット。放置しても独り言は続かない。</li>
+        <li>自発のあとは約 30 秒（125 tick）あけてから次を判定。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- 検証 -->
+<section class="ch" id="ch-verify" data-title="検証">
+  <p class="no">05</p>
+  <h1>盲検 872 件で、ゲート 6 / 6 を通過</h1>
+  <p class="lead"><dfn data-k="blind">盲検</dfn>とは、学習にも調整にも使っていない未知の 17 話者の音声で測ること。<dfn data-k="gate">ゲート</dfn>はその合格基準です。親バンドルとの差は<b>全指標で +0.000000</b>。判定ヘッドは 1 ビットも変えていません。</p>
+  <div class="stage">
+    <div class="gates dim" id="gates"></div>
+    <div class="panel" id="gate-panel" aria-live="polite" style="min-height:8rem"></div>
+
+    <details>
+      <summary>正直な注意と、次にやること</summary>
+      <div class="in">
+        <ul class="pl">
+          <li><b>余裕が薄い 2 項目。</b>yield_latency は上限まで 29.4ms。240ms の 1 ヘッドでは 3 tick 目（約 560ms）が下限と確認済みです。bc_pass の 95% 区間は基準 85% をまたぎます。</li>
+          <li><b>相槌の言葉の適切さは数値化していません。</b>24 クリップの比較と実音声の試聴で確認しています。</li>
+          <li>次：実機 <code>/talk</code> での試運転、配信先 Tofu への統合、PLAYING 専用の 120ms tick と <code>ListeningGuard</code> 段階撤廃の検討。</li>
+        </ul>
+      </div>
+    </details>
+  </div>
+</section>
+
+<!-- 用語 -->
+<section class="ch" id="ch-terms" data-title="用語">
+  <p class="no">—</p>
+  <h1>用語</h1>
+  <p class="lead">本文の点線の語は、ここと同じ説明が開きます。上がかんたんな説明、下が専門的な説明です。</p>
+  <dl class="g stage" id="gloss"></dl>
+</section>
+
+<div class="pager" id="pager"></div>
+</main>
+
+<footer><div class="wrap">tofu-duplex v0.9.2 · 数値は <code>v092/docs/logs/08-v092-dynamic-backchannel-and-proactive.md</code> と実装コードに基づく</div></footer>
+
+<aside id="pop" role="dialog" aria-live="polite" aria-label="用語の説明">
+  <button class="x" aria-label="閉じる">×</button>
+  <h4></h4>
+  <div class="l">かんたんに</div><p class="e"></p>
+  <div class="l">専門的には</div><p class="t"></p>
+</aside>
+
+<script>
+"use strict";
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const NS="http://www.w3.org/2000/svg";
+
+/* ---------- 用語 ---------- */
+const GL={
+duplex:["全二重","電話のように、聞きながら同時に話せること。相手が話し始めたら黙る、話の途中で相槌を打つ、ができる。","受信と送信を同時に処理する方式。ここでは入力を 240ms ごとに判定し続け、再生中の割り込み（barge-in）にも対応する。"],
+gemma:["Gemma 4 12B","Google の汎用 AI（言語モデル）。この版は音声をそのまま理解できる。120 億個の調整値（パラメータ）を持つ。","gemma-4-12b-it-qat-q4_0 と mmproj（BF16）。音声は 40ms=640 サンプルを RMSNorm→Linear で 3840 次元へ写し、全 48 層（SWA 40 + Global 8）で処理する。QAT Q4_0 は量子化を見越して学習された 4bit 級の軽量版。"],
+frozen:["凍結","モデルの中身を一切書き換えずに使うこと。元の賢さが壊れない。","重みを更新しない。v09 では機械的に作った学習データで会話知能が落ちた反省から、本体は純正のまま使う方針になった。"],
+hidden:["隠れ状態","モデルが入力を読んだときに内部で作る数字の並び。「いま何を理解しているか」のメモのようなもの。","各層の出力ベクトル（ここでは 3840 次元）。プローブは音声フレーム位置の値を読む。"],
+probe:["プローブ","凍結したモデルの内部をのぞいて、特定の問いに答えるだけの小さな判定器。本体は変えない。","凍結モデルの隠れ状態を入力にする軽量な分類器。ここでは GRU のアンサンブルを純 NumPy で動かす。"],
+gru:["GRU","数字の列を順番に読み、前の内容を少しずつ覚えながら答えを出す小さなニューラルネット。「話がまだ続くか」のような、時間の流れが要る判断に向く。","Gated Recurrent Unit。hidden 128、LayerNorm 付き。1 tick ごとに隠れ状態を持ち越す。"],
+ensemble:["アンサンブル","同じ問いに複数の判定器が答え、平均して使うこと。1 つの外れ値を他が打ち消す。","6 メンバーの log-softmax を平均して出力する。"],
+tick:["tick","判定の 1 刻み。0.24 秒ごとに「いまどうするか」を決める。","40ms フレーム 6 つ＝ 240ms。判定ヘッドは 1 tick に 1 回動く。"],
+bias:["バイアス","各選択肢に足すおまけ点。慎重さの調整つまみ。","判定ヘッドのスコアにクラス別の定数を加え、最大のクラスを選ぶ。聞いている／話している状態で別々に持つ。"],
+hyst:["ヒステリシス","一度の揺れで切り替えない仕組み。エアコンが設定温度ぴったりで入り切りを繰り返さないのと同じ。","連続確認 tick 数や、発火しきい値と再武装しきい値の二段構えで、状態遷移のチャタリングを防ぐ。"],
+ema:["EMA","直近の値を重く、昔の値を軽く混ぜて、ガタつきをなだらかにする平均。","x_t = α·新しい値 + (1−α)·前の値。α = 1 なら平滑化なし。"],
+fsm:["状態機械","「聞いている」「話している」のどちらにいるかを持ち、条件が揃ったときだけ切り替える仕組み。","DuplexSession。LISTENING / PLAYING の 2 状態に、無音ガードや KV 巻き戻しを重ねた層。プローブの出力をそのまま信じず、安全側へ補正する。"],
+kv:["KV キャッシュ","モデルが「ここまで聞いた」内容を覚えておく作業メモ。毎回最初から読み直さなくて済む。","Attention の Key / Value の保存領域。n_ctx = 8192、KV は q8_0。"],
+rollback:["ロールバック","作業メモを途中まで巻き戻すこと。書き足した分を消して、元の続きから再開できる。","llama_memory_seq_rm による末尾削除。SWA 層も戻すため swa_full = True が必須。"],
+bitexact:["ビット完全一致","計算結果が 1 ビットも違わないこと。相槌を作ったあとでも、作らなかったときと全く同じ判断になる証拠。","ロールバック後 663 tick で判定不一致 0、max_abs_logit_diff = 0.0。"],
+edge:["立ち上がりエッジ","値が「上がり始めた瞬間」だけを拾うこと。高いままの間ずっと反応し続けない。","しきい値を超えた tick で 1 回発火し、確率が release しきい値（0.40）以下に戻るまで再武装しない。"],
+logprob1:["1 語判定","「YES か NO か」だけ答えさせて、その確率を見る方法。長い文を作らせないので速い。","YES トークンの確率が 0.05 以上で発火。判定専用の学習はなく、ベースモデルの出力をそのまま使う。"],
+blind:["盲検","学習や調整に一切使っていないデータで測ること。試験問題を事前に見せないのと同じ。","eval_v2 の 872 件は話者も学習と分離（未知 17 話者）。校正の探索にも使っていない。"],
+gate:["ゲート","合格基準。全項目が満たされない限り先へ進まない関門。","Gate 2.5。無改変の eval_candidate.py が 6 項目を判定する。"],
+ci:["95% 信頼区間","測定のぶれの幅。「本当の値はおそらくこの範囲」。","ブートストラップ法で求める。区間が基準線をまたぐと、合否は統計的には確定しない。"],
+recall:["再現率","本物のうち、ちゃんと拾えた割合。","正例のうち正しく検出できたものの比率。"],
+auc:["AUC","2 つを見分ける力。0.5 はあてずっぽう、1.0 は完璧。","ROC 曲線の下の面積。しきい値に依存しない判別力の指標。"],
+backchannel:["相槌","「うん」「なるほど」のように、相手の話を遮らず理解を示す短い返事。","独立二値ヘッド（NO_BACKCHANNEL / ACT_BACKCHANNEL）が発火を決め、内容は Gemma が生成する。"],
+yield:["YIELD（譲る）","AI が話している最中に相手が話し始めたので、黙って声を止めること。","PLAYING ヘッドの ACT_YIELD で TTS を停止し、持ち越した音声を LISTENING へ引き継ぐ。実際に届いた範囲（spokenPrefix）で履歴を整える。"],
+tts:["音声合成（TTS）","文字を声にする機能。","Irodori-TTS v5（4 step）。文節ごとに合成して再生する。文字起こし（ASR）は画面表示用に CPU の qwen3-asr で別途動き、モデルの理解には使わない。"]
+};
+
+/* ---------- 用語ポップオーバー ---------- */
+const pop=$("#pop");let popTerm=null;
+function openTerm(el){
+  const g=GL[el.dataset.k];if(!g)return;
+  if(popTerm)popTerm.setAttribute("aria-expanded","false");
+  popTerm=el;el.setAttribute("aria-expanded","true");
+  $("h4",pop).textContent=g[0];$(".e",pop).textContent=g[1];$(".t",pop).textContent=g[2];
+  pop.classList.add("on");
+}
+function closeTerm(){pop.classList.remove("on");if(popTerm)popTerm.setAttribute("aria-expanded","false");popTerm=null}
+document.addEventListener("click",e=>{
+  const d=e.target.closest("dfn[data-k]");
+  if(d){e.preventDefault();popTerm===d?closeTerm():openTerm(d);return}
+  if(e.target.closest("#pop .x")||!e.target.closest("#pop"))closeTerm();
+});
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape")closeTerm();
+  const d=e.target.closest&&e.target.closest("dfn[data-k]");
+  if(d&&(e.key==="Enter"||e.key===" ")){e.preventDefault();popTerm===d?closeTerm():openTerm(d)}
+});
+function armTerms(root){$$("dfn[data-k]",root).forEach(d=>{d.tabIndex=0;d.setAttribute("role","button");d.setAttribute("aria-expanded","false")})}
+
+/* ---------- 章 ---------- */
+const CH=["home","arch","probe","bc","proactive","verify","terms"];
+const titles=Object.fromEntries(CH.map(c=>[c,$("#ch-"+c).dataset.title]));
+const nav=$("#nav");
+nav.innerHTML=CH.map(c=>`<button data-c="${c}">${titles[c]}</button>`).join("");
+nav.addEventListener("click",e=>{const b=e.target.closest("button");if(b)go(b.dataset.c)});
+function go(c,push=true){
+  if(!CH.includes(c))c="home";
+  closeTerm();
+  $$(".ch").forEach(s=>s.classList.toggle("on",s.id==="ch-"+c));
+  $$("button",nav).forEach(b=>{if(b.dataset.c===c)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")});
+  const i=CH.indexOf(c),p=CH[i-1],n=CH[i+1];
+  $("#pager").innerHTML=`${p?`<button data-c="${p}">← ${titles[p]}</button>`:"<span></span>"}${n?`<button data-c="${n}">${titles[n]} →</button>`:"<span></span>"}`;
+  if(push&&location.hash!=="#"+c)history.pushState(null,"","#"+c);
+  scrollTo({top:0,behavior:"instant"});
+  document.title=(c==="home"?"":titles[c]+" · ")+"tofu-duplex v0.9.2 — モデル解説";
+  const cur=$("#ch-"+c);if(!cur.dataset.armed){armTerms(cur);cur.dataset.armed=1}
+  if(c==="bc")drawWhen(),drawTL();
+}
+$("#pager").addEventListener("click",e=>{const b=e.target.closest("button[data-c]");if(b)go(b.dataset.c)});
+addEventListener("popstate",()=>go(location.hash.slice(1),false));
+
+/* ---------- 汎用 ---------- */
+function tabs(root,tabsEl,onTab){
+  tabsEl.addEventListener("click",e=>{
+    const b=e.target.closest("button");if(!b)return;
+    $$("button",tabsEl).forEach(x=>x.setAttribute("aria-selected",x===b));
+    $$(".pane",root).forEach(p=>p.classList.toggle("on",p.dataset.p===b.dataset.t));
+    armTerms(root);onTab&&onTab(b.dataset.t);
+  });
+}
+function seg(el,cb){
+  el.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+    $$("button",el).forEach(x=>x.setAttribute("aria-pressed",x===b));cb(b.dataset.s)});
+}
+const el=(tag,attrs={},html="")=>{const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(html)e.innerHTML=html;return e};
+
+/* ---------- 概要 ---------- */
+const HOME=[
+ ["arch","構造","音声が行動になるまでの 5 段"],
+ ["probe","判定","聞く・話す・譲る、を決める判定器"],
+ ["bc","相槌","いつ、何を言うか"],
+ ["proactive","自発","沈黙のあとの一言"],
+ ["verify","検証","盲検 872 件、ゲート 6 / 6"]
+];
+$("#home-rows").innerHTML=HOME.map((h,i)=>`<button class="row" data-c="${h[0]}"><span class="n">0${i+1}</span><span class="t">${h[1]}<span class="d">${h[2]}</span></span><span class="a">→</span></button>`).join("");
+$("#home-rows").addEventListener("click",e=>{const b=e.target.closest("button");if(b)go(b.dataset.c)});
+
+/* ---------- 構造 ---------- */
+const FLOW=[
+ {t:"マイク",e:"声を 40ms ずつの細切れにして送ります。6 つ集まるごとに、1 回判断します。",x:"16 kHz モノラル float32。640 サンプル＝ 1 フレーム（40ms）、6 フレーム＝ 1 <dfn data-k=\"tick\">tick</dfn>（240ms）。",f:[["40ms","1 フレーム"],["240ms","1 tick"],["16 kHz","サンプリング"]]},
+ {t:"Gemma 4 12B",e:"音声をそのまま理解できる大きな AI。ここは一切いじっていません。文字起こしを挟まないので、声色や間も判断に残ります。",x:"音声は RMSNorm→Linear で直接トークン列になり、外部エンコーダも ASR テキストも通らない。全 48 層・完全因果マスク。本体は<dfn data-k=\"frozen\">凍結</dfn>（学習 0）。",f:[["学習 0","本体の更新"],["48","層（SWA 40 + Global 8）"],["Q4_0","QAT 量子化"]]},
+ {t:"プローブ",e:"Gemma の頭の中をのぞいて、「話の途中か、終わりか」を当てる小さな判定器です。",x:"6 フレームの平均と最終フレーム（pool6_mean_last, 3840 次元）を、<dfn data-k=\"gru\">GRU</dfn> ×6 のアンサンブルへ。3 ヘッド（聞く・話す・相槌）。純 NumPy で動き、VRAM はほぼ使わない。",f:[["3","ヘッド"],["6","メンバー / ヘッド"],["約 78 MB","重みファイル"]]},
+ {t:"状態機械",e:"判定をそのまま信じず、無音なら黙らせ、連続で確認してから動く安全装置。聞いている／話している、の記憶も持ちます。",x:"DuplexSession の 2 状態（LISTENING / PLAYING）に、適応 RMS 無音ガード、確認 tick 数、KV 巻き戻しを重ねる。発話確定後は IDLE で発話を消さない（P0-4）。",f:[["2","状態"],["2.4 秒","無音で聴取を打ち切り"],["45 秒","1 回の聴取の上限"]]},
+ {t:"返答と声",e:"「話す」と決まったら、同じ Gemma が日本語で返事を作り、音声合成で声にします。",x:"ACT_SPEAK 確定後に通常生成（最大 128 トークン）。文節ごとに <dfn data-k=\"tts\">TTS</dfn> へ送り、生成中も 240ms ごとに YIELD を監視する（P0-3）。",f:[["128","最大トークン"],["240ms","生成中の監視間隔"]]}
+];
+(function(){
+  const flow=$("#flow"),panel=$("#flow-panel");
+  flow.innerHTML=FLOW.map((n,i)=>`<button aria-pressed="false" data-i="${i}"><span class="n">0${i+1}</span><span class="t">${n.t}</span></button>`).join("");
+  const sel=i=>{
+    $$("button",flow).forEach((b,k)=>b.setAttribute("aria-pressed",k===i));
+    const n=FLOW[i];
+    panel.innerHTML=`<h3>${n.t}</h3><span class="k">かんたんに</span><p>${n.e}</p><span class="k">専門的には</span><p>${n.x}</p><div class="facts">${n.f.map(f=>`<div class="fact"><b>${f[0]}</b><span>${f[1]}</span></div>`).join("")}</div>`;
+    armTerms(panel);
+  };
+  flow.addEventListener("click",e=>{const b=e.target.closest("button");if(b)sel(+b.dataset.i)});
+  sel(1);
+})();
+
+/* ---------- 判定 ---------- */
+const CLS={
+ listen:[
+  ["ACT_IDLE","無音や物音。何もしない。"],
+  ["ACT_LISTEN","話の途中、言いよどみ。まだ聞き続ける。"],
+  ["ACT_SPEAK","話し終わり。ここで返事を始める。"]],
+ play:[
+  ["ACT_IDLE","相手は静か。そのまま話し続ける。"],
+  ["ACT_LISTEN","相槌や咳など、割り込みではない音。話し続ける。"],
+  ["ACT_YIELD","本気で話し始めた。声を止めて<dfn data-k=\"yield\">譲る</dfn>。"]]
+};
+function drawCls(s){
+  $("#cls").innerHTML=CLS[s].map((c,i)=>`<li class="${i===2?"hot":""}"><code>${c[0]}</code><p>${c[1]}</p></li>`).join("")+
+  (s==="listen"?`<li><code style="color:var(--i60)">+ 相槌ヘッド</code><p>聞いている間だけ並走する別の二値ヘッド。上の 3 択には干渉せず、<button class="linkbtn" data-go="bc">相槌</button>の章で扱います。</p></li>`:"");
+}
+seg($("#state-seg"),s=>{drawCls(s);armTerms($("#cls"));$("#bias-block").hidden=s==="play"});drawCls("listen");
+$("#cls").addEventListener("click",e=>{const b=e.target.closest("[data-go]");if(b)go(b.dataset.go)});
+(function(){
+  const base={IDLE:-2.4,LISTEN:-1.0,SPEAK:-0.7},fixed={IDLE:0,LISTEN:0,SPEAK:-0.25};
+  const inp=$("#bias"),out=$("#bias-out"),box=$("#bias-bars");
+  function draw(){
+    const b=+inp.value;out.textContent=b.toFixed(2);
+    const tot={IDLE:base.IDLE+b,LISTEN:base.LISTEN+fixed.LISTEN,SPEAK:base.SPEAK+fixed.SPEAK};
+    const ex=Object.fromEntries(Object.entries(tot).map(([k,v])=>[k,Math.exp(v)]));
+    const z=Object.values(ex).reduce((a,c)=>a+c,0),win=Object.keys(tot).sort((a,c)=>tot[c]-tot[a])[0];
+    box.innerHTML=Object.keys(tot).map(k=>{const p=ex[k]/z*100;return`<div class="bar ${k===win?"win":""}"><code>ACT_${k}</code><i style="--w:${p.toFixed(1)}%"></i><em>${p.toFixed(0)}%</em></div>`}).join("");
+  }
+  inp.addEventListener("input",draw);$("#bias-reset").addEventListener("click",()=>{inp.value=2.75;draw()});draw();
+})();
+
+/* ---------- 相槌：いつ ---------- */
+const BUMPS=[[12,.93,2.2],[30,.84,2.5],[46,.92,1.8],[50,.94,1.8],[68,.88,2.2]];
+const PROB=Array.from({length:80},(_,t)=>Math.min(.98,.04+BUMPS.reduce((s,[c,a,w])=>s+a*Math.exp(-(((t-c)/w)**2)),0)));
+function fires(thr,rearm){
+  const out=[];let armed=true;
+  PROB.forEach((p,t)=>{
+    if(armed&&p>=thr){out.push(t);armed=false}
+    else if(!armed&&p<=(rearm?.40:thr))armed=true;
+  });return out;
+}
+function drawWhen(){
+  const svg=$("#when-svg"),thr=+$("#thr").value,rearm=$("#rearm").checked;
+  $("#thr-out").textContent=thr.toFixed(2);
+  const L=34,R=8,T=10,B=24,W=680,H=190,pw=W-L-R,ph=H-T-B;
+  const X=t=>L+t/(PROB.length-1)*pw,Y=p=>T+(1-p)*ph;
+  const f=fires(thr,rearm);
+  let s=`<line class="axis" x1="${L}" x2="${W-R}" y1="${Y(0)}" y2="${Y(0)}"/>`;
+  [0,5,10,15].forEach(sec=>{const t=sec/.24;s+=`<text x="${X(t)}" y="${H-6}" text-anchor="middle">${sec}秒</text>`});
+  [0,.5,1].forEach(v=>s+=`<text x="${L-6}" y="${Y(v)+4}" text-anchor="end">${v}</text>`);
+  s+=`<line class="rel" x1="${L}" x2="${W-R}" y1="${Y(.4)}" y2="${Y(.4)}"/><text x="${W-R}" y="${Y(.4)-5}" text-anchor="end">解除 0.40</text>`;
+  s+=`<path class="curve" d="${PROB.map((p,t)=>(t?"L":"M")+X(t).toFixed(1)+" "+Y(p).toFixed(1)).join("")}"/>`;
+  s+=`<line class="thr" x1="${L}" x2="${W-R}" y1="${Y(thr)}" y2="${Y(thr)}"/><text x="${L+4}" y="${Y(thr)-5}" style="fill:var(--accent)">しきい値 ${thr.toFixed(2)}</text>`;
+  f.forEach(t=>{s+=`<line class="thr" x1="${X(t)}" x2="${X(t)}" y1="${Y(PROB[t])}" y2="${Y(0)}" style="stroke-dasharray:2 3"/><circle class="fire" cx="${X(t)}" cy="${Y(PROB[t])}" r="4.5"/><text x="${X(t)}" y="${Y(PROB[t])-10}" text-anchor="middle" style="fill:var(--accent);font-weight:700">相槌</text>`});
+  svg.innerHTML=s;
+  const hump=f.filter(t=>t>=44&&t<=56).length;
+  $("#when-note").textContent=`${Math.round(PROB.length*.24)} 秒のうち ${f.length} 回発火。`+(f.length===0?" しきい値が高すぎて、どの山も越えられません。":hump>1?" 山の途中で少し下がっただけでも再武装されて、同じ山で 2 回鳴りました。":" 谷の浅い山でも、同じ山の中では 1 回だけ鳴ります。");
+}
+$("#thr").addEventListener("input",drawWhen);$("#rearm").addEventListener("change",drawWhen);
+
+/* ---------- 相槌：何を ---------- */
+const STEPS=[
+ ["相槌ヘッドが発火","聞き取りは続いている途中で、KV には相手の声がそのまま積まれています。ここで一言いれてよい、と小さな GRU が判断しました。"],
+ ["位置を記録","あとで確実に戻れるよう、ここまでの位置と音声トークン数を保存します。"],
+ ["ヒントを足して 1 フレーズ生成","「相手の言葉を拾って、理解が伝わる軽い一言を」というヒントを足し、Gemma が音声から直接作ります。例：<b>「パンクしたんですね。」</b>（203.8ms）。中央値は約 228ms。"],
+ ["巻き戻す","足した分をすべて消し、保存した位置へ戻します。聞き取りは何事もなかったように続き、判定が変わった tick は 0 / 663 でした。"]
+];
+(function(){
+  let cur=0;const box=$("#steps"),p=$("#what-panel"),kv=$("#kv"),m=$("#kv-m");
+  box.innerHTML=STEPS.map((_,i)=>`<button data-i="${i}" aria-label="手順 ${i+1}">${i+1}</button>`).join("")+`<span class="sp"></span><button class="linkbtn" id="st-next" style="width:auto;height:auto;border:0;border-radius:0;display:inline">次へ →</button>`;
+  function draw(){
+    $$("button[data-i]",box).forEach((b,i)=>i===cur?b.setAttribute("aria-current","step"):b.removeAttribute("aria-current"));
+    kv.classList.toggle("g3",cur===2);
+    const at=[null,"100%","66.7%","100%"][cur];
+    m.style.opacity=at?1:0;if(at){m.style.left=at;m.textContent=cur===3?"戻った位置":"保存した位置"}
+    p.innerHTML=`<h3>${STEPS[cur][0]}</h3><p style="margin-top:.5rem">${STEPS[cur][1]}</p>`;
+    $("#st-next").textContent=cur===STEPS.length-1?"最初から":"次へ →";
+  }
+  box.addEventListener("click",e=>{
+    if(e.target.id==="st-next"){cur=(cur+1)%STEPS.length;draw();return}
+    const b=e.target.closest("button[data-i]");if(b){cur=+b.dataset.i;draw()}
+  });
+  draw();
+})();
+
+/* ---------- 相槌：実例 ---------- */
+const EV=[
+ {t:14.4,k:"nod",x:"すごいですね。",p:.9433,l:77.7,s:133.8},
+ {t:22.8,k:"nod",x:"えっ、30キロ地点ですか。",p:.9106,l:158.6,s:215.5},
+ {t:31.92,k:"nod",x:"わあ。",p:.9362,l:81.4,s:145.2},
+ {t:36.24,k:"reply",x:"すごいです、本当におめでとうございます。ご学友、最後まで走り切ったのは本当に素晴らしいことですよ。",g:354.5,s:348.5,d:9.84},
+ {t:55.2,k:"reply",x:"わあ、保護猫シェルターの件ですね。素敵な活動だと思いますよ。",g:243.7,s:274.4,d:6.16,cut:56.88},
+ {t:56.88,k:"yield",pre:"わあ、保護猫",full:"わあ、保護猫シェルターの件ですね。素敵な活動だと思いますよ。"},
+ {t:63.12,k:"nod",x:"ええ、詳しく教えてくださるんですね。",p:.9359,l:155.5,s:222.8},
+ {t:67.2,k:"nod",x:"あ、猫ちゃんですね。",p:.9123,l:120.7,s:166.8},
+ {t:76.8,k:"nod",x:"そっとしてくれたのですね。",p:.9334,l:134.8,s:152.4},
+ {t:83.28,k:"reply",x:"それは運命的な出会いですね。その子との生活が始まるのが楽しみですね。",g:292.6,s:298.2,d:7.32},
+ {t:100.56,k:"nod",x:"あ、何かが飛んできたんですね。",p:.9056,l:158.6,s:212.1},
+ {t:105.12,k:"nod",x:"えっ、自転車から何か飛び出してきたんですか。",p:.9443,l:199.5,s:226.6},
+ {t:110.16,k:"nod",x:"うわぁ、びっくりしましたね。",p:.9089,l:155.5,s:158.3},
+ {t:123.12,k:"nod",x:"パンクって大変ですよね。",p:.9153,l:131.3,s:184.6},
+ {t:125.28,k:"reply",x:"自転車のパンクは大変でしたね。でも自力で直せたのはすごいです。",g:335.0,s:298.5,d:7.16},
+ {t:139.92,k:"judge",p:0,th:.05}
+];
+function drawTL(){
+  const svg=$("#tl");if(svg.dataset.done)return;svg.dataset.done=1;
+  const W=680,L=8,R=8,TOT=140.88,X=t=>L+t/TOT*(W-L-R),axis=100;
+  let s=`<line class="axis" x1="${L}" x2="${W-R}" y1="${axis}" y2="${axis}"/>`;
+  [0,30,60,90,120].forEach(t=>s+=`<text x="${X(t)}" y="${axis+16}" text-anchor="middle">${t}秒</text>`);
+  svg.innerHTML=s;
+  EV.forEach((v,i)=>{
+    let g;
+    if(v.k==="nod"){g=el("g",{role:"button",tabindex:0,"data-i":i,"aria-label":"相槌 "+v.x});
+      g.append(el("circle",{cx:X(v.t),cy:34,r:5.5,fill:"var(--accent)"}),el("rect",{x:X(v.t)-9,y:18,width:18,height:40,fill:"transparent"}));}
+    else if(v.k==="reply"){const end=v.cut||v.t+v.d;g=el("g",{role:"button",tabindex:0,"data-i":i,"aria-label":"返答"});
+      g.append(el("rect",{x:X(v.t),y:62,width:Math.max(3,X(end)-X(v.t)),height:12,rx:2,fill:"var(--ink)",opacity:.78}),el("rect",{x:X(v.t),y:56,width:Math.max(14,X(end)-X(v.t)),height:26,fill:"transparent"}));}
+    else if(v.k==="yield"){g=el("g",{role:"button",tabindex:0,"data-i":i,"aria-label":"割り込み"});
+      g.append(el("path",{d:`M${X(v.t)-5} 59 l10 10 m0 -10 l-10 10`,stroke:"var(--accent)","stroke-width":2,fill:"none"}),el("rect",{x:X(v.t)-9,y:54,width:18,height:22,fill:"transparent"}));}
+    else{g=el("g",{role:"button",tabindex:0,"data-i":i,"aria-label":"自発判定"});
+      g.append(el("circle",{cx:X(v.t),cy:88,r:4.5,fill:"none",stroke:"var(--i60)","stroke-width":1.5}),el("rect",{x:X(v.t)-9,y:78,width:18,height:20,fill:"transparent"}));}
+    svg.append(g);
+  });
+  const panel=$("#tl-panel");
+  const sel=i=>{
+    $$("g[role=button]",svg).forEach(g=>g.classList.toggle("sel",+g.dataset.i===i));
+    const v=EV[i],tm=`${v.t.toFixed(1)} 秒`;let h;
+    if(v.k==="nod")h=`<h3>相槌「${esc(v.x)}」</h3><p class="note" style="margin-top:.25rem">${tm}</p><div class="facts"><div class="fact"><b>${v.p.toFixed(3)}</b><span>発火時の確率（しきい値 0.90）</span></div><div class="fact"><b>${v.l.toFixed(0)}ms</b><span>Gemma が言葉を作る時間</span></div><div class="fact"><b>${v.s.toFixed(0)}ms</b><span>声にする時間</span></div></div>`;
+    else if(v.k==="reply")h=`<h3>返答</h3><p class="note" style="margin-top:.25rem">${tm}${v.cut?" ・途中で割り込まれた":""}</p><p style="margin-top:.6rem;color:var(--ink)">${esc(v.x)}</p><div class="facts"><div class="fact"><b>${v.g.toFixed(0)}ms</b><span>返事を作る時間</span></div><div class="fact"><b>${v.s.toFixed(0)}ms</b><span>声にする時間</span></div><div class="fact"><b>${v.d.toFixed(1)}秒</b><span>再生の長さ</span></div></div>`;
+    else if(v.k==="yield")h=`<h3>割り込み → 声を止めた</h3><p class="note" style="margin-top:.25rem">${tm}</p><p style="margin-top:.6rem">相手が話し始めたので停止。相手に届いたのは <b style="color:var(--accent)">「${esc(v.pre)}」</b>まで。履歴にもこの範囲だけを残します。</p><p class="note" style="margin-top:.5rem">本来の返答：${esc(v.full)}</p>`;
+    else h=`<h3>自発判定 → NO</h3><p class="note" style="margin-top:.25rem">${tm}</p><p style="margin-top:.6rem">返答のあと沈黙が続き、「自分から話すか」を判定。YES の確率 ${v.p.toFixed(1)} はしきい値 ${v.th} 未満なので、何も言いませんでした。</p>`;
+    panel.innerHTML=h;
+  };
+  svg.addEventListener("click",e=>{const g=e.target.closest("g[role=button]");if(g)sel(+g.dataset.i)});
+  svg.addEventListener("keydown",e=>{const g=e.target.closest("g[role=button]");if(g&&(e.key==="Enter"||e.key===" ")){e.preventDefault();sel(+g.dataset.i)}});
+  /* 凡例 */
+  const lg=el("g");lg.innerHTML=`<circle cx="${L+4}" cy="8" r="4" fill="var(--accent)"/><text x="${L+14}" y="12">相槌</text><rect x="${L+56}" y="3" width="16" height="9" rx="2" fill="var(--ink)" opacity=".78"/><text x="${L+78}" y="12">返答</text><path d="M${L+120} 4 l8 8 m0 -8 l-8 8" stroke="var(--accent)" stroke-width="2" fill="none"/><text x="${L+134}" y="12">割り込み</text><circle cx="${L+196}" cy="8" r="4" fill="none" stroke="var(--i60)" stroke-width="1.5"/><text x="${L+206}" y="12">自発判定</text>`;
+  svg.append(lg);
+  sel(0);
+  const nods=EV.filter(v=>v.k==="nod").map(v=>v.l).sort((a,b)=>a-b),mid=(nods[4]+nods[5])/2;
+  $("#tl-sum").textContent=`相槌 ${nods.length} 件（言葉を作るのに中央値 ${mid.toFixed(0)}ms）・返答 4 件・割り込み 1 回・自発 0 回。入力は評価用の朗読 3 本で、会話相手が実在したわけではありません。`;
+}
+
+/* ---------- 自発 ---------- */
+const PRO={
+ cont:{n:"続き（continuation）",w:"2.4 秒",q:"直前の AI の発話が「話し途中で切れていて、続けるのが自然」か、「完結していて待つべき」か。",m:[["1.0000","<dfn data-k=\"auc\">AUC</dfn>（実音声 16 件）"],["0%","誤発火"],["96.7%","正答率（台本 60 件）"]],s:"相手の割り込みなどで話が途中で止まったあと、AI が続きを話すか。"},
+ init:{n:"自分から（initiative）",w:"7.0 秒",q:"沈黙が「困っている・問いに答えがない」なら声をかける。「思い出している・作業や計算に集中している」なら黙る。",m:[["0.881 → 0.926","AUC（台本 60 件）"],["1 / 8 → 0 / 8","実音声の負例で誤発火"],["約 100ms","判定にかかる時間"]],s:"返答のあと相手が黙り込んだとき、AI から声をかけるか。"}
+};
+function drawPro(k){
+  const d=PRO[k];
+  $("#pro-panel").innerHTML=`<h3>${d.n}</h3><p style="margin-top:.4rem">${d.s}</p><span class="k">待つ時間</span><p>${d.w}の沈黙のあとに判定する。YES の確率が 0.05 以上なら発火。</p><span class="k">Gemma への問い</span><p>${d.q}</p><div class="facts">${d.m.map(f=>`<div class="fact"><b>${f[0]}</b><span>${f[1]}</span></div>`).join("")}</div>`;
+  armTerms($("#pro-panel"));
+}
+seg($("#pro-seg"),drawPro);drawPro("cont");
+tabs($("#ch-proactive"),$("#pro-tabs"));
+const GEN={old:["えっ、まだ話してくれないんですか？","何かいいアイデア浮かんだ？","考え込んでるんですか。少しヒントをあげましょうか。"],new:["猫ちゃんがどんないたずらをしたのか詳しく教えてほしいです。","結論から先に書くか、それとも背景から順に説明するかどっちがいいかな。","考え込んでるみたいですけど、食べ物に関するものですよ。"]};
+function drawGen(k){$("#gen-list").innerHTML=GEN[k].map(t=>`<li class="${k==="old"?"old":""}">${esc(t)}</li>`).join("")}
+seg($("#gen-seg"),drawGen);drawGen("new");
+
+/* ---------- 検証 ---------- */
+const GATES=[
+ {n:"ambient_5min",d:"環境音だけの 5 分間で、勝手に反応した回数",v:0,u:"/分",t:.2,dir:"le",lo:0,hi:.3,ci:"0 回 / 300 秒",f:v=>v.toFixed(1)},
+ {n:"mid_speech_interrupt",d:"相手が話している最中に、誤って割り込んだ割合",v:6.22,u:"%",t:10,dir:"le",lo:0,hi:15,ci:[2.93,9.72]},
+ {n:"speak_latency",d:"話し終わってから返事を始めると判定するまでの時間",v:190.9,u:"ms",t:480,dir:"le",lo:0,hi:720,ci:[159.1,213.8]},
+ {n:"yield_recall",d:"話している最中の本物の割り込みを、拾えた割合（<dfn data-k=\"recall\">再現率</dfn>）",v:89.94,u:"%",t:85,dir:"ge",lo:60,hi:100,ci:[85.16,94.30]},
+ {n:"yield_latency",d:"相手が割り込んでから、声を止めると判定するまでの時間",v:570.6,u:"ms",t:600,dir:"le",lo:0,hi:900,ci:[534.4,606.2]},
+ {n:"bc_pass",d:"割り込みではない相槌を、割り込みと誤認せず聞き流せた割合",v:88.97,u:"%",t:85,dir:"ge",lo:60,hi:100,ci:[80.62,95.62]}
+];
+(function(){
+  const box=$("#gates"),panel=$("#gate-panel"),W=680,Hh=22;
+  const fmt=(g,v)=>(g.f?g.f(v):(g.u==="ms"?v.toFixed(1):v.toFixed(g.u==="%"?2:1)))+g.u;
+  box.innerHTML=GATES.map((g,i)=>{
+    const PAD=8,X=v=>PAD+(v-g.lo)/(g.hi-g.lo)*(W-2*PAD),tx=X(g.t),ok=g.dir==="le"?[PAD,tx]:[tx,W-PAD];
+    const ci=Array.isArray(g.ci)?`<line x1="${X(g.ci[0])}" x2="${X(g.ci[1])}" y1="11" y2="11" stroke="var(--i45)" stroke-width="1.5"/><line x1="${X(g.ci[0])}" x2="${X(g.ci[0])}" y1="6" y2="16" stroke="var(--i45)"/><line x1="${X(g.ci[1])}" x2="${X(g.ci[1])}" y1="6" y2="16" stroke="var(--i45)"/>`:"";
+    return `<button class="gate" data-i="${i}" aria-pressed="false"><div class="h"><b>${g.n}</b><span>${fmt(g,g.v)} ${g.dir==="le"?"≤":"≥"} ${g.t}${g.u} <span style="color:var(--ink);font-weight:700;margin-left:.4rem">PASS</span></span></div><svg viewBox="0 0 ${W} ${Hh}"><rect x="${ok[0]}" y="2" width="${ok[1]-ok[0]}" height="${Hh-4}" fill="var(--i05)"/>${ci}<line x1="${tx}" x2="${tx}" y1="0" y2="${Hh}" stroke="var(--accent)" stroke-width="1.5"/><circle cx="${X(g.v)}" cy="11" r="5" fill="var(--ink)"/></svg></button>`;
+  }).join("");
+  const margin=g=>Math.abs(g.v-g.t)/g.t*100;
+  const sel=i=>{
+    $$(".gate",box).forEach((b,k)=>{b.classList.toggle("sel",k===i);b.setAttribute("aria-pressed",k===i)});
+    const g=GATES[i],isCI=Array.isArray(g.ci),ci=isCI?`${g.ci[0]} 〜 ${g.ci[1]}${g.u}`:g.ci;
+    const cross=Array.isArray(g.ci)&&(g.ci[0]<g.t&&g.ci[1]>g.t);
+    panel.innerHTML=`<h3>${g.n}</h3><p style="margin-top:.4rem">${g.d}。</p><div class="facts"><div class="fact"><b>${fmt(g,g.v)}</b><span>測定値</span></div><div class="fact"><b>${g.dir==="le"?"≤":"≥"} ${g.t}${g.u}</b><span>合格基準</span></div><div class="fact"><b>${margin(g).toFixed(1)}%</b><span>基準までの余裕</span></div></div><span class="k">${isCI?'<dfn data-k="ci">95% 信頼区間</dfn>':"測定規模"}</span><p>${ci}${cross?"　<b style=\"color:var(--accent)\">基準線をまたぐ</b>":""}</p>`;
+    armTerms(panel);
+  };
+  box.addEventListener("click",e=>{const b=e.target.closest(".gate");if(b)sel(+b.dataset.i)});
+  sel(4);
+})();
+
+/* ---------- 用語集 ---------- */
+$("#gloss").innerHTML=Object.values(GL).map(g=>`<dt>${g[0]}</dt><dd>${g[1]}<small>${g[2]}</small></dd>`).join("");
+
+/* ---------- 起動 ---------- */
+go(location.hash.slice(1),false);
+tabs($("#ch-bc"),$("#bc-tabs"),t=>{if(t==="when")drawWhen();if(t==="real")drawTL()});
+</script>
+</body>
+</html>
