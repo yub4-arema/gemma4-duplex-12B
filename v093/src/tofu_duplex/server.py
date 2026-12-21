@@ -95,10 +95,9 @@ logger = logging.getLogger("tofu_duplex")
 _SENTENCE_END_RE = re.compile("[。！？!?\n]")
 _COMPOUND_END = "！？!?"
 _AVATAR_TAG_RE = re.compile(r"\[(?:motion|expr):[^\]]*\]")
-# Cut the first clause early at 4+ chars on a comma (matching talk_ui.html's MIN_SPOKEN_CHARS)
-# so TTS starts synthesizing sooner and lowers TTFA.
+# Cut the first clause early at 4+ chars on a real comma (matching talk_ui.html's MIN_SPOKEN_CHARS)
+# so TTS starts synthesizing sooner without ever chopping mid-word (e.g. `から揚げ`).
 _FIRST_COMMA_MIN_CHARS = 4
-_FIRST_NATURAL_BREAKS = ("ですね", "ますね", "ですよ", "ますよ", "ですが", "けれど", "ので", "から", "って")
 
 DEFAULT_TTS_URL = "http://127.0.0.1:8081"
 TALK_UI_PATH = Path(__file__).with_name("talk_ui.html")
@@ -268,7 +267,6 @@ class SentenceCutter:
                     punctuation = match.start()
                     break
             comma = -1
-            natural = -1
             if self._first:
                 search_from = 0
                 while True:
@@ -282,15 +280,11 @@ class SentenceCutter:
                         comma = idx
                         break
                     search_from = idx + 1
-                visible = strip_all_tags(self._pending).rstrip()
-                if len(visible) >= 10 and visible.endswith(_FIRST_NATURAL_BREAKS):
-                    natural = len(self._pending) - 1
             # Why not count tags: avatar/voice tags are not spoken syllables.
-            ends = [pos for pos in (comma, punctuation, natural) if pos >= 0]
-            if not ends:
+            early = comma >= 0 and (punctuation < 0 or comma < punctuation)
+            end = comma if early else punctuation
+            if end < 0:
                 break
-            end = min(ends)
-            early = end != punctuation
             if not early and self._pending[end] in _COMPOUND_END:
                 while end + 1 < len(self._pending) and self._pending[end + 1] in _COMPOUND_END:
                     end += 1
@@ -411,6 +405,15 @@ class ListeningGuard:
         self.quiet_run = self.quiet_run + 1 if silent else 0
         self.heard = self.heard or self.voiced_ticks >= self.ticks(2)
         return silent
+
+    def is_silent_peek(self, chunk: np.ndarray) -> bool:
+        """Check whether `chunk` is below the current silence threshold without mutating guard counters."""
+        level = 20.0 * float(np.log10(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))) + 1e-12))
+        if len(self._levels) < self.cfg.noise_floor_min_ticks:
+            threshold = self.cfg.silence_dbfs_min
+        else:
+            threshold = float(np.percentile(self._levels, self.cfg.noise_floor_percentile)) + self.cfg.silence_margin_db
+        return level < min(self.cfg.silence_dbfs_max, max(self.cfg.silence_dbfs_min, threshold))
 
     def _is_silent(self, chunk: np.ndarray) -> bool:
         level = 20.0 * float(np.log10(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))) + 1e-12))
@@ -1005,6 +1008,7 @@ def create_app(
         runtime.ensure_ready()
         pcm_format = "int16"
         pcm_buf = np.zeros(0, dtype=np.float32)
+        half_step_chunk: np.ndarray | None = None
         in_gen_pcm_queue: list[np.ndarray] = []
         in_gen_pcm_lock = threading.Lock()
         active_asr_tasks: set[asyncio.Task[None]] = set()
@@ -1090,8 +1094,9 @@ def create_app(
 
         async def _recovered(during: str) -> None:
             """The session was rebuilt: forget what was pending on the old one and say so."""
-            nonlocal pcm_buf, yield_sent, playback_id, cut_off_id, last_full_reply
+            nonlocal pcm_buf, half_step_chunk, yield_sent, playback_id, cut_off_id, last_full_reply
             pcm_buf = np.zeros(0, dtype=np.float32)
+            half_step_chunk = None
             yield_sent = False
             playback_id = None
             cut_off_id = None
@@ -1229,7 +1234,8 @@ def create_app(
             await _voice_reply(audio_tokens=0, utt_arr=None, proactive_kind=kind)
 
         async def _voice_reply(audio_tokens: int, utt_arr: np.ndarray | None, proactive_kind: str | None) -> None:
-            nonlocal pcm_buf, yield_sent, playback_id, cut_off_id, last_full_reply
+            nonlocal pcm_buf, half_step_chunk, yield_sent, playback_id, cut_off_id, last_full_reply
+            half_step_chunk = None
             recent_backchannels.clear()
             proactive.on_reply_started(proactive_kind=proactive_kind)
             loop = asyncio.get_running_loop()
@@ -1444,6 +1450,7 @@ def create_app(
 
                         await asyncio.to_thread(runtime.run_recovering, "session.start", _start_sess)
                         pcm_buf = np.zeros(0, dtype=np.float32)
+                        half_step_chunk = None
                         yield_sent = False
                         playback_id = None
                         cut_off_id = None
@@ -1548,6 +1555,7 @@ def create_app(
                         resumed, recovered = await asyncio.to_thread(
                             runtime.run_recovering, "playback.stopped", _resume
                         )
+                        half_step_chunk = None
                         yield_sent = False
                         playback_id = None
                         carry_toks, speech_carried, has_hist = (0, False, False) if recovered else resumed
@@ -1596,10 +1604,53 @@ def create_app(
                     pcm_buf = pcm_buf[wire_samples:]
 
                     def _step_once() -> tuple[Any, bool, np.ndarray, str | None, dict[str, Any], bool, bool, int]:
+                        nonlocal half_step_chunk
                         session = runtime.session
                         assert session is not None
+                        if runtime.substep_peek and half_step_chunk is None:
+                            # First 120 ms half-step: never advance 240 ms guard counters, and only
+                            # allow early ACT_SPEAK peek when this 120 ms chunk is actually silent
+                            # (prevents cutting off mid-word tails while still halving quiet eos wait).
+                            half_silent = guard.is_silent_peek(chunk)
+                            res = session.step_audio(
+                                chunk,
+                                force_decision=None,
+                                auto=True,
+                                veto_listen_if_unheard=False,
+                                veto_speak=not half_silent,
+                                substep_peek=True,
+                            )
+                            if res is None:
+                                half_step_chunk = chunk
+                                return (
+                                    None,
+                                    bool(session.playing),
+                                    session.listening_pcm(),
+                                    None,
+                                    guard.state(),
+                                    bool(session.speech_seen_in_span),
+                                    bool(session.recent_dialogue_turns(1)),
+                                    session.pending_memory_turns_count(),
+                                )
+                            return (
+                                res,
+                                bool(session.playing),
+                                session.listening_pcm(),
+                                None,
+                                guard.state(),
+                                bool(session.speech_seen_in_span),
+                                bool(session.recent_dialogue_turns(1)),
+                                session.pending_memory_turns_count(),
+                            )
+
+                        full_chunk = (
+                            np.concatenate([half_step_chunk, chunk])
+                            if (runtime.substep_peek and half_step_chunk is not None)
+                            else chunk
+                        )
+                        half_step_chunk = None
                         force, name = guard.decide(
-                            chunk,
+                            full_chunk,
                             playing=bool(session.playing),
                             speech_seen=session.speech_seen_in_span,
                             listening_seconds=session.listening_pcm().size / 16000.0,

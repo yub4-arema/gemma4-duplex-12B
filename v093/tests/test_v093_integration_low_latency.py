@@ -324,20 +324,15 @@ class TestSentenceCutterEarlyCut(unittest.TestCase):
         cutter = SentenceCutter()
         self.assertEqual(cutter.push("そうだよね、"), ["そうだよね、"])
 
-    def test_natural_first_clause_breaks_at_safe_japanese_boundaries(self) -> None:
-        cases = (
-            "実は最近ちょっと大変ですね",
-            "今日は課題が多いですが",
-            "明日は早いので",
-            "彼から",
-        )
-        for text in cases:
-            with self.subTest(text=text):
-                cutter = SentenceCutter()
-                want = [text] if len(text) >= 10 or text.endswith("、") else []
-                self.assertEqual(cutter.push(text), want)
+    def test_natural_first_clause_never_chops_mid_word(self) -> None:
         cutter = SentenceCutter()
-        self.assertEqual(cutter.push("そうですね"), [])
+        self.assertEqual(cutter.push("コンビニのおにぎりとから"), [])
+        self.assertEqual(
+            cutter.push("揚げなら、手軽でいいですね。"),
+            ["コンビニのおにぎりとから揚げなら、", "手軽でいいですね。"],
+        )
+        cutter2 = SentenceCutter()
+        self.assertEqual(cutter2.push("そうですね"), [])
 
     def test_firewall_has_zero_violations(self) -> None:
         violations = _firewall_violations((PKG / "server.py").read_text(encoding="utf-8"), str(PKG / "server.py"))
