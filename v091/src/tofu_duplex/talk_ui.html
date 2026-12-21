@@ -126,10 +126,10 @@ function showReply(r) {
   $("log").scrollTop = $("log").scrollHeight;
 }
 
-async function synthesize(text, signal) {
+async function synthesize(text, signal, speed = null) {
   const res = await fetch("/v1/tts", {
     method: "POST", headers: { "Content-Type": "application/json" }, signal,
-    body: JSON.stringify({ text, speed: Number($("speed").value) }),
+    body: JSON.stringify({ text, speed: speed === null ? Number($("speed").value) : speed }),
   });
   if (res.status === 204) return null;
   if (!res.ok) throw new Error("TTS " + res.status);
@@ -241,7 +241,8 @@ async function playBackchannelTts(text) {
   const abort = new AbortController();
   bcAbort = abort;
   try {
-    const buffer = await synthesize(text, bcAbort.signal);
+    const bcSpeed = Math.min(1.6, Number($("speed").value) * 1.15);
+    const buffer = await synthesize(text, bcAbort.signal, bcSpeed);
     if (!buffer || generation !== bcGeneration || abort.signal.aborted || ctx !== audioCtx || bcAbort !== abort || reply || !$("voice").checked) return;
     stopBackchannel();
     const source = audioCtx.createBufferSource();

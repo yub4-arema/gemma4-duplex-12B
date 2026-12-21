@@ -796,7 +796,10 @@ def test_v092_bundle_loads_and_shares_weights_with_parent() -> None:
     parent = json.loads((PARENT_BUNDLE / "probe_config.json").read_text(encoding="utf-8"))
     assert cfg["model_version"] == "v0.9.2"
     assert cfg["parent_bundle"] == PARENT_BUNDLE.name
-    assert cfg["backchannel_calibration"] == parent["backchannel_calibration"]
+    assert cfg["backchannel_calibration"]["cooldown_ticks"] == 22
+    assert {k: v for k, v in cfg["backchannel_calibration"].items() if k != "cooldown_ticks"} == {
+        k: v for k, v in parent["backchannel_calibration"].items() if k != "cooldown_ticks"
+    }
     assert cfg["heads"]["backchannel"] == parent["heads"]["backchannel"]
     digest = hashlib.sha256((V092_BUNDLE / "probe_weights.npz").read_bytes()).hexdigest()
     assert digest == PARENT_WEIGHTS_SHA256

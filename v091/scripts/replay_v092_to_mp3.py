@@ -149,12 +149,12 @@ def _stop_tree(proc: subprocess.Popen[bytes] | None) -> None:
     subprocess.run(["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def _tts_pcm(tts_url: str, text: str) -> tuple[np.ndarray, float]:
+def _tts_pcm(tts_url: str, text: str, speed: float = 1.0) -> tuple[np.ndarray, float]:
     clean = speakable_text(text)
     if not clean:
         return np.zeros(0, dtype=np.float32), 0.0
     try:
-        wav_bytes = synthesize_speech(tts_url, clean, 1.0, timeout=60.0)
+        wav_bytes = synthesize_speech(tts_url, clean, speed, timeout=60.0)
         arr, sr = _decode_wav_bytes(wav_bytes)
         arr24 = _resample(arr, sr, OUT_SR)
         return arr24, arr24.size / OUT_SR
@@ -378,9 +378,9 @@ def run_closed_loop_replay(
             if bc_res.text:
                 phrase = bc_res.text
                 recent_bcs.append(phrase)
-                bc_pcm, bc_dur = _tts_pcm(tts_url, phrase)
+                bc_pcm, bc_dur = _tts_pcm(tts_url, phrase, speed=1.15)
                 bc_start = t_now + bc_res.latency_ms / 1000.0
-                seg = {"kind": "backchannel", "text": phrase, "start_s": bc_start, "pcm": bc_pcm, "gain": 0.85}
+                seg = {"kind": "backchannel", "text": phrase, "start_s": bc_start, "pcm": bc_pcm, "gain": 0.78}
                 ai_segments.append(seg)
                 active_bc_seg = seg
                 ev = {
@@ -598,7 +598,7 @@ def main() -> int:
         ]
         target_keys = ("long20s_ev_005", "long20s_ev_016", "long20s_ev_004")
         story_chunks: list[np.ndarray] = []
-        gap_sil = np.zeros(int(8.0 * 16000), dtype=np.float32)
+        gap_sil = np.zeros(int(12.0 * 16000), dtype=np.float32)
         for key in target_keys:
             match = next((r for r in eval_rows if key in r["id"]), None)
             if match is not None:
