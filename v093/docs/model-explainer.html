@@ -121,7 +121,7 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
 
 <header class="top"><div class="wrap">
   <b>tofu-duplex v0.9.3</b>
-  <a href="#status">現在地</a><a href="#parts">全体</a><a href="#tick">音声判定</a><a href="#decide">モデル</a><a href="#latency">低遅延</a><a href="#barge">割込</a><a href="#memory">記憶</a><a href="#audio">音声・タグ</a><a href="#bc">相槌</a><a href="#pro">自発</a><a href="#verify">検証</a><a href="#todo">残課題</a>
+  <a href="#status">現在地</a><a href="#parts">全体</a><a href="#tick">音声判定</a><a href="#decide">モデル</a><a href="#kv">KV管理</a><a href="#latency">低遅延</a><a href="#barge">割込</a><a href="#memory">記憶</a><a href="#audio">音声・タグ</a><a href="#bc">相槌</a><a href="#pro">自発</a><a href="#verify">検証</a><a href="#todo">残課題</a>
 </div></header>
 
 <main class="wrap">
@@ -136,9 +136,9 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
 <p class="src">数値は <code>v093/docs/plan.md</code>、<code>v093/work/verify_v093/report*.json</code>、<code>verify_v093_barge_in/report.json</code>、<code>verify_v093/input_agc_report.json</code>、<code>helium_qa/qa_meta.json</code>、<code>talk_logs/20261221_222150/events.jsonl</code>、v092/v091 のログ、そして commit 2c31abe 時点のコードから転記しました。このページ作成ではベンチマークを再実行していません。「模式」と書いた図は説明用で、実測ではありません。</p>
 <h3>読み進め方</h3>
 <div class="path">
-  <a href="#status"><b>まず結論だけ</b>01 現在地 → 05 低遅延 → 12 残課題。数字の条件差を先に押さえる。</a>
-  <a href="#parts"><b>仕組みを追う</b>02 部品 → 03 音声判定 → 04 モデル → 06 割込。</a>
-  <a href="#verify"><b>根拠を確認する</b>11 検証で artifact ごとの条件を見てから各章へ戻る。</a>
+  <a href="#status"><b>まず結論だけ</b>01 現在地 → 06 低遅延 → 13 残課題。数字の条件差を先に押さえる。</a>
+  <a href="#parts"><b>仕組みを追う</b>02 部品 → 03 音声判定 → 04 モデル → 05 KV管理 → 07 割込。</a>
+  <a href="#verify"><b>根拠を確認する</b>12 検証で artifact ごとの条件を見てから各章へ戻る。</a>
 </div>
 
 <!-- 1 -->
@@ -423,8 +423,100 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
 </section>
 
 <!-- 5 -->
-<section id="latency">
+<section id="kv">
   <p class="no">05</p>
+  <h2>KV キャッシュ：1 本の流れを、巻き戻しながら保つ</h2>
+  <p class="lead">Gemma 4 12B の会話状態は、llama.cpp の <b>KV キャッシュ</b><span class="g">（key-value キャッシュ。これまで読んだトークンの中間計算を保存しておき、次のトークンを速く予測する仕組み）</span>に <b>1 本のシーケンス（seq 0）</b> として順に積まれます。v0.9.3 の <code>DuplexSession</code> は <code>checkpoint()</code> で位置を記録し、<code>rollback()</code> で任意の位置まで消せます。この章では「何が KV に入るか」「誰がいつ巻き戻すか」「履歴とどう同期するか」を層ごとに追います。</p>
+
+  <h3>エンジン側の土台（llama_engine.py）</h3>
+  <p><code>llama.dll</code> / <code>mtmd.dll</code> を ctypes で直叩きする層です。context の設定は <code>n_ctx=8192</code>・<code>n_seq_max=1</code>・K/V を <b>Q8_0 量子化</b>・flash attention 有効・<code>swa_full=True</code>。公開する KV プリミティブは次の 5 つだけです。</p>
+  <div class="tw"><table>
+    <tr><th>API</th><th>実体</th><th>意味</th></tr>
+    <tr><td><code>checkpoint()</code></td><td><code>cur_pos</code> を返すだけ</td><td>KV は変えない。「ここまで積んだ」という位置のメモ</td></tr>
+    <tr><td><code>rollback(pos)</code></td><td><code>llama_memory_seq_rm(mem, 0, pos, -1)</code></td><td>seq 0 の pos 以降を全削除し <code>cur_pos</code> を戻す</td></tr>
+    <tr><td><code>reset()</code></td><td><code>llama_memory_clear</code></td><td>KV を全消去。セッション開始と judge で使う（memory 要約は <code>_rollback(0)</code> で同等の全消去）</td></tr>
+    <tr><td><code>decode_tokens</code> / <code>decode_embeddings</code></td><td><code>llama_decode</code> を <code>n_ubatch</code> 刻みで</td><td>トークンまたは音声埋め込みを pos 順に積み <code>cur_pos</code> を進める</td></tr>
+    <tr><td><code>kv_pos_max()</code></td><td><code>llama_memory_seq_pos_max</code></td><td>llama 側が認識する seq 0 の最大位置。検査用</td></tr>
+  </table></div>
+  <ul class="pl">
+    <li><code>swa_full=True</code> は Gemma 4 の sliding-window attention 層も含めて KV を完全に保持する指定です。これが無いと SWA 側を <code>seq_rm</code> で正確に巻き戻せず、rollback という設計自体が成立しません。</li>
+    <li><code>rollback</code> が消すのは KV だけです。PCM の端数バッファ・回収済み隠れ状態・<code>audio_span_tokens</code> などの付随状態は engine が捨て、<code>_kv_tokens</code> の切り詰めと <code>in_audio_span</code> のリセットは session が行います（<code>session.py _rollback</code>）。</li>
+    <li>音声は PCM → mtmd エンコーダ → <code>[n_frames, n_embd]</code> の埋め込みになり、<code>decode_embeddings</code> が <b>1 フレーム = 1 KV 位置</b> として積みます。640 samples = 40ms = 25 tok/s。</li>
+  </ul>
+
+  <h3>KV の中身：位置はトークンの列</h3>
+  <p>実際の KV に並ぶのは各位置の key/value 行列ですが、session は同じ並びを <code>_kv_tokens</code> という鏡リストで記録します。中身は int（テキスト・制御トークン）と <code>("audio", span_id, idx)</code> タプル（音声フレーム）の混在です。</p>
+  <pre>[BOS] &lt;|turn&gt;system\n{system＋memory要約}&lt;turn|&gt;\n
+&lt;|turn&gt;user\n&lt;EVT_LISTENING&gt;\n&lt;|audio&gt; [音声 embd ×N] &lt;audio|&gt;…
+   └ 500 トークン（20 秒）ごとに &lt;audio|&gt;&lt;|audio&gt; で分割
+&lt;turn|&gt;\n&lt;|turn&gt;model\n{返答テキスト}&lt;turn|&gt;\n
+&lt;|turn&gt;user\n&lt;|audio&gt; [いま聞いている音声 embd …]  ← 開いている span</pre>
+  <ul class="pl">
+    <li><code>MAX_AUDIO_SPAN_TOKENS=500</code> は 20.0 秒。Gemma 4 の約 30 秒の音声 cliff より手前で強制的に <code>EOA_ID, BOA_ID</code> を挟んで span を切ります。</li>
+    <li>制御トークンモードでは各音声ターンの前に <code>EVT_LISTENING</code> / <code>EVT_PLAYING</code> が入り、判定用の probe tail は <code>EOA + TURN_END + model turn</code> で閉じます。Option C（native）では履歴に EVT・thought channel を入れず、stock Gemma 4 に近い形を保ちます。</li>
+    <li>session が持つ checkpoint は 2 種類。<code>_turn_start</code>（ターン開始位置。無音 span の rollback 先）と <code>_audio_pos</code>（span オープン直後。probe tail の rollback 先）です。</li>
+  </ul>
+
+  <h3>毎 tick の判定と KV：Option C は閉じない、制御トークンは閉じて戻す</h3>
+  <p>v0.9.3 の serving は Option C（<code>probe=OptionCProbe</code>、native プロンプト）です。音声 span は<b>開いたまま</b>、各フレームの隠れ状態を decode と同時に回収し、6 フレーム（240ms）ごとにプローブが読みます。<code>ACT_SPEAK</code> が確定した時だけ <code>_seal_span_for_reply</code> で tail を残して span を閉じ、返答生成へ進みます。判定のために KV を巻き戻すことはありません。</p>
+  <p>対照的に制御トークンモード（<code>probe=None</code>）では、240ms ごとに span を一時的に閉じて判定 logits を読み、直後に tail だけを巻き戻します。音声本体は KV に積み増しで残り続けます。</p>
+  <figure>
+    <div class="kvrow"><span>① 音声を積む</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（240ms ずつ伸びる）</div></div></div>
+    <div class="kvrow"><span>② tail で閉じる</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声</div><div class="x">EOA・TURN_END・model（判定用）</div></div></div>
+    <div class="kvrow"><span>③ logits を読む</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声</div><div class="x">末尾の logits から ACT_* を選択</div></div></div>
+    <div class="kvrow"><span>④ tail を消す</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（続きから再開）</div><div class="gone">tail は消えた</div></div></div>
+    <div class="kvrow"><span>⑤ 次の 240ms</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（さらに伸びる）</div></div></div>
+    <figcaption>制御トークンモード（<code>probe=None</code>）の模式。<code>ACT_SPEAK</code> が確定した tick だけ tail を残したまま返答生成へ進みます。実際の v0.9.3 serving（Option C）ではこの「閉じて戻す」が起きず、代わりに各フレームの隠れ状態を decode と同時に回収します。120ms peek はどちらのモードでもプローブ内部の GRU 状態複製で行い、KV には一切触れません。</figcaption>
+  </figure>
+  <ul class="pl">
+    <li>Option C では <code>compute_embeddings=True</code> の decode が各フレームの隠れ状態（3840 次元）を <code>_frame_embeddings</code> に回収します。プローブ用の別 forward pass はありません。</li>
+    <li>制御トークンモードでは tail を decode すると「この音声の続きとして次に来るべき制御トークン」の logits が末尾に出るので、ACT 判定に追加の forward pass は要りません。</li>
+    <li><code>ACT_IDLE</code> で発話前なら <code>_drop_idle_span</code> が <code>_turn_start</code> まで巻き戻し、直近 12 フレーム（480ms）だけ残して span を開き直します。発話の立ち上がりを切り落とさないためです。</li>
+    <li>発話を検出した span（<code>speech_seen_in_span</code>）はこの巻き戻しに到達しない構造で保護されます（P0-4）。発話後の無音は 10 tick（約 2.4 秒）で fallback SPEAK です。</li>
+  </ul>
+
+  <h3>履歴との同期：LCP 再利用</h3>
+  <p><code>history</code>（<code>HistoryTurn</code> の列）が「あるべき姿」、<code>_kv_tokens</code> が「実際にある姿」です。ターンを開くたびに <code>_sync_history_prefix</code> が走り、目標 prefix との<b>最長共通接頭辞（LCP）</b>を取って分岐点まで rollback、残りだけを decode します。毎ターン全履歴を decode し直すと音声の再エンコードが高いので、変わっていない先頭は KV に残します。</p>
+  <ul class="pl">
+    <li>音声ターンは <code>("audio", span_id, idx)</code> タプルの完全一致で照合します。同じ span_id・idx のフレームだけが一致し、1 フレームでも違えばそこで rollback します。</li>
+    <li>履歴の音声は <code>_history_audio</code> が PCM フレーム本体を保持し、sync 時に <code>open_audio_span([BOA_ID])</code> → <code>_push_frames</code> → <code>close_audio_span(())</code> で再エンコードして積み直します。</li>
+    <li>ASR テキストが確定（<code>replace_last_user_audio_with_asr</code>）するとそのターンは音声ではなくテキスト表現に変わるため、LCP がそこで切れて以降をテキストで再 decode します。KV が痩せる代わりに再 decode コストがかかります。</li>
+    <li>system prompt に memory 要約が入ると system 部が変わるので、次回 sync で履歴全体が再 decode されます。</li>
+  </ul>
+
+  <h3>rollback が走る全シナリオ</h3>
+  <div class="tw"><table>
+    <tr><th>場面</th><th>巻き戻し先</th><th>復帰のしかた</th></tr>
+    <tr><td>probe tail（制御トークンモード・毎 tick）</td><td><code>_audio_pos</code></td><td><code>in_audio_span</code> と <code>audio_span_tokens</code> を保存値へ戻し、音声は残る</td></tr>
+    <tr><td>無音 span（発話前 IDLE）</td><td><code>_turn_start</code></td><td>直近 480ms を残して span を開き直す</td></tr>
+    <tr><td>P0-3 生成中割込</td><td><code>gen_pos</code></td><td>一時 EVT_PLAYING span を消去。probe state も退避復帰し、生成 logits は事前にキャッシュして再利用</td></tr>
+    <tr><td>相槌生成</td><td><code>saved_pos</code></td><td>ヒント tail＋最大 24 token を消去し、<code>in_audio_span</code>・<code>_audio_pos</code>・<code>audio_span_tokens</code> を復元</td></tr>
+    <tr><td>テキストターン / judge / memory 要約</td><td><code>_rollback(0)</code> または <code>engine.reset()</code></td><td><code>_LiveState</code> に live span を退避→<code>_sync_history_prefix</code>＋<code>_open_new_turn</code>＋<code>_push_frames</code> で PCM から再構築</td></tr>
+    <tr><td>履歴 trim</td><td>（rollback ではなく履歴削除）</td><td><code>cur_pos &gt; 6400</code> で最古ターンから削除し <code>4800</code> まで一括→resync は 1 回だけ</td></tr>
+    <tr><td>enter_playing</td><td>fast path あり</td><td>制御トークンモードで KV 末尾が <code>TURN_END</code> なら履歴 resync を skip し <code>nl_ids</code> だけ decode</td></tr>
+  </table></div>
+
+  <h3>コストを抑える細工</h3>
+  <ul class="pl">
+    <li><b>無音 span の巻き戻しで prefix を残す</b>：probe ありの場合、<code>prefix_in_kv=True</code> で open prefix（<code>&lt;|turn&gt;user\n&lt;EVT&gt;\n&lt;|audio&gt;</code>）を KV に残したまま <code>open_ids</code> 分だけ戻します。音声 batch の間にテキスト batch を挟むと llama.cpp がグラフを再構築する（1 回約 19ms）ため、無変化の prefix を decode し直すと idle tick ごとに再構築が 2 回走ります。</li>
+    <li><b>隠れ状態回収の batch 形状を一定に</b>：<code>compute_embeddings=True</code> の decode は step を <code>STEP_FRAMES</code> に丸めます。batch 形状が変わるたびにグラフ再構築＋各位置に約 1MiB の logits が出るのを防ぐためです。<code>compute_last_logits</code> が来たら <code>_embeddings_auto</code> で自動 OFF になります。</li>
+    <li><b>trim のヒステリシス</b>：<code>ctx_soft_limit=6400</code> を超えたら <code>ctx_trim_target=4800</code> まで一気に落とします。1 ターンずつ落とすと毎ターン resync の再 decode が走るためです。</li>
+    <li><b>P0-3 の logits 退避</b>：speculative probe の前に <code>get_last_logits()</code> をキャッシュします。<code>llama_memory_seq_rm</code> は KV を消すだけで最後の forward 結果は残るため、巻き戻し後の「最後の logits」は probe span のものに化けます。生成継続時はキャッシュした logits から sampling を続けます。</li>
+  </ul>
+
+  <h3>履歴と KV の役割分担</h3>
+  <ul class="pl">
+    <li>KV 内の生音声は直近 <b>3 ターン</b>まで（<code>max_audio_history_turns=3</code>、CLI 既定）。超過分は <code>_record_evicted_turn</code> で退避し、無音時に memory 要約→system 注入へ回します。生音声を残しすぎると context を食うだけでなく、過去返答のコピーが増えることが v091 までの実験で確認されています（cap=3 でループ 0）。</li>
+    <li><code>_cached_audio</code> が PCM フレーム本体を <code>id(turn)</code> キーで保持します。<code>note_asr_text</code> は表示・memory 用のメモだけを更新して KV の音声は維持し、<code>replace_last_user_audio_with_asr</code> は <code>user_text</code> を入れて次回 sync でそのターンをテキスト化します。</li>
+    <li>escape / 繰り返し判定の返答は <code>_commit_turn</code> せず quarantine します。KV にも履歴にも残さないことで、次の返答がそれを真似るのを防ぎます。</li>
+    <li><code>ListeningGuard.max_listen_seconds=45</code> が開きっぱなしの span の上限です。25 tokens/s で伸び続ける音声 span が <code>n_ctx</code> を食い尽くさないための、session の外側の蓋です。</li>
+  </ul>
+  <p class="src">出典：<code>llama_engine.py</code>、<code>session.py</code>（<code>_rollback</code> / <code>_sync_history_prefix</code> / <code>_drop_idle_span</code> / <code>_run_in_gen_playing_probe</code> / <code>generate_live_backchannel</code> / <code>update_memory_summary</code>）、<code>protocol.py</code>、<code>memory.py</code>、<code>server.py ListeningGuard</code>。</p>
+</section>
+
+<!-- 6 -->
+<section id="latency">
+  <p class="no">06</p>
   <h2>低遅延応答：TTFA を分解して削る</h2>
   <p class="lead">v0.9.3 の中心的な変更です。TTFA（time to first audio）は「相手の声が止まってから、最初の返答音声が聞こえるまで」。v0.9.3 はこれを 5 つの足し算として計測し、それぞれ別の手段で削りました。</p>
   <div class="formula">true_ttfa = eos_ms + llm_c0_ms + tts0_ms + wav_lead_ms + output_block_ms(10)</div>
@@ -527,9 +619,9 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
   <p class="src">出典：<code>tts_pipeline.py</code>、<code>server.py</code>、<code>verify_v093/report*.json</code>、<code>worker_task_report.md</code>、<code>helium_qa/qa_meta.json</code>、<code>talk_logs/20261221_222150/events.jsonl</code>。</p>
 </section>
 
-<!-- 6 -->
+<!-- 7 -->
 <section id="barge">
-  <p class="no">06</p>
+  <p class="no">07</p>
   <h2>生成中・再生中の割り込み</h2>
   <p class="lead">低遅延化で ACT_SPEAK を速くすると、今度は「相手がまだ話しているのに返事を始める」リスクが増えます。v0.9.3 はそれを機械的に遅らせるのではなく、<b>始めてしまった後でも止められる</b>方向で解きます。これが P0-3 です。</p>
 
@@ -562,9 +654,9 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
   <p class="src">出典：<code>session.py</code>（<code>_run_in_gen_playing_probe</code>）、<code>verify_v093_barge_in/report.json</code>、<code>worker_task_report.md</code>、<code>talk_ui.html</code>。</p>
 </section>
 
-<!-- 7 -->
+<!-- 8 -->
 <section id="memory">
-  <p class="no">07</p>
+  <p class="no">08</p>
   <h2>3 ターンの生音声と、その先のメモ</h2>
   <p class="lead">Gemma の KV に音声履歴を全部残すと、context を食うだけでなく、自分の過去返答を真似し始めます。v0.9.3 は生音声を直近 <b>3 ターン</b>に絞り、押し出された古いターンを「ご学友 / トウフ」の主語つき箇条書きへ圧縮します。</p>
 
@@ -621,9 +713,9 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
   <p class="src">出典：<code>memory.py</code>、<code>session.py update_memory_summary</code>、<code>server.py</code> の発火条件、<code>verify_v093/report.json</code>、実 <code>/talk</code> ログ。</p>
 </section>
 
-<!-- 8 -->
+<!-- 9 -->
 <section id="audio">
-  <p class="no">08</p>
+  <p class="no">09</p>
   <h2>入力音量・タグ・音声品質</h2>
   <p class="lead">速さだけでなく、小さい声を聞き取り、出てくる声が破綻しないことが必要です。v0.9.3 では入力側にサーバ共通 AGC、出力側にタグ正規化と音質修正が入りました。</p>
 
@@ -675,9 +767,9 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
   <p class="src">出典：<code>audio_dsp.py</code>、<code>tags.py</code>、<code>tts_pipeline.py</code>、commit 2c31abe、<code>helium_qa/qa_meta.json</code>。</p>
 </section>
 
-<!-- 9 -->
+<!-- 10 -->
 <section id="bc">
-  <p class="no">09</p>
+  <p class="no">10</p>
   <h2>相槌：いつ入れ、何を言うか</h2>
   <p class="lead">ここは v0.9.2 の機構をそのまま継承します。「いつ」は小さな GRU が、「何を」は Gemma 自身が決めます。<b>固定フレーズも、字数制限も、タイマーもありません。</b>ただし以下の評価値は v0.9.2 校正時のもので、v0.9.3 の 120ms peek / bias 変更後に再測定した値ではありません。</p>
 
@@ -744,9 +836,9 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
   <p class="src">出典：<code>v092/work/v092_demo/v092_demo_long_backchannel.json</code>。入力は eval_v2 の朗読（マラソン → 保護猫 → 自転車パンク）をフェイクマイクで流したもので、実際の会話相手はいません。v0.9.3 で同じデモを再実行したわけではありません。</p>
 </section>
 
-<!-- 10 -->
+<!-- 11 -->
 <section id="pro">
-  <p class="no">10</p>
+  <p class="no">11</p>
   <h2>自発：沈黙のあと、話すか黙るか</h2>
   <p class="lead">追加の学習はありません。沈黙が続いたときだけ、Gemma に YES/NO のどちらが自然かを 1 回の採点で出させ、YES 側の確率が <b>0.05 以上</b>なら発火します（ログ上は約 100ms）。この機構も v0.9.2 からの継承です。</p>
   <div class="tw"><table>
@@ -775,9 +867,9 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
   <p class="src">出典：<code>proactive.py</code>（<code>ProactiveConfig</code> と CLI 既定値）、v092 log 08 §3。成績も v0.9.2 時点の評価です。</p>
 </section>
 
-<!-- 11 -->
+<!-- 12 -->
 <section id="verify">
-  <p class="no">11</p>
+  <p class="no">12</p>
   <h2>検証：何が、どの条件で測られたか</h2>
   <p class="lead">v0.9.3 の検証は 1 本の数字では読めません。<b>制御 10 ターン</b>、<b>Helium QA 7 ターン</b>、<b>実 <code>/talk</code> 21 ターン</b>、<b>barge-in 3 試行</b>、<b>unit test 47 件</b>、そして v0.9.2 から継承した<b>盲検 872 件</b>を分けて見ます。</p>
 
@@ -848,9 +940,9 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
   </div>
 </section>
 
-<!-- 12 -->
+<!-- 13 -->
 <section id="todo">
-  <p class="no">12</p>
+  <p class="no">13</p>
   <h2>残課題と、文書・コード・測定の食い違い</h2>
   <p class="lead">ここが最重要です。v0.9.3 は「411ms」とだけ言うと誤解を生む状態です。未解消の問題を隠さずに列挙します。</p>
 
