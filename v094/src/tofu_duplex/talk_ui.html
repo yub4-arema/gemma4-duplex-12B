@@ -44,7 +44,7 @@
   <textarea id="system" aria-label="システムプロンプト"></textarea>
   <div class="row">
     <button id="apply">再適用</button>
-    <label class="row">話速 <input id="speed" type="range" min="0.8" max="1.6" step="0.05" value="1.05"> <output id="speedValue">1.05</output></label>
+    <label class="row">話速 <input id="speed" type="range" min="0.8" max="1.6" step="0.05" value="1.0"> <output id="speedValue">1.00</output></label>
     <label><input id="voice" type="checkbox" checked> 音声</label>
     <label><input id="echoCancellation" type="checkbox"> EC</label>
     <label><input id="noiseSuppression" type="checkbox"> NS</label>
@@ -111,6 +111,10 @@ function addMessage(who, text) {
 }
 
 const send = (obj) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); };
+
+function sendClientConfig() {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "client.config", tts_speed: Number($("speed").value) }));
+}
 
 function startSession() {
   cancelReply();
@@ -473,7 +477,7 @@ async function connect() {
     await promptLoaded;
     const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(`${wsProto}//${location.host}/v1/duplex`);
-    ws.onopen = startSession;
+    ws.onopen = () => { sendClientConfig(); startSession(); };
     ws.onmessage = onMessage;
     ws.onclose = disconnect;
   } catch (error) {
@@ -524,6 +528,7 @@ if (new URLSearchParams(location.search).get("mute") === "1") $("voice").checked
 // Why ask the server: without a TTS server every spoken reply would fail on /v1/tts.
 fetch("/health").then((res) => res.json()).then((h) => { if (h.tts_enabled === false) $("voice").checked = false; }).catch(() => {});
 $("speed").oninput = () => { $("speedValue").textContent = Number($("speed").value).toFixed(2); };
+$("speed").onchange = sendClientConfig;
 </script>
 </body>
 </html>

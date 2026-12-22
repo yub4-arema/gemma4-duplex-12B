@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 import http.client
 import io
 import json
+import logging
 import threading
 import time
 from typing import Any, Protocol
@@ -15,6 +16,8 @@ import urllib.parse
 
 from .audio_dsp import trim_wav_silence
 from .tags import prepare_speech
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -161,7 +164,7 @@ class IrodoriTtsBackend:
         voice: str = "tofu",
         seed: int = 2,
         default_steps: int = 4,
-        first_clause_steps: int = 2,
+        first_clause_steps: int = 4,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.voice = voice
@@ -279,7 +282,7 @@ def create_tts_backend(
     model: str = "tts-1",
     speaker: int = 1,
     default_steps: int = 4,
-    first_clause_steps: int = 2,
+    first_clause_steps: int = 4,
 ) -> TtsBackend:
     normalized = kind.strip().lower()
     if normalized == "irodori":
@@ -353,9 +356,9 @@ class TtsPipeline:
         self,
         backend: TtsBackend,
         trim_silence: bool = True,
-        pre_roll_ms: float = 15.0,
-        post_roll_ms: float = 55.0,
-        comma_post_roll_ms: float | None = None,
+        pre_roll_ms: float = 20.0,
+        post_roll_ms: float = 210.0,
+        comma_post_roll_ms: float | None = 100.0,
         sentence_post_roll_ms: float | None = None,
         fade_in_ms: float = 3.0,
         fade_out_ms: float = 10.0,
@@ -382,6 +385,8 @@ class TtsPipeline:
         self._lock = threading.Lock()
         self._inflight: dict[_CacheKey, Future[TtsSynthResult | None]] = {}
         self._cache: dict[_CacheKey, tuple[float, TtsSynthResult]] = {}
+        self.cache_stats: dict[str, int] = {}
+        self.last_cache_reason: str = ""
         self._closed = False
 
     def prepare(self, text: str, motions: tuple[str, ...] = (), instructions: str | None = None) -> tuple[str, str | None]:
@@ -414,7 +419,7 @@ class TtsPipeline:
         return (
             spoken_text,
             instructions or "",
-            round(float(speed), 3),
+            round(float(speed), 2),
             self._effective_steps(steps, is_first_clause),
         )
 
@@ -434,6 +439,25 @@ class TtsPipeline:
             return result
         self._cache.pop(key, None)
         return None
+
+    def _record_cache_reason_locked(self, reason: str) -> None:
+        self.cache_stats[reason] = self.cache_stats.get(reason, 0) + 1
+        self.last_cache_reason = reason
+
+    def _speed_mismatch_speeds_locked(self, key: _CacheKey) -> list[float]:
+        """Live speeds of entries sharing text+instructions but differing in speed."""
+        now = time.monotonic()
+        ttl = max(0.0, self.cache_ttl_s)
+        speeds: set[float] = set()
+        for candidate in self._inflight:
+            if candidate[0] == key[0] and candidate[1] == key[1] and candidate[2] != key[2]:
+                speeds.add(candidate[2])
+        for candidate, (created, _result) in self._cache.items():
+            if now - created > ttl:
+                continue
+            if candidate[0] == key[0] and candidate[1] == key[1] and candidate[2] != key[2]:
+                speeds.add(candidate[2])
+        return sorted(speeds)
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -539,14 +563,17 @@ class TtsPipeline:
             self._ensure_open()
             completed = self._completed_hit_locked(key)
             if completed is not None:
+                self._record_cache_reason_locked("cache_hit")
                 return replace(completed, cache_hit=True)
             existing = self._inflight.get(key)
+            matched_reason = "inflight_hit"
             if existing is None and (is_first_clause or steps is None):
                 base = key[:3]
                 for candidate in list(self._inflight):
                     if candidate[:3] == base:
                         key = candidate
                         existing = self._inflight[candidate]
+                        matched_reason = "steps_fallback"
                         break
                 if existing is None:
                     best_key: _CacheKey | None = None
@@ -558,10 +585,24 @@ class TtsPipeline:
                     if best_key is not None:
                         completed = self._completed_hit_locked(best_key)
                         if completed is not None:
+                            self._record_cache_reason_locked("steps_fallback")
                             return replace(completed, cache_hit=True)
             if existing is not None:
+                self._record_cache_reason_locked(matched_reason)
                 future = existing
             else:
+                reason = "cold_miss"
+                if is_first_clause:
+                    other_speeds = self._speed_mismatch_speeds_locked(key)
+                    if other_speeds:
+                        reason = "speed_mismatch"
+                        logger.info(
+                            "TTS cache speed_mismatch: spoken=%r have_speeds=%s want_speed=%s",
+                            spoken[:60],
+                            other_speeds,
+                            key[2],
+                        )
+                self._record_cache_reason_locked(reason)
                 future = Future()
                 self._inflight[key] = future
                 owner = True
@@ -607,10 +648,23 @@ class TtsPipeline:
             self._ensure_open()
             completed = self._completed_hit_locked(key)
             if completed is not None:
+                self._record_cache_reason_locked("cache_hit")
                 return _completed_future(replace(completed, cache_hit=True))
             existing = self._inflight.get(key)
             if existing is not None:
+                self._record_cache_reason_locked("inflight_hit")
                 return existing
+            other_speeds = self._speed_mismatch_speeds_locked(key)
+            if other_speeds:
+                logger.info(
+                    "TTS cache speed_mismatch (prefetch): spoken=%r have_speeds=%s want_speed=%s",
+                    spoken[:60],
+                    other_speeds,
+                    key[2],
+                )
+                self._record_cache_reason_locked("speed_mismatch")
+            else:
+                self._record_cache_reason_locked("cold_miss")
             outer: Future[TtsSynthResult | None] = Future()
             self._inflight[key] = outer
             if self.shares_gpu:

@@ -149,7 +149,7 @@ class TestIrodoriTtsBackend(unittest.TestCase):
             finally:
                 backend.close()
         steps = [item["json"]["steps"] for item in server.requests]
-        self.assertEqual(steps, [2, 4, 7])
+        self.assertEqual(steps, [4, 4, 7])
         self.assertTrue(all(item["json"]["voice"] == "tofu" for item in server.requests))
         self.assertTrue(all(item["json"]["seed"] == 2 for item in server.requests))
 
