@@ -109,778 +109,431 @@ ol.chain li.hl{border-color:var(--ink)}
 .fact span{display:block;font-size:.75rem;color:var(--i60);margin-top:.1rem;line-height:1.55}
 .formula{font-family:var(--mono);font-size:.9rem;color:var(--ink);background:var(--i05);border-radius:.6rem;padding:.75rem 1rem;margin-top:1rem;overflow-x:auto;white-space:nowrap}
 
-/* reading path */
-.path{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.75rem;margin-top:1.2rem}
-.path a{display:block;border:1px solid var(--i15);border-radius:.75rem;padding:.8rem .9rem .9rem;font-size:.875rem;line-height:1.7;color:var(--i60);transition:border-color .15s,color .15s}
-.path a:hover{border-color:var(--ink);color:var(--ink)}
-.path b{display:block;color:var(--ink);font-size:.9375rem;margin-bottom:.15rem}
 footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-size:.75rem;color:var(--i45);line-height:1.8}
+
+/* interactive widgets */
+.wg{border:1px solid var(--i15);border-radius:.8rem;padding:.9rem 1rem .75rem;margin-top:1.4rem}
+.wg .ctl{display:flex;flex-wrap:wrap;gap:.55rem .9rem;align-items:center;font-size:.8125rem;color:var(--i70);margin-bottom:.6rem}
+.wg .ctl label{display:flex;align-items:center;gap:.5rem}
+.wg .ctl button{border:1px solid var(--i15);background:transparent;color:var(--i60);font:inherit;font-size:.78rem;padding:.28rem .68rem;border-radius:.45rem;cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+.wg .ctl button:hover{color:var(--ink);border-color:var(--i30)}
+.wg .ctl button.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.wg .scrub{display:flex;align-items:center;gap:.65rem;font-size:.78rem;color:var(--i60);margin-bottom:.5rem}
+.wg .scrub input[type=range]{flex:1;width:auto}
+.wg output{font-family:var(--mono);font-size:.78rem;color:var(--ink);min-width:4.5em}
+.wg input[type=range]{width:11rem;accent-color:var(--accent)}
+.wg .hint{color:var(--i45);font-size:.75rem}
+.wg .seg{display:inline-flex;border:1px solid var(--i15);border-radius:.45rem;overflow:hidden}
+.wg .seg button{border:0;border-radius:0;background:transparent;color:var(--i60);font:inherit;font-size:.78rem;padding:.3rem .8rem;cursor:pointer}
+.wg .seg button.on{background:var(--ink);color:var(--paper)}
+.wg .rd{font-family:var(--mono);font-size:.75rem;color:var(--i70);margin-top:.45rem;min-height:1.2em;line-height:1.6}
+.wg .note{font-size:.78rem;color:var(--i60);margin-top:.6rem;line-height:1.65}
+.wg .axis{stroke:var(--i15);stroke-width:1}
+.wg .m{fill:var(--i60);font-size:11px}
+.wg .mh{fill:var(--i45);font-size:10px}
 </style>
 </head>
 <body>
-
 <header class="top"><div class="wrap">
-  <b>tofu-duplex v0.9.3</b>
-  <a href="#status">現在地</a><a href="#parts">全体</a><a href="#tick">音声判定</a><a href="#decide">モデル</a><a href="#kv">KV管理</a><a href="#latency">低遅延</a><a href="#barge">割込</a><a href="#memory">記憶</a><a href="#audio">音声・タグ</a><a href="#bc">相槌</a><a href="#pro">自発</a><a href="#verify">検証</a><a href="#todo">残課題</a>
+  <b>v0.9.3 深掘り</b>
+  <a href="#ttfa">01 TTFA の分解</a>
+  <a href="#detect">02 終端の検出</a>
+  <a href="#kv">03 KV キャッシュ</a>
+  <a href="#speak">04 生成から音声へ</a>
+  <a href="#barge">05 割り込み</a>
+  <a href="#bc">06 相槌</a>
+  <a href="#mem">07 記憶と自発</a>
+  <a href="#verify">08 検証</a>
+  <a href="#todo">09 残課題</a>
 </div></header>
 
 <main class="wrap">
-
-<p class="no">2026-12-21 · バンドル v093_duplex_12b · commit 2c31abe 時点のコード</p>
-<h1>同じ 12B のまま、返事が始まるまでの道を短くする</h1>
-<ul class="pl" style="margin-top:1.4rem">
-  <li>v0.9.3 も<b>新しく学習したモデルではありません</b>。Gemma 4 12B<span class="g">（Google の 120 億パラメータの言語モデル。音声をそのまま入力できる）</span>を凍結したまま使い、v0.9.2 と<b>ビット単位で同じプローブ重み</b>を載せています。プローブとは、凍結モデルの内部状態を読んで「いま話すか・待つか」だけを答える小さな判定器です。</li>
-  <li>変わったのは主に<b>実行系</b>です。120ms 先読み、第 1 句の TTS 先行合成、GPU 譲り合い、TTS 無音トリム、入力 AGC、3 ターンを超えた会話メモ。加えて、プローブ設定では <code>ACT_SPEAK</code> のバイアスが <code>-0.25 → 0.0</code> に変わりました。</li>
-  <li>目標は 2 つ。<b>① 相手が話し終えてから最初の音声が出るまで（TTFA）を 1 秒未満</b>に、<b>② 直近 3 ターンより前の話題も忘れない</b>こと。制御条件下では前者は中央値 411ms、後者は Turn 9/10 の想起に成功しました。ただし最終コードと実ログには条件差・未解消の食い違いがあり、このページでは良い数字だけを並べず、測定条件ごと示します。</li>
-</ul>
-<p class="src">数値は <code>v093/docs/plan.md</code>、<code>v093/work/verify_v093/report*.json</code>、<code>verify_v093_barge_in/report.json</code>、<code>verify_v093/input_agc_report.json</code>、<code>helium_qa/qa_meta.json</code>、<code>talk_logs/20261221_222150/events.jsonl</code>、v092/v091 のログ、そして commit 2c31abe 時点のコードから転記しました。このページ作成ではベンチマークを再実行していません。「模式」と書いた図は説明用で、実測ではありません。</p>
-<h3>読み進め方</h3>
-<div class="path">
-  <a href="#status"><b>まず結論だけ</b>01 現在地 → 06 低遅延 → 13 残課題。数字の条件差を先に押さえる。</a>
-  <a href="#parts"><b>仕組みを追う</b>02 部品 → 03 音声判定 → 04 モデル → 05 KV管理 → 07 割込。</a>
-  <a href="#verify"><b>根拠を確認する</b>12 検証で artifact ごとの条件を見てから各章へ戻る。</a>
-</div>
+<p class="no">tofu-duplex v0.9.3 · Gemma 4 12B / Qwen3-ASR / Irodori-TTS · 2026-12-21</p>
+<h1>声が止んで 1 秒以内に返事が始まるのは、なぜ可能なのか</h1>
+<p class="lead">このページは 1 本の疑問を底まで掘ります。各章は前の章が残した「なぜ？」を引き継ぎ、コードと実測値だけを根拠に、仕組みを計算レベルまで落とします。すべての図は操作できます。動かしながら読んでください。正本は <code>v093/docs/</code> とソースです。記載とコードが食い違うときはコードが正しく、食い違いは最終章に列挙します。</p>
 
 <!-- 1 -->
-<section id="status">
+<section id="ttfa">
   <p class="no">01</p>
-  <h2>現在地</h2>
-  <p class="lead">結論だけ先に言うと、<b>仕組みは入ったが、最終形そのものの再計測はまだ追いついていない</b>、が正確な現在地です。</p>
-  <div class="facts">
-    <div class="fact"><b>411.4 ms</b><span>制御 10 ターンの True TTFA 中央値。プリフェッチ命中 10/10。ただし 11adc89・2c31abe の最終修正前</span></div>
-    <div class="fact"><b>483.0 ms</b><span>Helium QA 7 ターンの中央値。11adc89 後・2c31abe 前。全 7 回 1 秒未満</span></div>
-    <div class="fact"><b>719 ms</b><span>最終修正後の実 <code>/talk</code> ログの client TTFA 中央値（n=21）。ただし TTS cache hit 0/46、測定はクライアント推定</span></div>
-    <div class="fact"><b>47 / 47</b><span>v093 の stdlib unittest PASS。AST 防火壁 0 違反</span></div>
-  </div>
-  <div class="tw"><table>
-    <tr><th>項目</th><th>状態</th><th>メモ</th></tr>
-    <tr><td>判定ヘッド（聞く・話す・譲る）</td><td class="ok">完了（継承）</td><td>重みは v0.9.2 と SHA256 一致。v0.9.2 校正での盲検 Gate 2.5 は 6/6。v0.9.3 校正・120ms peek 込みでの盲検再評価は未実施</td></tr>
-    <tr><td>低遅延応答（sub-second TTFA）</td><td class="ok">制御条件で達成</td><td>中央値 411.4ms、10/10 が 1 秒未満。実ブラウザログでは中央値 719ms・15/21 が 1 秒未満</td></tr>
-    <tr><td>120ms 非破壊 peek</td><td class="ok">完了</td><td>無音の前半 120ms だけ ACT_SPEAK を早取り。240ms 境界では max_abs_diff 0.0 のビット一致テスト</td></tr>
-    <tr><td>TTS 先行プリフェッチ / GPU ゲート</td><td class="ok">実装済み</td><td>制御検証では cache hit 10/10。最終実 <code>/talk</code> では speed 不一致で cache hit 0/46（残課題）</td></tr>
-    <tr><td>裏自動テキスト要約メモリ</td><td class="ok">制御条件で動作</td><td>Turn 1〜3 の事実を Turn 9/10 で想起。主語誤り 0。実ログでは要約内容の不正確さも観測</td></tr>
-    <tr><td>サーバ共通入力 AGC</td><td class="ok">完了</td><td>実録音の小音量部 -51.7 → -25.9 dBFS。無音持ち上げ 0</td></tr>
-    <tr><td>P0-3 生成中割り込み</td><td class="ok">3/3</td><td>明示的な「待って、…」では全成功。発話内容に依存し、古い文では遅い例もあった</td></tr>
-    <tr><td>相槌・自発発話</td><td class="ok">v0.9.2 から継承</td><td>重みと相槌校正は不変。新実行系との組合せでの大規模再評価はない</td></tr>
-    <tr><td>Tofu（配信本体）への統合</td><td class="ng">未</td><td><code>v093/docs/plan.md</code> の Phase 4</td></tr>
-  </table></div>
-  <p>このページでは「完了」を「コードが存在する」ではなく、<b>どの条件で何が測られたか</b>に分けて書きます。特に 411ms の数字は最終 commit の直前に取れたもので、その後の音質修正（2c31abe）を含む同条件再測定はまだありません。</p>
+  <h2>TTFA を分解すると、待ち時間は 5 つの足し算になる</h2>
+  <p>会話の速さの指標は TTFA（time to first audio）、つまり「相手の声が止まってから、こちらの返答音声の先頭が聞こえるまで」の時間です。v0.9.3 はこれを 1 つの黒箱としてではなく、次の 5 項の直列として計測します。</p>
+  <div class="formula">ttfa = eos_ms + llm_c0_ms + tts0_ms + wav_lead_ms + output_block_ms(10)</div>
+  <ul class="pl">
+    <li><b>eos_ms</b>：ユーザーの音声が終わってから、終端判定 <code>ACT_SPEAK</code> が出て返答生成が始まるまで。負の値は「話し終わる前に踏み込んだ」ことを意味し、速さではなく語尾を踏んだ疑いとして扱います。</li>
+    <li><b>llm_c0_ms</b>：生成開始から最初の句（clause0）が切れるまで。句が短いほど速く、句読点の打ち方に支配されます。</li>
+    <li><b>tts0_ms</b>：クライアントが clause0 を <code>/v1/tts</code> に投げて WAV を受け取るまで。事前合成のキャッシュに乗れば合成ではなく取得待ちになります。</li>
+    <li><b>wav_lead_ms</b>：受け取った WAV の先頭に残っていた無音。TTS は合成モデルの都合で前後に無音を載せるので、サーバで切り詰めた残りです（10ms 量子化）。</li>
+    <li><b>output_block_ms</b>：クライアントの再生スケジューリングの固定見積り +10ms。実測ではありません。</li>
+  </ul>
+  <p>下の図は制御検証 10 ターンの実測値です。ターンを切り替えると、同じシステムで TTFA が 9.4ms から 726.6ms までばらつくことが分かります。</p>
+
+  <figure class="wg" id="wg-ttfa">
+    <div class="ctl" id="ttfa-turns"></div>
+    <svg id="ttfa-svg" viewBox="0 0 700 220" width="100%"></svg>
+    <div class="rd" id="ttfa-read"></div>
+    <p class="note">実測値（<code>verify_v093/report.json</code> 制御 10 ターン）。棒はターンごとの実値で中央値の合成ではありません。eos が負（0 より左に食い込む）のターンは語尾を踏んだ疑いがあるため赤斜線ではなく灰色警告で表示しています。</p>
+  </figure>
+
+  <p>読み取れるのは 3 点です。</p>
+  <ul class="pl">
+    <li><b>llm_c0 と tts0 が支配項</b>です。eos は多くのターンで 100ms 前後しかなく、削り代は生成と TTS に集中しています。</li>
+    <li><b>句読点依存</b>：Turn 8 は句読点が来ず clause0 が長文化し、llm_c0 369.1ms / tts0 221.2ms / TTFA 726.6ms に跳ねます。Turn 6 の 289.6ms との差は文の運です。</li>
+    <li><b>負の eos</b>：Turn 1 は -393.1ms（相手が話し終える前に生成開始）、結果 TTFA は 9.4ms ですが、これは性能ではなく早期踏み込みです。</li>
+  </ul>
+  <p>この分解が最初の問いを生みます。<b>「話し終えた」ことをどうやって 100ms 前後で検出しているのか</b>。通常の音声対話システムは無音が数百 ms〜秒続いたことを確認してから応答を始めます。それでは eos だけで TTFA 全体を使い果たします。次章はこの検出の仕組みを掘ります。</p>
+  <p class="src">出典：<code>verify_v093/report.json</code>、<code>client.py</code> の TTFA 計測。中央値どうし（64.3 + 155.7 + 108.3 + 20 + 10 = 358.3ms）を足しても TTFA 中央値 411.4ms には一致しません。中央値は別々のターンから来ることがあるため、正しい読み方はターンごとに足してから分布を見ることです。</p>
 </section>
 
 <!-- 2 -->
-<section id="parts">
+<section id="detect">
   <p class="no">02</p>
-  <h2>部品どうしのつながり</h2>
-  <p class="lead">中心は <b>1 つの Python プロセス</b>です。Gemma（GPU）とプローブ（CPU）はその中にいます。TTS と ASR だけが別プロセスです。<b>ASR の文字はモデルの主入力ではありません。</b>モデルは生の音声を聞き、ASR は画面表示とメモリ要約のためだけに使います。</p>
+  <h2>終端の検出：240ms ごとに「今、返事を始めるべきか」を再計算する</h2>
+  <p>終端検出を無音タイマーでやらないのは、無音の長さでは「話し終えた」と「息継ぎの間」が区別できないからです。v0.9.3 では、聞いている間ずっと、240ms ごとに Gemma の内部状態を読んで行動の確率を出し直します。</p>
 
-  <figure><div class="fx">
-  <svg viewBox="0 0 820 505" role="img" aria-label="v0.9.3 の部品関係図">
-    <defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--i60)"/></marker></defs>
-    <text class="m" x="0" y="14">クライアント</text>
-    <text class="m" x="200" y="14">tofu-duplex サーバ（Python / FastAPI / :8083 / 1 プロセス）</text>
-    <text class="m" x="650" y="14">外部プロセスとファイル</text>
+  <h3>判定は誰が出すのか：本体ではなく 19.5M パラメータの NumPy プローブ</h3>
+  <p>判定しているのは Gemma 本体ではありません。本体に毎 tick 文章を生成させると遅すぎるので、代わりに Gemma が音声を decode したときの<b>最終層の隠れ状態</b>を入力にする小さなニューラルネット、Option C プローブが判定します。</p>
+  <ul class="pl">
+    <li>入力次元：6 フレーム（240ms）分の隠れ状態（3840 次元）を 2 通りに潰した <b>7,680 次元</b>。3840 次元の平均プールと、3840 次元の最終フレームを連結します。</li>
+    <li>規模：<b>6 members × 3 heads</b>（<code>listening</code>：IDLE/LISTEN/SPEAK、<code>playing</code>：IDLE/LISTEN/YIELD、<code>backchannel</code>：NO/BACKCHANNEL）。各 member は Linear → LayerNorm → GRU(hidden 128) → head。計 180 配列、<b>19,491,120 パラメータ</b>（77,964,480 bytes、float32）。Gemma 12B の約 0.16% です。</li>
+    <li>統合方法：ランダム多数決ではなく、6 members のクラスごとの<b>対数確率を平均</b>する ensemble。実行時は PyTorch を使わず純 NumPy で CPU 上に回ります。</li>
+    <li>v0.9.2 → v0.9.3 の差分：重みファイルは SHA256 <code>00af1f49…c82ac4</code> で同一（再学習なし）。<code>listening SPEAK bias</code> だけを <code>-0.25 → 0.0</code> にして機械的な遅延を外しました（<code>IDLE bias 2.75</code>、<code>EMA 0.8</code> は維持）。</li>
+  </ul>
+  <p>音声は 40ms フレーム単位で Gemma に入り、full step は 6 フレーム = 240ms ごとに回ります。240ms 刻みだと、発話が step 境界の直後に終わったとき、次の判定まで最悪 240ms 待ちます。v0.9.3 はここに <b>120ms 非破壊 substep peek</b> を入れました。直近 3 フレーム（120ms）についてプローブの GRU 状態を<b>複製して先読み</b>し、「いま SPEAK になるか」を半歩早く試します。本番の GRU 状態も KV キャッシュも一切汚染せず、240ms 境界の <code>max_abs_diff == 0.0</code> が単体テストで検証されています。</p>
 
-    <rect class="box" x="0" y="30" width="150" height="66" rx="8"/><text class="t" x="10" y="52">ブラウザ /talk</text><text class="m" x="10" y="70">talk_ui.html</text><text class="m" x="10" y="84">マイク入力・音声再生</text>
-    <rect class="box" x="0" y="116" width="150" height="66" rx="8"/><text class="t" x="10" y="138">Discord ブリッジ</text><text class="m" x="10" y="156">discord_duplex_bridge.py</text><text class="m" x="10" y="170">＋ audio-capture.exe</text>
-    <rect class="box dash" x="0" y="202" width="150" height="62" rx="8"/><text class="t" x="10" y="224">Tofu 配信本体</text><text class="m" x="10" y="242">別リポジトリ</text><text class="m" x="10" y="256">統合は Phase 4</text>
-    <path class="ln" d="M150 63H178M150 149H178M150 233H178M178 63V233"/>
-    <path class="ln" d="M178 82H208" marker-start="url(#ar)" marker-end="url(#ar)"/>
-    <text class="m" x="0" y="292">WebSocket /v1/duplex</text>
-    <text class="m" x="0" y="308">音声 PCM ↑ ／ 判定・本文 ↓</text>
-    <text class="m" x="0" y="330">クライアントは /v1/tts に</text>
-    <text class="m" x="0" y="346">句を投げて WAV を受け取る</text>
-
-    <rect class="zone" x="200" y="26" width="410" height="466" rx="12"/>
-    <rect class="box" x="216" y="40" width="378" height="68" rx="8"/><text class="t" x="228" y="62">server.py（2,186 行）</text><text class="m" x="228" y="80">WebSocket / HTTP・ListeningGuard・入力 AGC</text><text class="m" x="228" y="95">ASR 呼び出し・ログ・memory/proactive の発火条件</text>
-
-    <rect class="box" x="216" y="144" width="122" height="76" rx="8"/><text class="t" x="226" y="166">audio_dsp.py</text><text class="m" x="226" y="184">StreamingAGC</text><text class="m" x="226" y="198">trim_wav_silence</text><text class="m" x="226" y="212">16kHz DSP</text>
-    <rect class="box" x="356" y="144" width="238" height="76" rx="8" style="stroke:var(--ink)"/><text class="t" x="368" y="166">DuplexSession（session.py）</text><text class="m" x="368" y="184">聞く⇄話すの状態機械・KV 管理</text><text class="m" x="368" y="198">120ms peek・P0-3・記憶要約</text><text class="m" x="368" y="212">Gemma とプローブを呼ぶ司令塔</text>
-
-    <rect class="box" x="216" y="260" width="164" height="88" rx="8"/><text class="t" x="226" y="282">プローブ（probe.py）</text><text class="m" x="226" y="300">3 ヘッド × GRU 6 個</text><text class="m" x="226" y="314">CPU・NumPy のみ</text><text class="m" x="226" y="328">重みだけ学習済み</text><text class="m" x="226" y="342">peek は状態複製で非破壊</text>
-    <rect class="box fz" x="400" y="260" width="194" height="88" rx="8"/><text class="t" x="410" y="282">Gemma 4 12B（凍結）</text><text class="m" x="410" y="300">＋ mmproj（音声の入口）</text><text class="m" x="410" y="314">llama_engine.py 経由で</text><text class="m" x="410" y="328">llama.dll / mtmd.dll・GPU</text><text class="m" x="410" y="342">本文生成・YES/NO・記憶要約</text>
-
-    <rect class="box" x="216" y="382" width="176" height="78" rx="8"/><text class="t" x="226" y="404">tts_pipeline.py</text><text class="m" x="226" y="422">backend 統一・keep-alive</text><text class="m" x="226" y="436">第 1 句 prefetch + TTL cache</text><text class="m" x="226" y="450">FirstClauseGpuGate</text>
-    <rect class="box" x="402" y="382" width="204" height="78" rx="8"/><text class="t" x="412" y="404">memory.py / proactive.py</text><text class="m" x="412" y="422">退避ターンを箇条書き化</text><text class="m" x="412" y="436">沈黙後の continuation/initiative</text><text class="m" x="412" y="450">tags.py はタグ整形係</text>
-
-    <path class="ln" d="M475 108V144" marker-start="url(#ar)" marker-end="url(#ar)"/>
-    <path class="ln" d="M356 182H338" marker-start="url(#ar)" marker-end="url(#ar)"/>
-    <path class="ln" d="M380 220V238H300V260" marker-start="url(#ar)" marker-end="url(#ar)"/>
-    <text class="m" x="306" y="252">隠れ状態 ↓ 点数 ↑</text>
-    <path class="ln" d="M510 220V260" marker-start="url(#ar)" marker-end="url(#ar)"/>
-    <path class="ln" d="M475 220V382" marker-start="url(#ar)" marker-end="url(#ar)"/>
-    <path class="ln" d="M392 421H402" marker-start="url(#ar)" marker-end="url(#ar)"/>
-
-    <rect class="box" x="650" y="30" width="170" height="74" rx="8"/><text class="t" x="660" y="52">speech.exe（TTS）</text><text class="m" x="660" y="70">:8081・GPU</text><text class="m" x="660" y="84">Irodori-TTS v5 MF q8_0</text><text class="m" x="660" y="98">voice tofu-v5-mf</text>
-    <path class="ln" d="M594 66H650" marker-start="url(#ar)" marker-end="url(#ar)"/>
-    <text class="m" x="604" y="58" style="font-size:10px">HTTP /v1/audio/speech</text>
-    <rect class="box" x="650" y="136" width="170" height="70" rx="8"/><text class="t" x="660" y="158">speech.exe（ASR）</text><text class="m" x="660" y="176">:8085・CPU</text><text class="m" x="660" y="190">qwen3-asr 1.7B q6_k</text>
-    <path class="ln" d="M594 96H626V171H650" marker-end="url(#ar)"/>
-    <text class="m" x="650" y="224">発話 PCM → 文字</text><text class="m" x="650" y="238">画面表示と memory だけ</text>
-    <rect class="box dash" x="630" y="270" width="190" height="116" rx="8"/><text class="t" x="640" y="292">ファイル</text><text class="m" x="640" y="310" style="font-size:10px">gemma-4-12b-it-qat-q4_0.gguf</text><text class="m" x="640" y="324" style="font-size:10px">mmproj-gemma-4-12B-it-BF16.gguf</text><text class="m" x="640" y="338">probe_weights.npz（78.0 MB）</text><text class="m" x="640" y="352">probe_config.json</text><text class="m" x="640" y="366">v093_duplex_12b</text>
-    <path class="ln dash" d="M594 320H630" marker-end="url(#ar)"/>
-  </svg></div>
-  <figcaption>矢印は主な呼び出し方向。クライアントは返答テキストの句を受け取り、サーバの <code>/v1/tts</code> 経由で TTS WAV を取って再生します。サーバ内部の prefetch は同じ TTS を先に温めるだけで、音声をクライアントへ直接 push するわけではありません。</figcaption>
+  <figure class="wg" id="wg-probe">
+    <div class="ctl">
+      <button type="button" id="pb-play">▶ 再生</button>
+      <button type="button" id="pb-peek" class="on">120ms peek あり</button>
+      <span style="flex:1"></span><output id="pb-out">0 ms</output>
+    </div>
+    <div class="scrub"><label>時刻</label><input type="range" id="pb-t" min="0" max="2400" step="40" value="1800"></div>
+    <svg id="pb-svg" viewBox="0 0 700 280" width="100%"></svg>
+    <p class="note">模式図。上段は入力音声の包絡（発話終端 1,520ms ＋ 無音）、中段は判定格子（太線が 240ms の full step、細線が 120ms substep）、下段はプローブの SPEAK 確率です。peek を切り替えて、検出遅延がどう変わるか比較してください。確率曲線は実測ではなく構造説明用の模式です。</p>
   </figure>
 
-  <div class="tw"><table>
-    <tr><th>部品</th><th>役割</th><th>学習</th></tr>
-    <tr><td>Gemma 4 12B<br><span class="g">gemma-4-12b-it-qat-q4_0.gguf</span></td><td>音声と文章を読み、返答・相槌・自発判定・記憶要約を作る。同時に、音声 1 フレームごとの<b>隠れ状態</b><span class="g">（モデル内部の 3840 個の数字。いま何を理解しているかのメモ）</span>を出す。QAT Q4_0 は 4bit 級の軽量版。</td><td>なし</td></tr>
-    <tr><td>mmproj</td><td>16kHz 音声 40ms（640 サンプル）を Gemma が読める埋め込みに変える入口。独立した外部音声エンコーダは使わない。</td><td>なし</td></tr>
-    <tr><td>llama_engine.py</td><td><code>llama.dll</code> / <code>mtmd.dll</code> を ctypes で呼ぶ層。音声を KV キャッシュへ積み、位置を巻き戻し、隠れ状態と logits を取り出す。<code>swa_full=True</code> で sliding-window attention も巻き戻せるようにする。</td><td>—</td></tr>
-    <tr><td>プローブ<br><span class="g">probe.py ＋ v093_duplex_12b</span></td><td>隠れ状態 → 判定点数。listening / playing / backchannel の 3 ヘッド。純 NumPy。重み 180 配列・19,491,120 パラメータ。</td><td><b>あり</b>（ここだけ）</td></tr>
-    <tr><td>DuplexSession<br><span class="g">session.py</span></td><td>司令塔。音声 span、KV rollback、120ms peek、ACT 判定、P0-3、返答生成、履歴と memory を統合する。</td><td>—</td></tr>
-    <tr><td>server.py</td><td>HTTP/WS の入口（<code>GET /health</code> <code>/</code> <code>/talk</code> <code>/v1/talk/default-prompt</code> <code>/v1/backchannel/{file}</code>、<code>POST /v1/tts</code> <code>/v1/judge</code>、<code>WS /v1/duplex</code>）。入力 AGC、ListeningGuard、ASR、ログ、memory/proactive の発火条件。</td><td>—</td></tr>
-    <tr><td>tts_pipeline.py</td><td>TTS backend 抽象（Irodori / OpenAI 互換 / VOICEVOX）、HTTP keep-alive、第 1 句 prefetch、30 秒 TTL cache、GPU gate、無音トリム。</td><td>—</td></tr>
-    <tr><td>memory.py</td><td>直近 3 ターンから押し出されたやり取りを、無音時に 4 行以内の箇条書きメモへ圧縮するための prompt / cleaner。</td><td>なし</td></tr>
-    <tr><td>speech.exe（TTS / ASR）</td><td>TTS は Irodori-TTS v5 MF（GPU）、ASR は Qwen3-ASR 1.7B（CPU）。ASR は duplex の判断そのものには使わない。</td><td>—</td></tr>
-    <tr><td>talk_ui.html / Discord ブリッジ</td><td>クライアント。マイクや Discord 音声を 16kHz PCM で送り、句ごとに WAV を合成して順番に再生。再生済み部分 <code>spokenPrefix</code> をサーバへ返す。</td><td>—</td></tr>
-  </table></div>
-  <p class="src">GPU メモリの見積り（v09 文書）：Gemma 約 6.5 GiB ＋ KV 1.39 GiB ＋ mmproj 等 0.7〜1.0 GiB ＋ TTS 2.5〜3.6 GiB で合計 約 11〜12.5 GiB / 16 GiB（RTX 5070 Ti）。v0.9.3 はこの 1 枚の GPU を LLM と TTS で分け合う前提なので、後述の GPU gate があります。</p>
+  <h3>プローブを鵜呑みにしない：ListeningGuard</h3>
+  <p>プローブは未知の騒音環境では間違えます。そこで判定の外側に <code>ListeningGuard</code> が被さり、環境ノイズ床をオンライン推定しながら判定を監査します。実 <code>/talk</code> ログ（21 ターン）で観測された fallback 経路は 2 つです。</p>
+  <ul class="pl">
+    <li><b>silence 経路</b>：発話が検出された後、無音 tick が積み上がると最終手段として <code>ACT_SPEAK</code> に倒す fallback。実ログの 4/21 ターンで <code>silent_ticks=12</code> で発火しました。wire は 120ms ですがカウンタは 240ms の full step でしか進まず <code>tick_scale=2</code> が掛かるため、実効は約 2.88〜3 秒の待ちとなり、CLI help の「6 = 1.44s」と食い違います（残課題）。</li>
+    <li><b>noise floor の限界</b>：静かな環境では speech_floor が下がって小さい声を拾えますが、騒がしい環境では床が上がり小声を落とします。長時間の小声発話は床自体の推定を引き上げてしまうため、オンライン推定だけでは限界があります。</li>
+  </ul>
+
+  <h3>その前に：小さい声が Gemma に届いているのか（入力 AGC）</h3>
+  <p>判定の質は入力音量に依存します。マイクのゲインは環境でばらつくため、サーバ側 1 箇所で <code>StreamingAGC</code> が音量を正規化します。ポイントは「無音は増幅しない」ことです。</p>
+  <ul class="pl">
+    <li>target は -24dBFS（モデルが安定した実測帯）。-66dBFS 以下は音声とみなさず一切触りません。</li>
+    <li>ゲインは 0〜+26dB、初期値 +12dB（最初の小さい音節を逃さないため）。上げは 0.35/frame と慎重に、下げは 0.70/frame と速めにしてチャイム等のクリップを抑えます。瞬間値は soft limiter（ceiling 0.92、tanh の knee）で丸めます。</li>
+    <li>適用点をサーバに一本化したのは、ブラウザ・Discord・将来の Tofu で二重・三重に掛かるのを防ぐためです。ブラウザ UI 側の echoCancellation / noiseSuppression / autoGainControl は既定 OFF です。</li>
+  </ul>
+  <p>実録音 540〜560 秒を 40ms フレームでオフライン処理した検証では、quiet speech の中央値が入力 -51.7dBFS → 出力 -25.9dBFS（中央 +25.8dB、69/86 フレームが -28〜-20dBFS に収束）、無音区間は 332 フレームすべて入出力一致（lifted 0、入力 ≤-66dBFS は bit exact、max_abs_diff 0.0）、区間 peak は 0.3038 で clip なしでした。ただしこれは実サーバを通した end-to-end の A/B ではなく、録音 WAV のオフライン検証です。</p>
+  <p>ここまでで「速く、環境に頑健に終端を検出する」側は掘りました。しかし 240ms ごとに判定し、検出後すぐ生成に入るには、<b>Gemma の推論そのものがその周期に間に合う</b>必要があります。12B のモデルを毎回最初から回していたら到底無理です。次章はこの実行の土台、KV キャッシュの管理を掘ります。</p>
+  <p class="src">出典：<code>v093/src/tofu_duplex/probe.py</code>、<code>session.py</code>、<code>server.py</code>、<code>audio_dsp.py</code>、<code>verify_v093/input_agc_report.json</code>、実 <code>/talk</code> ログ（22:21）。probe バンドルのメタデータは <code>model_version=v0.9.2</code> のまま（重み継承の証跡）。</p>
 </section>
 
 <!-- 3 -->
-<section id="tick">
+<section id="kv">
   <p class="no">03</p>
-  <h2>音声 120〜240ms に起きること</h2>
-  <p class="lead">マイク音声は 40ms ずつの<b>フレーム</b>に区切られます。6 フレームで 1 つの判定単位 <b>tick</b>（240ms）。v0.9.3 では通信上の刻みを 120ms に半分へ細かくし、最初の 3 フレームで「終わったかも」を先読みします。</p>
-  <ol class="chain">
-    <li><b>入力を整える</b>16kHz PCM を受け取り、サーバ共通 <code>StreamingAGC</code> を掛ける。厳密な 0 は微小値に置換する。LISTENING 中は comfort noise を足さないが、PLAYING / 生成中に流れ込む音声には足す（実割り込みの yield を増やすため）。</li>
-    <li><b>40ms ごと Gemma に積む</b>mmproj が 640 サンプルを 1 音声トークン相当へ投影。1 秒で 25 トークン。500 トークン（20 秒）ごとに <code>&lt;audio|&gt;&lt;|audio&gt;</code> で span を切る。</li>
-    <li><b>隠れ状態を拾う</b>各フレームの 3840 次元ベクトルを decode と同時に回収する。probe 用の別 forward pass はない。</li>
-    <li class="hl"><b>120ms で peek</b>前半 3 フレームが無音なら、複製した GRU 状態に最新 6 フレーム分を通し、ACT_SPEAK だけを先取りする。本物の probe 状態は進めない。</li>
-    <li class="hl"><b>240ms で本判定</b>6 フレーム平均＋最終フレーム（計 7680 次元）を GRU ×6 に入れ、クラスごとの対数確率平均を出す。バイアスを足して最大を選ぶ。</li>
-    <li><b>ガードして行動</b>無音・聴取上限・P0-4 を適用。SPEAK なら返答生成、YIELD なら再生停止、相槌ヘッド発火なら相槌生成。無音 span は KV を巻き戻す。</li>
-  </ol>
+  <h2>KV キャッシュ：なぜ聞きながら 240ms ごとに判定できるのか</h2>
+  <p class="lead">v0.9.3 は 1 つの Gemma 4 12B で、音声を聞きながら 240ms ごとに「話すべきか」を判定し、いつでも中断し、あとから記憶を圧縮します。素直に実装すると、判定も生成も「これまでの列の続きを 1 トークン予測する」操作で、列が伸びるほど 1 回あたりの計算が増えていくはずです。なぜ間に合うのか。答えは attention の 2 つの性質に行き着きます。<b>① 各位置の key/value は未来の入力に依存しない。② key には絶対位置が回転として焼き込まれている。</b>この章はこの 2 つを土台から掘り、v0.9.3 の KV 操作すべてがここから出てくることを確かめます。</p>
 
-  <h3>40ms がどう 1 トークンになり、どこへ入るか</h3>
-  <p>音声は文字に変換せず、Gemma の音声用埋め込みとして直接入ります。履歴は次の形です。<code>native=True</code>（Option C）では制御用の <code>EVT</code> トークンや thought channel を履歴へ入れず、stock Gemma 4 に近い形を保ちます。</p>
-  <pre>[BOS] &lt;|turn&gt;system\n{system+memory}&lt;turn|&gt;\n
-&lt;|turn&gt;user\n&lt;|audio&gt; [audio embd ×N] &lt;audio|&gt;&lt;turn|&gt;\n
-&lt;|turn&gt;model\n{これまでの返答テキスト}&lt;turn|&gt;\n
-&lt;|turn&gt;user\n&lt;|audio&gt; [いま聞いている音声 embd …]</pre>
+  <h3>まず素直な実装の見積もり：なぜそのままでは間に合わないか</h3>
+  <p>「次の 1 トークン」を出すには、入力列の各トークンを 48 層すべてに通す必要があります。1 トークンを通す計算はほぼ重み行列との積で、モデル全体では 1 トークンあたり約 2×120 億 = <b>24 GFLOP</b>（乗算と加算を 2 と数えた概算）です。過去を保存しない実装では、位置 N の次を予測するたびに N トークン全部を通し直すので、1 回の予測が N×24 GFLOP かかります。スライダーを動かすと、列が伸びたときに何が起きるか分かります。</p>
+  <figure class="wg" id="wg-cost">
+    <div class="ctl"><label>列の長さ N <input type="range" id="cost-n" min="100" max="8000" step="100" value="4800"><output id="cost-nv">4800</output></label></div>
+    <svg id="cost-svg" viewBox="0 0 700 190" width="100%"></svg>
+    <figcaption>キャッシュなしは N に比例して伸び、キャッシュありは重み分（24 GFLOP）＋ attention の読み出し分だけでほぼ一定。attention 分が小さい理由は次の構造の話と対応しています。</figcaption>
+  </figure>
+  <p>240ms ごとの判定は 1 秒に 4 回強。音声は 1 秒に 25 位置ずつ列を伸ばします（後述）。キャッシュなしでは聞けば聞くほど 1 回の判定が重くなり、数秒で判定が間に合わなくなります。だから過去の計算を使い回す必要がある。では、なぜ使い回せるのか。</p>
+
+  <h3>attention の構造：key/value は未来を見ない</h3>
+  <p>各層では、位置 i の隠れ状態から 3 つのベクトルを作ります。query（探し物）、key（索引）、value（中身）です。位置 i の出力は、自分の query と<b>位置 0〜i の key すべて</b>の内積を softmax で重みに変え、対応する value を重み付きで足し合わせたものです。ここで重要なのは参照の方向です。位置 i は過去（0〜i）だけを読み、未来（i+1 以降）は読みません。逆方向に読むと、<b>位置 i の key/value を計算するために必要なのも位置 0〜i の入力だけ</b>です。つまり一度計算した key/value は、その後に何が来ても絶対に変わりません。だから保存して使い回せます。これが KV キャッシュです。</p>
+  <figure class="wg" id="wg-attn">
+    <div class="ctl"><label>列の長さ <input type="range" id="attn-n" min="8" max="24" step="1" value="14"><output id="attn-nv">14</output></label><span class="hint">マスに触れると「その位置が読む範囲」を表示</span></div>
+    <svg id="attn-svg" viewBox="0 0 700 300" width="100%"></svg>
+    <figcaption>行 i・列 j のマスは「位置 i が位置 j を読む」ことを示します。対角より右上（未来を読むマス）は causal attention では全部ゼロです。未来を読まないから、過去の key/value は未来が来ても不変で、保存に耐えます。</figcaption>
+  </figure>
+  <p>キャッシュありで新しい 1 トークンを処理するとき、重み行列の計算は自分の 1 トークン分だけで済み、あとは保存済みの key/value との内積を取るだけです。では保存する側のサイズはどれくらいか。Gemma 4 12B の GGUF メタデータを読むと、構造はこうなっています。</p>
   <ul class="pl">
-    <li>1 フレーム = 640 samples = 40ms = 25 tokens/s。240ms tick = 6 tokens。120ms substep = 3 tokens。</li>
-    <li><code>MAX_AUDIO_SPAN_TOKENS=500</code> は 20.0 秒。Gemma 4 の 30 秒音声制限より手前で強制的に閉じる。</li>
-    <li><code>n_ctx=8192</code>。会話が膨らむと <code>ctx_soft_limit=6400</code> を超えた時点で古い turn を落とし、<code>ctx_trim_target=4800</code> まで戻す。再 decode コストを毎ターン払わないためのヒステリシスです。</li>
-    <li>無音で不要になった span は、末尾 12 フレーム（480ms）だけ残して巻き戻す。発話の立ち上がりを切り落とさないためです。</li>
+    <li>層は全部で <b>48</b>。パターンは「sliding-window 層 ×5 ＋ global 層 ×1」の 6 層単位が 8 回で、SWA 層 40・global 層 8 です。</li>
+    <li>SWA 層は直近 <b>1024 位置</b>までしか遡れません。KV は 8 heads × 256 次元で、key+value で 1 位置あたり 4096 要素。</li>
+    <li>6 層ごとの global 層は全文脈を読みますが、KV heads は <b>1</b> × 512 次元で 1024 要素と小さい。遠くの記憶はこの 8 層が担います。</li>
+    <li>合計すると 1 位置あたり 40×4096 + 8×1024 = <b>172,032 要素</b>。K/V を Q8_0 量子化（32 要素を 34 バイトに詰める）すると 1 要素 1.0625 バイトで <b>178.5 KiB/位置</b>。n_ctx=8192 を確保すると <b>1.39 GiB</b> になり、v09 文書の見積りと一致します。fp16 のままなら 2.6 GiB なので、量子化でほぼ半分です。</li>
   </ul>
+  <p>先ほどの見積もりで attention 分が小さかったのはこの構造のためです。SWA 層はどんなに列が伸びても 1024 位置までしか読まず、全文脈を読む global 層は KV が 1 head に絞られています。</p>
 
-  <h3>120ms 非破壊 peek の正確な意味</h3>
-  <figure><div class="fx">
-  <svg viewBox="0 0 760 260" role="img" aria-label="120ms 非破壊 peek の模式図">
-    <defs><marker id="a3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--i60)"/></marker></defs>
-    <text class="t" x="0" y="22">0〜120ms（前半 3 フレーム）</text>
-    <rect class="box" x="0" y="36" width="330" height="72" rx="8"/>
-    <text class="m" x="12" y="58">Gemma には実際に積む（KV は進む）</text>
-    <text class="m" x="12" y="76">ただし probe の GRU 状態は本物を進めない</text>
-    <text class="m" x="12" y="94">無音なら clone 上で ACT_SPEAK だけ見る</text>
-    <rect class="box fz" x="370" y="36" width="190" height="72" rx="8"/>
-    <text class="t" x="382" y="58">probe.clone_state()</text>
-    <text class="m" x="382" y="76">最新 6 フレームを仮想的に通す</text>
-    <text class="m" x="382" y="94">ACT_SPEAK 以外は行動しない</text>
-    <path class="ln" d="M330 72H370" marker-end="url(#a3)"/>
-    <rect class="box" x="600" y="36" width="150" height="72" rx="8"/>
-    <text class="t" x="612" y="58">無音なら早期 SPEAK</text>
-    <text class="m" x="612" y="76">最大 120ms 早い</text>
-    <text class="m" x="612" y="94">有声なら見送る</text>
-    <path class="ln" d="M560 72H600" marker-end="url(#a3)"/>
+  <h3>なぜ消せるのは末尾だけか：rollback の正当性</h3>
+  <p>key/value が未来に依存しないなら、位置 P より後ろを消しても、位置 0〜P の key/value は bit 単位で無傷のはずです。実際そうで、これが <code>llama_memory_seq_rm(mem, 0, pos, -1)</code>（pos 以降を消す）1 行で「そこから先はなかったこと」になる数学的な根拠です。中途半端に値が残るのではなく、消した後の prefix は「最初からそこまでしか読んでいない状態」と厳密に一致します。</p>
+  <p>では先頭や途中を消して後ろを詰めることはできるか。これはできません。key ベクトルには RoPE（rotary position embedding）で<b>絶対位置に比例した角度の回転</b>がかかっていて、位置 100 の key は「100 用に回された向き」をしています。後ろを前に詰めると、key の向きは元の位置のままなのに参照側は新しい位置として読むので、内積がすべてずれます。llama.cpp も位置の詰め直しはしません。だから KV の編集操作は<b>末尾を切る一択</b>で、v0.9.3 の rollback はすべてこの形です。下の図で切る位置を動かすと、残る側が変化しないことを確認できます。</p>
+  <figure class="wg" id="wg-rb">
+    <div class="ctl"><label>rollback 位置 <input type="range" id="rb-pos" min="8" max="40" step="1" value="28"><output id="rb-posv">28</output></label>
+    <label class="tg"><input type="checkbox" id="rb-head">先頭を削って詰めようとすると（実際にはできない操作）</label></div>
+    <svg id="rb-svg" viewBox="0 0 700 210" width="100%"></svg>
+    <figcaption>末尾カットでは、切った位置より前の key/value は参照も値も変わりません。チェックを入れると「先頭を削って詰める」仮想的な失敗を表示します。残った key は元の絶対位置の回転を持ったままなので、query との対応が全滅します。だから v0.9.3 は「積む」と「末尾を切る」だけで全操作を組み立てています。</figcaption>
+  </figure>
+  <p>なお <code>swa_full=True</code> を指定しているのはこのためです。SWA 層は通常 1024 位置分しか KV を保持しないので、任意の位置への切り戻しが効きません。全層で完全に保持させておいて初めて rollback が成立します。</p>
 
-    <text class="t" x="0" y="150">120〜240ms（後半 3 フレーム）</text>
-    <rect class="box" x="0" y="164" width="330" height="70" rx="8"/>
-    <text class="m" x="12" y="186">残りを Gemma に積むと 6 フレームそろう</text>
-    <text class="m" x="12" y="204">本物の probe に同じ 6 フレームを通す</text>
-    <text class="m" x="12" y="222">ガードは 120ms 2 個を 240ms 1 tick に換算</text>
-    <rect class="box fz" x="370" y="164" width="380" height="70" rx="8"/>
-    <text class="t" x="382" y="186">peek をしなかった場合と同じ状態</text>
-    <text class="m" x="382" y="204">GRU 状態・prev_last・logits が 240ms 境界で一致</text>
-    <text class="m" x="382" y="222">実 v093 bundle でも max_abs_diff == 0.0 をテスト</text>
-  </svg></div>
-  <figcaption>模式。非破壊なのは probe の streaming state です。音声そのものは speculative ではなく、前半 120ms の時点で Gemma の KV に実際に入ります。</figcaption>
+  <h3>240ms tick の一生：シミュレーションで追う</h3>
+  <p>土台が分かったので、実際の動きを見ます。音声は 40ms（16kHz で 640 sample）ごとに 1 フレームとして mtmd エンコーダで 3840 次元の埋め込みに変換され、<b>1 フレーム = 1 KV 位置</b>として積まれます。つまり音声は 25 位置/秒で列を伸ばします。6 フレーム = 240ms ごとに 1 tick です。シナリオは「無音 3 秒 → 発話 3 秒 → 無音 → 返答」で、スライダーで時間を進め、切り替えボタンで 2 つのモードの違いを見てください。</p>
+  <figure class="wg" id="wg-tick">
+    <div class="ctl">
+      <label>時刻 <input type="range" id="tick-t" min="0" max="216" step="1" value="30"><output id="tick-tv">0.0s</output></label>
+      <span class="seg" id="tick-mode"><button type="button" data-m="ctl" class="on">制御トークン</button><button type="button" data-m="opt">Option C</button></span>
+    </div>
+    <svg id="tick-svg" viewBox="0 0 700 240" width="100%"></svg>
+    <div class="rd" id="tick-read"></div>
+    <figcaption>棒は KV の中身を位置に比例して並べたものです。無音の間、制御トークンモードでは probe tail を毎 tick「足して・読んで・消す」のが点滅として見え、Option C では span を閉じずに隠れ状態を読むだけなので棒は静かです。どちらのモードでも、発話がない間は span ごと巻き戻して直近 480ms（12 フレーム）だけ残すので、<b>無音が何時間続いても KV は伸びません</b>。発話を検出すると巻き戻しは止まり、ACT_SPEAK で初めて tail が残ります。</figcaption>
   </figure>
   <ul class="pl">
-    <li>早期判定は <b>ACT_SPEAK だけ</b>。ACT_LISTEN / ACT_IDLE を 120ms で確定するわけではありません。</li>
-    <li>11adc89 以降、前半 120ms が<b>無音</b>のときだけ許可します。有声の語尾をフライングで切らないためです。無音判定は ListeningGuard の現在の noise floor を使い、カウンタは進めません。</li>
-    <li>サーバの wire 単位は 120ms ですが、probe の本判定と通常入力経路の <code>guard.observe()</code> は 2 個そろった 240ms ごとです。<code>tick_scale=2</code> は 120ms 化で秒数を保つための倍率として入っていますが、現在のコードでは count を倍にするだけなので、後述の通り実効秒数は CLI help とずれます。</li>
-    <li>ピーク中も <code>speech_seen_in_span</code> が必要です。無音だけの部屋で ACT_SPEAK が出ても返事しません。</li>
+    <li>probe tail は固定の短い列で、<code>EOA → TURN_END → 改行 → turn 開始 → model → thought チャネル開始</code>の順に並びます。末尾まで decode すると「この音声の続きとして次に来るべきトークン」の logits が出るので、そこから ACT_SPEAK / ACT_LISTEN / ACT_IDLE / ACT_YIELD を読みます。使い捨てで、読んだら末尾カットで消します。</li>
+    <li>Option C ではこの読み出し自体をやめ、decode のついでに各フレームの最終層の隠れ状態（3840 次元、6 フレームを平均プール＋最終フレームで 7680 次元に連結）を回収して小さな NumPy プローブに流します。判定のために KV を一切触らないので、tail の点滅が起きません。ACT_SPEAK が確定したときだけ <code>_seal_span_for_reply</code> が tail を残して span を閉じ、生成開始位置を作ります。</li>
+    <li>無音時の巻き戻しで直近 480ms を残すのは、発話の立ち上がりを切り捨てないためです。発話はこの 480ms の中から始まり、onset 確認（1 tick）で <code>speech_seen_in_span</code> が立つと、その span は二度と巻き戻されません（P0-4）。発話後の無音が 10 tick（2.4 秒）続くと fallback で ACT_SPEAK になります。</li>
   </ul>
 
-  <h3>ListeningGuard：プローブを鵜呑みにしない層</h3>
-  <div class="tw"><table>
-    <tr><th>設定</th><th class="n">値</th><th>意味</th></tr>
-    <tr><td>silence floor</td><td class="n">直近最大 250 回分（約 60 秒）の 25 百分位 + 6dB</td><td>値は -48〜-38 dBFS に clamp。履歴が 50 回分（約 12 秒）未満の間は -48 dBFS</td></tr>
-    <tr><td>silence_ticks</td><td class="n">CLI 既定 6 → 内部 12 回</td><td>help は 1.44 秒と書くが、full step 観測では約 2.88 秒。class 既定は 10 でさらに食い違う</td></tr>
-    <tr><td>max_listen_seconds</td><td class="n">45 秒</td><td>開いたままの音声 span が context を食い尽くさない上限</td></tr>
-    <tr><td>heard 判定</td><td class="n">内部では有声音 4 回（定数 2 × tick_scale 2）</td><td>もともとの意図は 2 tick（約 480ms）。現行 full-step 観測では約 960ms になる可能性</td></tr>
-    <tr><td>heard expiry</td><td class="n">内部では 8 回（定数 4 × tick_scale 2）</td><td>発話をラッチしていないのに静かなら、古い物音を忘れる。full-step 観測では約 1.92 秒</td></tr>
-    <tr><td>playing_silence_guard</td><td class="n">CLI 既定 ON</td><td>再生中の無音 tick では YIELD しない</td></tr>
-    <tr><td>hold_speak_on_voice</td><td class="n">v0.9.3 は既定 OFF</td><td>有声 tick の SPEAK を 1 tick 保留する v0.9.2 的挙動を外し、代わりに生成中 P0-3 で誤発火を止める</td></tr>
-    <tr><td>in_gen_silence_skip</td><td class="n">CLI 既定 ON</td><td>生成中に溜まった PCM が全部無音なら P0-3 probe を省く</td></tr>
-  </table></div>
-  <p><b>現行コードの読み取り注意：</b>120ms wire を 240ms に束ねる場所と、カウンタを進める場所が一致していません。</p>
+  <h3>伸び続けないための配分：8192 位置の予算</h3>
+  <p>live span は発話中だけ伸び、返答が終わると「system + memory + 履歴ターン + 新しい live span」という形に繰り越されます。では会話が続くとどうなるか。下のスライダーでターンを重ねると、2 つの歯止めが働くのが分かります。</p>
+  <figure class="wg" id="wg-budget">
+    <div class="ctl">
+      <label>1 ターンの発話 <input type="range" id="bd-sec" min="2" max="18" step="1" value="6"><output id="bd-secsv">6 秒</output></label>
+      <label>重ねたターン <input type="range" id="bd-turns" min="1" max="12" step="1" value="4"><output id="bd-turnsv">4</output></label>
+    </div>
+    <svg id="bd-svg" viewBox="0 0 700 250" width="100%"></svg>
+    <div class="rd" id="bd-read"></div>
+    <figcaption>生音声で残るのは直近 3 ターンまでで、それより古い音声ターンは履歴ごと追放されて memory 要約に圧縮されます。cur_pos が 6400 を超えると、次のターン開始時に 4800 まで一気に落とします。1 ターンずつ落とすと毎ターン再 decode が走るので、ヒステリシスをつけてまとめて落とす設計です。</figcaption>
+  </figure>
   <ul class="pl">
-    <li>通常入力では 120ms の半ステップで probe だけ先読みし、240ms がそろった時点で <code>guard.decide()</code> が 1 回走ります。<code>observe()</code> もこの 240ms ごとに 1 回だけ進みます。</li>
-    <li><code>tick_scale=2</code> は回数しきい値を 2 倍にするため、silence / heard / expiry の実効時間は CLI の秒表示より長くなります。noise floor の履歴も <code>125×2=250</code> entry（通常経路では約 60 秒分）で、<code>_is_silent()</code> は <code>25×2=50</code> entry（約 12 秒分）を要求します。</li>
-    <li>ただし <code>is_silent_peek()</code> だけは生の <code>25</code> entry を見ます。通常経路では約 6 秒分で percentile を使い始めるため、peek と本判定で「床が決まる時刻」がずれます。</li>
-    <li>生成中 P0-3 の <code>_pop_in_gen_pcm()</code> は逆に 240ms を 120ms×2 に割って <code>observe()</code> します。heard/quiet 系のカウンタは通常経路と完全には揃いません。この経路では <code>_levels</code> も 120ms 刻みで増えるため、noise floor の実時間は通常経路の半分になります。proactive は秒数を <code>/0.24</code> で controller tick へ直接換算するので、この guard の問題とは独立です。</li>
+    <li>1 音声ターンのコストは発話秒数 × 25 位置＋マーカー類。6 秒なら約 150 位置で、返答テキストと合わせて 1 ターン 200〜300 位置が目安です。20 秒を超える発話は 500 位置で強制的に <code>EOA + BOA</code> を挟んで分割されます（Gemma 4 の音声理解が約 30 秒で崩れる cliff の手前）。</li>
+    <li>memory 要約は system prompt に入ります。system は列の先頭なので、要約が 1 文字変わると prefix 全体が変わり、次の同期で KV をすべて decode し直します。実測 1.2〜1.9 秒かかる重い操作なので、無音の隙間にだけ実行し、発話が来たら 4 トークン以内に中断します。</li>
+    <li>開きっぱなしの span には外側の蓋として <code>ListeningGuard.max_listen_seconds=45</code> があり、判定が壊れても 25 位置/秒の増殖が 8192 を食い尽くす前に強制的に畳みます。</li>
   </ul>
-  <p class="src">出典：<code>server.py</code>（ListeningGuard / substep 配線）、<code>session.py</code>（<code>step_audio</code>）、<code>probe.py</code>（<code>peek</code>）、<code>llama_engine.py</code>。</p>
+
+  <h3>履歴が書き換わったら：LCP 同期で差分だけ直す</h3>
+  <p>最後に残る問題は、履歴そのものが書き換わることです。返答の commit、ASR テキストの確定、trim、追放で <code>history</code> が変わるたびに、KV の中身は「あるべき姿」とずれます。<code>_sync_history_prefix</code> は、目標の token 列と KV の鏡 <code>_kv_tokens</code> を先頭から 1 要素ずつ比較し、<b>最長共通接頭辞</b>が切れた位置で rollback して、差分だけを decode し直します。先頭側の key/value は未来に依存しないので、共通部分はそのまま残せます。最初の性質に一周して戻る構造です。</p>
+  <figure class="wg" id="wg-lcp">
+    <div class="ctl"><label>履歴の変更位置 <input type="range" id="lcp-pos" min="0" max="9" step="1" value="4"><output id="lcp-posv">ターン 4 の途中</output></label></div>
+    <svg id="lcp-svg" viewBox="0 0 700 210" width="100%"></svg>
+    <figcaption>上が「あるべき列」、下が「いま KV にある列」。変更位置より前は共通なので残り、後ろだけ再 decode します。音声ターンは <code>("audio", span_id, idx)</code> タプルの完全一致で照合し、ずれていれば PCM から再エンコードして積み直します。ASR テキストに置き換わったターンは音声→テキストで列が変わるので、必ずそこで分岐します。</figcaption>
+  </figure>
+  <p>まとめると、v0.9.3 の KV 操作はすべて「① key/value は未来に依存しないから保存・再利用できる」「② 絶対位置が焼き込まれているから編集は末尾カットだけ」の 2 つで説明がつきます。毎 tick の判定、無音 span の巻き戻し、相槌や judge や memory 要約の「借りて返す」、履歴の差分同期まで、やっていることは積むか末尾を切るかだけです。</p>
+  <p class="src">数値の出典：GGUF メタデータ（48 層・KV heads・head dim・窓 1024）、<code>llama_engine.py</code>（Q8_0・swa_full・n_ctx=8192）、<code>session.py</code>（rollback・LCP・trim・fallback 各定数）、<code>protocol.py</code>（tail と span の token 列）。GFLOP は重み読み出し中心の概算で、実測ではありません。</p>
 </section>
-
 <!-- 4 -->
-<section id="decide">
+<section id="speak">
   <p class="no">04</p>
-  <h2>判定モデル：v0.9.2 の重みを、そのまま速い土台に乗せる</h2>
-  <p class="lead">v0.9.3 の判定器は、v0.9.2 の完成品を継承しています。<code>probe_weights.npz</code> の SHA256 は両バージョンで完全一致し、違いは <code>probe_config.json</code> の <code>listening_bias.ACT_SPEAK</code> が <code>-0.25 → 0.0</code> になった一点だけです。</p>
+  <h2>生成から音声へ：1 句目が鳴るまでの直列と並列</h2>
+  <p>前章までで、<code>ACT_SPEAK</code> は約 100ms で出て、KV キャッシュ上の計算も間に合うことが分かりました。ところが第 1 章の分解を見直すと、TTFA の大半を占めていたのは eos ではなく <b><code>llm_c0_ms</code>（中央 155.7ms）と <code>tts0_ms</code>（中央 108.3ms）</b>でした。ここから先は「Gemma が 1 トークンずつ文字を出し、Irodori-TTS が WAV を返す」までの直列待ちを、どうやって切り刻んで重ね合わせたかを掘ります。</p>
 
-  <h3>状態と行動</h3>
-  <figure><div class="fx">
-  <svg viewBox="0 0 760 330" role="img" aria-label="聞く・話す・譲るの状態遷移模式図">
-    <defs><marker id="a4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--i60)"/></marker></defs>
-    <rect class="box fz" x="30" y="60" width="180" height="72" rx="9"/><text class="t" x="48" y="86">LISTENING</text><text class="m" x="48" y="104">相手の音声 span を開く</text><text class="m" x="48" y="120">listening head を 240ms 判定</text>
-    <rect class="box" x="290" y="20" width="180" height="72" rx="9"/><text class="t" x="308" y="46">GENERATING</text><text class="m" x="308" y="64">返答トークンを生成</text><text class="m" x="308" y="80">4 token ごと割込監視</text>
-    <rect class="box" x="550" y="60" width="180" height="72" rx="9"/><text class="t" x="568" y="86">PLAYING</text><text class="m" x="568" y="104">TTS を再生</text><text class="m" x="568" y="120">playing head が YIELD を見る</text>
-    <rect class="box" x="290" y="220" width="180" height="72" rx="9"/><text class="t" x="308" y="246">IDLE / 沈黙</text><text class="m" x="308" y="264">span を巻き戻す</text><text class="m" x="308" y="280">memory・proactive の余地</text>
-
-    <path class="ln" d="M210 82C240 82 250 56 290 56" marker-end="url(#a4)"/><text class="m" x="222" y="48">ACT_SPEAK</text>
-    <path class="ln" d="M470 56C510 56 520 82 550 88" marker-end="url(#a4)"/><text class="m" x="493" y="48">生成完了・句を再生</text>
-    <path class="ln" d="M550 120C480 155 275 155 210 116" marker-end="url(#a4)"/><text class="m" x="348" y="164">再生完了 / 聞き直し</text>
-    <path class="ln" d="M640 132V190C640 224 535 256 470 256" marker-end="url(#a4)"/><text class="m" x="650" y="192">誰も話さない</text>
-    <path class="ln" d="M290 256H145C95 256 65 190 80 132" marker-end="url(#a4)"/><text class="m" x="120" y="236">次の発話</text>
-    <path class="ac" d="M120 132V180C120 225 198 238 284 246" marker-end="url(#a4)"/><text class="m" x="128" y="190">ACT_IDLE: 無音 span は KV rollback</text>
-    <path class="ac dash" d="M380 92V220" marker-end="url(#a4)"/><text class="m" x="392" y="158">ACT_YIELD: 生成/再生を止め、割込音声を次ターンへ</text>
-  </svg></div>
-  <figcaption>模式。実装上は厳密な単一 FSM クラスではなく、DuplexSession の状態フラグ、probe 判定、サーバ側 ListeningGuard、クライアントの再生通知が合わさってこの振る舞いを作ります。</figcaption>
-  </figure>
-
-  <div class="tw"><table>
-    <tr><th>判定</th><th>意味</th><th>直後の動作</th></tr>
-    <tr><td><code>ACT_LISTEN</code></td><td>まだ聞く</td><td>音声 span を開いたまま次の 240ms へ</td></tr>
-    <tr><td><code>ACT_SPEAK</code></td><td>話し始める</td><td>音声 span を閉じ、返答生成へ。120ms peek なら最大 120ms 早い</td></tr>
-    <tr><td><code>ACT_IDLE</code></td><td>返事不要</td><td>発話を含まなければ KV rollback。発話済みなら P0-4 が落とさず、10 tick（約 2.4 秒）で fallback SPEAK</td></tr>
-    <tr><td><code>ACT_YIELD</code></td><td>相手に譲る</td><td>生成または再生を止め、割込音声の 480ms pre-roll 付き carryover を次の入力にする</td></tr>
-    <tr><td><code>ACT_BACKCHANNEL</code></td><td>短い相槌</td><td>reserved クラス。相槌確率ヘッドが別途発火し、LLM が短い声を生成する</td></tr>
-  </table></div>
-
-  <h3>プローブの中身</h3>
-  <p>入力は 6 フレーム分の隠れ状態を 2 通りに潰した <b>7680 次元</b>です。3840 次元の平均プールと、3840 次元の最終フレームを連結します。GRU 本体は hidden 128、LayerNorm 付き。同じ形を 6 個並べ、対数確率を平均する ensemble です。実行時は PyTorch ではなく NumPy だけで回します。</p>
-  <div class="tw"><table>
-    <tr><th>ヘッド</th><th>クラス</th><th>1 member の重み内訳</th><th class="n">6 members 計</th></tr>
-    <tr><td>listening</td><td>IDLE / LISTEN / SPEAK</td><td>Linear 983,168 ＋ LayerNorm 256 ＋ GRU 99,072 ＋ head 387 = 1,082,883</td><td class="n">6,497,298</td></tr>
-    <tr><td>playing</td><td>IDLE / LISTEN / YIELD</td><td>head も 3 クラスなので listening と同じ 1,082,883</td><td class="n">6,497,298</td></tr>
-    <tr><td>backchannel</td><td>NO / BACKCHANNEL</td><td>head が 2 クラス（258）なので 1,082,754</td><td class="n">6,496,524</td></tr>
-    <tr><td><b>合計</b></td><td>—</td><td>各 head 60 配列（1 member 10 配列 × 6）、全体で 180 配列</td><td class="n"><b>19,491,120</b>（77,964,480 bytes、float32）</td></tr>
-  </table></div>
-  <p class="g">GRU 99,072 の内訳は、input-hidden / hidden-hidden が各 3×128×128 = 49,152、2 種の bias が各 384 です。入力投影 Linear は member ごとに独立に持つため、ensemble 6 倍になります。</p>
-
-  <h3>v0.9.2 → v0.9.3 の差分</h3>
-  <div class="tw"><table>
-    <tr><th>項目</th><th>v0.9.2</th><th>v0.9.3</th><th>意味</th></tr>
-    <tr><td>重みファイル</td><td colspan="2">SHA256 <code>00af1f49…c82ac4</code> で同一</td><td>再学習なし</td></tr>
-    <tr><td>listening SPEAK bias</td><td class="n">-0.25</td><td class="n">0.0</td><td>機械的な遅延を外し、probe の素の判断に戻す。誤発火は P0-3 / yield で止める方針</td></tr>
-    <tr><td>listening IDLE bias</td><td class="n">2.75</td><td class="n">2.75</td><td>無音への過敏応答を抑える強い IDLE 寄せは維持</td></tr>
-    <tr><td>playing bias</td><td class="n">IDLE 1.5 / YIELD -1.25</td><td class="n">同じ</td><td>割込検出は v0.9.2 校正のまま</td></tr>
-    <tr><td>listening logit EMA</td><td class="n">0.8</td><td class="n">同じ</td><td>直前 tick を 20% 残す因果平滑</td></tr>
-    <tr><td>playing logit EMA</td><td class="n">1.0</td><td class="n">同じ</td><td>割込判定側は平滑なし</td></tr>
-    <tr><td>confirm ticks</td><td class="n">1 / 1 / 1</td><td class="n">同じ</td><td>機械的な複数 tick 確認は入れない</td></tr>
-    <tr><td>probe 実行間隔</td><td class="n">240ms</td><td class="n">240ms＋120ms peek</td><td>本判定は不変、終端検出だけ早める</td></tr>
-  </table></div>
-
-  <h3>なぜ frozen 12B に小型 GRU を足すのか</h3>
+  <h3>句を待たずに流す：SentenceCutter と 11adc89 の撤回</h3>
+  <p>返答の完成を待ってから TTS に投げると、全文生成ぶん丸ごと待ちます。v0.9.3 は token ごとに <code>reply.delta</code> を流し、サーバの <code>SentenceCutter</code> が句を切り出した瞬間に TTS へ渡します。</p>
   <ul class="pl">
-    <li>Gemma を直接 fine-tune すると、音声理解だけでなく会話能力そのものを壊しやすい。v09 では機械テンプレ応答でSFTして会話知能を損なった反省があります。</li>
-    <li>プローブは「返事の内容」を学ばず、<b>話すタイミングだけ</b>を学びます。壊れても Gemma 本体は無傷で、重みを差し替えれば済みます。</li>
-    <li>GRU は 40ms ごとの音声ではなく 240ms tick ごとの系列を見ます。直前の流れを保持できます。実行は CPU の NumPy で、GPU を追加消費しませんが、このページ作成時点では probe 単体の実行時間を独立計測した artifact はありません。</li>
-    <li>ensemble にしたのは単一 GRU の境界不安定さを平均で抑えるためです。ランダム多数決ではなく、クラスごとの log-probability を平均します。</li>
+    <li>境界規則：<code>。！？!?</code> と改行が文末。<b>第 1 句だけ</b>は、タグを除いた表示文字が 4 文字以上そろった後の読点 <code>、</code> でも早く切ります。</li>
+    <li>削除された最適化：v0.9.3 初期には「自然な文節っぽい語で切る」処理がありましたが、<code>唐揚げ</code> を <code>から</code>＋<code>揚げ</code> に割るなど単語を破壊するため、commit <code>11adc89</code> で削除されました。現在の分割は純粋な句読点駆動です。</li>
+    <li>motion タグだけの断片は clause として送らず、次の句へ繰り越します（<code>_prepare_clause</code>）。タグの途中で音声化しないようクライアント側もタグ安全な境界で扱います。</li>
+    <li>保守上の注意：内部生成ループにも 18/30 文字の clause buffer がありますが、ストリーミング経路でクライアントへ出る境界はサーバ側 <code>SentenceCutter</code> が決めます。</li>
   </ul>
 
-  <h3>学習と評価の系譜（v0.9.1〜v0.9.2 から継承）</h3>
-  <p>学習したのはプローブだけです。最大の教訓は、<b>特徴を取り出す経路を実行時と完全に同じにする</b>ことでした。抽出時に無音を全部積むのと、実行時に無音 span を巻き戻すのでは、同じ音声でも KV・隠れ状態・判定がずれます。</p>
-  <ol class="chain">
-    <li><b>データ</b>日本語の話者音声。話者ごとに train / val / eval を完全分離。</li>
-    <li class="hl"><b>特徴抽出</b><code>extract_aligned.py</code>。実行時と同じ <code>DuplexSession</code> 経路で Gemma に通し、隠れ状態を保存。</li>
-    <li><b>学習</b><code>train_*_probe.py</code>。GRU ×6 を GPU サーバで学習。</li>
-    <li><b>バンドル化</b>PyTorch と NumPy の出力差 1.2e-7 未満を確認して書き出す。</li>
-    <li class="hl"><b>閉ループ評価</b><code>eval_candidate.py</code> が本物の <code>DuplexSession</code> に盲検 872 件を流す。</li>
-    <li><b>採択</b>Gate 2.5 の 6 項目をすべて満たしたものだけ。</li>
-  </ol>
+  <h3>1 トークン生成のコスト：全語彙 sort を避ける</h3>
+  <p>Gemma 4 の語彙は約 262k。毎 token で全語彙を sort して nucleus sampling（<code>top_p=0.9</code>）すると、それだけで約 28ms/token かかります。10 token 出せば 280ms になり、第 1 句だけで予算を食い潰します。v0.9.3 は <b>top 4,096 候補だけ</b>を部分 sort し、累積確率が <code>top_p</code> に収まるときだけそれで済ませます。</p>
   <div class="tw"><table>
-    <tr><th>データ</th><th class="n">件数</th><th>備考</th></tr>
-    <tr><td>duplex_v2 train</td><td class="n">5,143</td><td>79 話者</td></tr>
-    <tr><td>duplex_v2 val</td><td class="n">555</td><td>15 話者。候補選別に使用</td></tr>
-    <tr><td>eval_v2（盲検）</td><td class="n">872</td><td>17 話者。学習にも調整にも使わない最終評価</td></tr>
-    <tr><td>相槌ラベル</td><td class="n">train 7,946 / val 870 クリップ</td><td>盲検側の正解 262 イベント（85 クリップ）は校正探索に不使用</td></tr>
+    <tr><th>項目</th><th class="n">値</th><th>計算上の意味</th></tr>
+    <tr><td>temperature / top_p</td><td class="n">0.7 / 0.9</td><td>完全貪欲を避けつつ暴走を抑える nucleus sampling</td></tr>
+    <tr><td>repeat_penalty / repeat_last_n</td><td class="n">1.15 / 64</td><td>直近 64 token と、cross_turn 有効時は KV 末尾のテキスト（音声除く）で同語反復を抑制</td></tr>
+    <tr><td>presence_penalty</td><td class="n">0.0</td><td>v0.9.3 serving 既定では未使用（CLI で変更可能）</td></tr>
+    <tr><td>max_voice_tokens</td><td class="n">128</td><td>1 返答の上限。超えたら <code>stopped_reason="max_tokens"</code></td></tr>
+    <tr><td>forbidden ids</td><td class="n">制御・特殊・◯○●</td><td>BOS・turn 開始・audio 境界・placeholder を生成禁止。EOS/TURN_END は終了条件</td></tr>
+    <tr><td>loop guard</td><td class="n">n-gram / 文反復</td><td>末尾 4〜24 token の同一 n-gram 3 連続、または 5 文字以上の文 2 連続・計 3 回で打切</td></tr>
   </table></div>
+
+  <h3>生成と合成を重ねる：prefetch・GPU 譲歩・cache key の落とし穴</h3>
+  <p>句が切れた後にクライアントが受け取って <code>/v1/tts</code> を叩くと、通信と待機が直列に並びます。そこでサーバは <code>SentenceCutter</code> が最初の発話可能句を確定した瞬間に、自分の <code>TtsPipeline</code> へ先行投入（prefetch）します。さらにクライアントが後で同じ要求を投げたとき、進行中の Future または完了済み cache（TTL 30 秒）に乗ります。</p>
+  <ul class="pl">
+    <li><b>GPU 譲歩</b>：同じ GPU で LLM と TTS が走るため、第 1 句の合成中は LLM ループが token ごとに <code>on_first_clause_wait()</code> を呼び、最大 <code>gpu_yield_max_ms=160ms</code> だけ待って TTS を優先します。timeout すれば必ず開くので永久停止は起きません。</li>
+    <li><b>cache key の厳密さ</b>：キーは <code>(text, instructions, speed, steps)</code>。第 1 句には steps 跨ぎの再利用 fallback がありますが、<b><code>speed</code> は完全一致必須</b>（1.00 と 1.05 は別物）です。ここが後述の大きな残課題（実 <code>/talk</code> で <b>cache hit 0/46</b>）の直接原因です。</li>
+  </ul>
+
+  <figure class="wg" id="wg-pipe">
+    <div class="ctl">
+      <span class="seg" id="pipe-cache"><button type="button" data-c="hit" class="on">cache hit（speed 一致）</button><button type="button" data-c="miss">cache miss（speed 不一致）</button></span>
+      <span class="seg" id="pipe-len"><button type="button" data-l="short" class="on">短句（Turn 6 型）</button><button type="button" data-l="long">長句（Turn 8 型）</button></span>
+    </div>
+    <svg id="pipe-svg" viewBox="0 0 700 180" width="100%"></svg>
+    <div class="rd" id="pipe-read"></div>
+    <p class="note">LLM 生成（上段）と TTS 合成（下段）の時間重なりを表した模式図。prefetch が hit すると、クライアントが clause0 を受け取った時点で合成がほぼ終わっており、<code>tts0_ms</code> が短縮されます。長句では句読点が来るまで合成自体を開始できません。</p>
+  </figure>
+
+  <h3>無音を測って切り、タグを 3 系統に分ける</h3>
+  <p>Irodori-TTS はモデルの都合で前後に無音を載せます。<code>trim_wav_silence</code> は 10ms 窓・5ms 解像度で RMS が <code>-45dBFS</code> を超える区間を音声とみなし、最終サーバ設定では <b>pre_roll 20ms / 読点 post_roll 100ms / 文末 post_roll 210ms</b> を残します（fade-in 4ms / fade-out 10ms、全体 headroom -0.7dBFS）。</p>
+  <p>Gemini Helium（High）による独立音声 QA では「語尾が硬く切れる」「読点後が詰まる」「硬い語（例：解析学）の滑舌崩れ」が見つかり、commit <code>2c31abe</code> で以下を直しました。</p>
   <div class="tw"><table>
-    <tr><th>段階</th><th>起きたこと</th><th>残った結論</th></tr>
-    <tr><td>Phase 0</td><td>抽出と実行で特徴経路がずれ、評価そのものが信用できなかった。</td><td>aligned extraction に統一。率や中央値には 95% 信頼区間を付ける</td></tr>
-    <tr><td>Phase 1.6〜1.7</td><td>20〜40 秒帯の学習 129 件が、長尺評価と同じ文で正反対ラベルだった。</td><td>その 129 件を除外して Gate 2.5 通過。重み調整で誤ラベルは直せない</td></tr>
-    <tr><td>Phase 2a</td><td>YIELD を速くする 10 候補を試した。</td><td>240ms 1 ヘッドでは相槌聞き流しと両立する下限は約 3 tick / 560ms。改善なしで現行維持</td></tr>
-    <tr><td>Phase 2b</td><td>相槌用の独立二値ヘッドを追加。</td><td>既存 2 ヘッド不変。盲検で無音・雑音誤発火 0、文末誤爆 2.22%</td></tr>
-    <tr><td>Phase 2c</td><td>続き・自発発話を Gemma 自身の YES/NO 1 語判定へ。</td><td>追加学習なし。v0.9.3 でも同じ</td></tr>
-    <tr><td>v0.9.3</td><td>probe 重みは再学習せず、実行系だけを高速化。</td><td>Gate 2.5 数値は v0.9.2 校正の資産であり、v0.9.3 最終形の再盲検ではない</td></tr>
+    <tr><th>指摘</th><th>原因</th><th>修正</th><th>確認値</th></tr>
+    <tr><td>語尾の尻切れ</td><td>speed 1.05 と、終端記号なしの文で fade-out 不適用</td><td>既定 speed 1.0。終端記号がなければ単一の「。」を付け、常に 10ms fade-out と -0.7dBFS headroom</td><td>tail10 RMS 0.1151 → 0.0005</td></tr>
+    <tr><td>句間ポーズ詰まり</td><td>post-roll が短すぎた</td><td>comma 100ms / sentence-end 210ms（fade 込み感覚値 120 / 230ms）</td><td>自然な間を確保</td></tr>
+    <tr><td>硬い語の崩れ</td><td>first-clause steps=2</td><td>4 steps に戻す（2 step の短縮は約 17ms だけ）</td><td>品質優先</td></tr>
   </table></div>
-  <p class="src">出典：<code>v091/docs/logs/01〜07</code>、<code>v092/docs/logs/08</code>、<code>probe_config.json</code>。重み一致は SHA256 を実際に照合した値です。</p>
+  <p>同時に、Gemma が返すテキストは <code>tags.py</code> で 3 系統に仕分けられます。<code>[motion:nod]</code> 等の動作タグは字幕・TTS から外してアバターへ送り、<code>[skip]</code> は無音終了、<code>[cheerful]</code> / <code>[pause]</code> / scoped voice（<code>&lt;soft&gt;…&lt;/soft&gt;</code>、文またぎは ScopeCarrier が引き継ぐ）は Irodori 側へ残します。また読み替え（例：トウフ → 当譜、調咲 → しらさき）は TTS 文言にだけ適用します。なお Tofu 由来の正準名 <code>qestion</code>・<code>suprised</code> は typo のまま残っており、alias で吸収しています。</p>
+
+  <h3>低遅延化の経緯：同じ 1 本の線としては読まない</h3>
+  <div class="tw"><table>
+    <tr><th>時点 / artifact</th><th class="n">TTFA 中央値</th><th class="n">sub-1000</th><th>前提・条件</th></tr>
+    <tr><td>v0.9.3 初期統合（e8c3620）</td><td class="n">779 ms</td><td class="n">9/10</td><td>最初の低遅延統合</td></tr>
+    <tr><td>機械的 hold / 負バイアス除去（e390af4）</td><td class="n">674 ms</td><td class="n">10/10</td><td>240ms 保留を撤廃（P0-3 前提）</td></tr>
+    <tr><td>memory 主語修正直後</td><td class="n">592.5 ms</td><td class="n">10/10</td><td>並行 tags/probe 変更前</td></tr>
+    <tr><td>tags/probe 統合 rerun</td><td class="n">779.3 ms</td><td class="n">8/10</td><td>第 1 句が 56〜67 文字へ伸び llm_c0 悪化</td></tr>
+    <tr><td><code>verify_v093/report.json</code>（19:35）</td><td class="n"><b>411.4 ms</b></td><td class="n">10/10</td><td>cache hit 10/10。11adc89 / 2c31abe より前</td></tr>
+    <tr><td><code>helium_qa/qa_meta.json</code>（20:23）</td><td class="n">483.0 ms</td><td class="n">7/7</td><td>独立 7 ターン QA。cache_hit 記録なし</td></tr>
+    <tr><td>実 <code>/talk</code> ログ（22:21・最終修正後）</td><td class="n">719 ms</td><td class="n">15/21</td><td>client metric。cache hit 0/46、cold start 含む</td></tr>
+  </table></div>
+  <p>ここまでで、発話終了から最初の声が鳴るまでの速さは掘れました。しかし <code>SPEAK bias</code> を <code>-0.25 → 0.0</code> に上げ、機械的な 240ms 保留も外した以上、<b>「相手がまだ話しているのに返事を始めてしまう」</b>危険が必ず増えます。遅らせる方向へ戻さずにそれを解く仕組みが、次章の割り込み（P0-3）です。</p>
+  <p class="src">出典：<code>tts_pipeline.py</code>、<code>tags.py</code>、<code>server.py</code>、<code>session.py</code>、<code>protocol.py</code>、commit <code>11adc89</code> / <code>2c31abe</code>、<code>verify_v093/report*.json</code>、<code>helium_qa/qa_meta.json</code>、<code>talk_logs/20261221_222150/events.jsonl</code>。</p>
 </section>
 
 <!-- 5 -->
-<section id="kv">
-  <p class="no">05</p>
-  <h2>KV キャッシュ：1 本の流れを、巻き戻しながら保つ</h2>
-  <p class="lead">Gemma 4 12B の会話状態は、llama.cpp の <b>KV キャッシュ</b><span class="g">（key-value キャッシュ。これまで読んだトークンの中間計算を保存しておき、次のトークンを速く予測する仕組み）</span>に <b>1 本のシーケンス（seq 0）</b> として順に積まれます。v0.9.3 の <code>DuplexSession</code> は <code>checkpoint()</code> で位置を記録し、<code>rollback()</code> で任意の位置まで消せます。この章では「何が KV に入るか」「誰がいつ巻き戻すか」「履歴とどう同期するか」を層ごとに追います。</p>
-
-  <h3>エンジン側の土台（llama_engine.py）</h3>
-  <p><code>llama.dll</code> / <code>mtmd.dll</code> を ctypes で直叩きする層です。context の設定は <code>n_ctx=8192</code>・<code>n_seq_max=1</code>・K/V を <b>Q8_0 量子化</b>・flash attention 有効・<code>swa_full=True</code>。公開する KV プリミティブは次の 5 つだけです。</p>
-  <div class="tw"><table>
-    <tr><th>API</th><th>実体</th><th>意味</th></tr>
-    <tr><td><code>checkpoint()</code></td><td><code>cur_pos</code> を返すだけ</td><td>KV は変えない。「ここまで積んだ」という位置のメモ</td></tr>
-    <tr><td><code>rollback(pos)</code></td><td><code>llama_memory_seq_rm(mem, 0, pos, -1)</code></td><td>seq 0 の pos 以降を全削除し <code>cur_pos</code> を戻す</td></tr>
-    <tr><td><code>reset()</code></td><td><code>llama_memory_clear</code></td><td>KV を全消去。セッション開始と judge で使う（memory 要約は <code>_rollback(0)</code> で同等の全消去）</td></tr>
-    <tr><td><code>decode_tokens</code> / <code>decode_embeddings</code></td><td><code>llama_decode</code> を <code>n_ubatch</code> 刻みで</td><td>トークンまたは音声埋め込みを pos 順に積み <code>cur_pos</code> を進める</td></tr>
-    <tr><td><code>kv_pos_max()</code></td><td><code>llama_memory_seq_pos_max</code></td><td>llama 側が認識する seq 0 の最大位置。検査用</td></tr>
-  </table></div>
-  <ul class="pl">
-    <li><code>swa_full=True</code> は Gemma 4 の sliding-window attention 層も含めて KV を完全に保持する指定です。これが無いと SWA 側を <code>seq_rm</code> で正確に巻き戻せず、rollback という設計自体が成立しません。</li>
-    <li><code>rollback</code> が消すのは KV だけです。PCM の端数バッファ・回収済み隠れ状態・<code>audio_span_tokens</code> などの付随状態は engine が捨て、<code>_kv_tokens</code> の切り詰めと <code>in_audio_span</code> のリセットは session が行います（<code>session.py _rollback</code>）。</li>
-    <li>音声は PCM → mtmd エンコーダ → <code>[n_frames, n_embd]</code> の埋め込みになり、<code>decode_embeddings</code> が <b>1 フレーム = 1 KV 位置</b> として積みます。640 samples = 40ms = 25 tok/s。</li>
-  </ul>
-
-  <h3>KV の中身：位置はトークンの列</h3>
-  <p>実際の KV に並ぶのは各位置の key/value 行列ですが、session は同じ並びを <code>_kv_tokens</code> という鏡リストで記録します。中身は int（テキスト・制御トークン）と <code>("audio", span_id, idx)</code> タプル（音声フレーム）の混在です。</p>
-  <pre>[BOS] &lt;|turn&gt;system\n{system＋memory要約}&lt;turn|&gt;\n
-&lt;|turn&gt;user\n&lt;EVT_LISTENING&gt;\n&lt;|audio&gt; [音声 embd ×N] &lt;audio|&gt;…
-   └ 500 トークン（20 秒）ごとに &lt;audio|&gt;&lt;|audio&gt; で分割
-&lt;turn|&gt;\n&lt;|turn&gt;model\n{返答テキスト}&lt;turn|&gt;\n
-&lt;|turn&gt;user\n&lt;|audio&gt; [いま聞いている音声 embd …]  ← 開いている span</pre>
-  <ul class="pl">
-    <li><code>MAX_AUDIO_SPAN_TOKENS=500</code> は 20.0 秒。Gemma 4 の約 30 秒の音声 cliff より手前で強制的に <code>EOA_ID, BOA_ID</code> を挟んで span を切ります。</li>
-    <li>制御トークンモードでは各音声ターンの前に <code>EVT_LISTENING</code> / <code>EVT_PLAYING</code> が入り、判定用の probe tail は <code>EOA + TURN_END + model turn</code> で閉じます。Option C（native）では履歴に EVT・thought channel を入れず、stock Gemma 4 に近い形を保ちます。</li>
-    <li>session が持つ checkpoint は 2 種類。<code>_turn_start</code>（ターン開始位置。無音 span の rollback 先）と <code>_audio_pos</code>（span オープン直後。probe tail の rollback 先）です。</li>
-  </ul>
-
-  <h3>毎 tick の判定と KV：Option C は閉じない、制御トークンは閉じて戻す</h3>
-  <p>v0.9.3 の serving は Option C（<code>probe=OptionCProbe</code>、native プロンプト）です。音声 span は<b>開いたまま</b>、各フレームの隠れ状態を decode と同時に回収し、6 フレーム（240ms）ごとにプローブが読みます。<code>ACT_SPEAK</code> が確定した時だけ <code>_seal_span_for_reply</code> で tail を残して span を閉じ、返答生成へ進みます。判定のために KV を巻き戻すことはありません。</p>
-  <p>対照的に制御トークンモード（<code>probe=None</code>）では、240ms ごとに span を一時的に閉じて判定 logits を読み、直後に tail だけを巻き戻します。音声本体は KV に積み増しで残り続けます。</p>
-  <figure>
-    <div class="kvrow"><span>① 音声を積む</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（240ms ずつ伸びる）</div></div></div>
-    <div class="kvrow"><span>② tail で閉じる</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声</div><div class="x">EOA・TURN_END・model（判定用）</div></div></div>
-    <div class="kvrow"><span>③ logits を読む</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声</div><div class="x">末尾の logits から ACT_* を選択</div></div></div>
-    <div class="kvrow"><span>④ tail を消す</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（続きから再開）</div><div class="gone">tail は消えた</div></div></div>
-    <div class="kvrow"><span>⑤ 次の 240ms</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（さらに伸びる）</div></div></div>
-    <figcaption>制御トークンモード（<code>probe=None</code>）の模式。<code>ACT_SPEAK</code> が確定した tick だけ tail を残したまま返答生成へ進みます。実際の v0.9.3 serving（Option C）ではこの「閉じて戻す」が起きず、代わりに各フレームの隠れ状態を decode と同時に回収します。120ms peek はどちらのモードでもプローブ内部の GRU 状態複製で行い、KV には一切触れません。</figcaption>
-  </figure>
-  <ul class="pl">
-    <li>Option C では <code>compute_embeddings=True</code> の decode が各フレームの隠れ状態（3840 次元）を <code>_frame_embeddings</code> に回収します。プローブ用の別 forward pass はありません。</li>
-    <li>制御トークンモードでは tail を decode すると「この音声の続きとして次に来るべき制御トークン」の logits が末尾に出るので、ACT 判定に追加の forward pass は要りません。</li>
-    <li><code>ACT_IDLE</code> で発話前なら <code>_drop_idle_span</code> が <code>_turn_start</code> まで巻き戻し、直近 12 フレーム（480ms）だけ残して span を開き直します。発話の立ち上がりを切り落とさないためです。</li>
-    <li>発話を検出した span（<code>speech_seen_in_span</code>）はこの巻き戻しに到達しない構造で保護されます（P0-4）。発話後の無音は 10 tick（約 2.4 秒）で fallback SPEAK です。</li>
-  </ul>
-
-  <h3>履歴との同期：LCP 再利用</h3>
-  <p><code>history</code>（<code>HistoryTurn</code> の列）が「あるべき姿」、<code>_kv_tokens</code> が「実際にある姿」です。ターンを開くたびに <code>_sync_history_prefix</code> が走り、目標 prefix との<b>最長共通接頭辞（LCP）</b>を取って分岐点まで rollback、残りだけを decode します。毎ターン全履歴を decode し直すと音声の再エンコードが高いので、変わっていない先頭は KV に残します。</p>
-  <ul class="pl">
-    <li>音声ターンは <code>("audio", span_id, idx)</code> タプルの完全一致で照合します。同じ span_id・idx のフレームだけが一致し、1 フレームでも違えばそこで rollback します。</li>
-    <li>履歴の音声は <code>_history_audio</code> が PCM フレーム本体を保持し、sync 時に <code>open_audio_span([BOA_ID])</code> → <code>_push_frames</code> → <code>close_audio_span(())</code> で再エンコードして積み直します。</li>
-    <li>ASR テキストが確定（<code>replace_last_user_audio_with_asr</code>）するとそのターンは音声ではなくテキスト表現に変わるため、LCP がそこで切れて以降をテキストで再 decode します。KV が痩せる代わりに再 decode コストがかかります。</li>
-    <li>system prompt に memory 要約が入ると system 部が変わるので、次回 sync で履歴全体が再 decode されます。</li>
-  </ul>
-
-  <h3>rollback が走る全シナリオ</h3>
-  <div class="tw"><table>
-    <tr><th>場面</th><th>巻き戻し先</th><th>復帰のしかた</th></tr>
-    <tr><td>probe tail（制御トークンモード・毎 tick）</td><td><code>_audio_pos</code></td><td><code>in_audio_span</code> と <code>audio_span_tokens</code> を保存値へ戻し、音声は残る</td></tr>
-    <tr><td>無音 span（発話前 IDLE）</td><td><code>_turn_start</code></td><td>直近 480ms を残して span を開き直す</td></tr>
-    <tr><td>P0-3 生成中割込</td><td><code>gen_pos</code></td><td>一時 EVT_PLAYING span を消去。probe state も退避復帰し、生成 logits は事前にキャッシュして再利用</td></tr>
-    <tr><td>相槌生成</td><td><code>saved_pos</code></td><td>ヒント tail＋最大 24 token を消去し、<code>in_audio_span</code>・<code>_audio_pos</code>・<code>audio_span_tokens</code> を復元</td></tr>
-    <tr><td>テキストターン / judge / memory 要約</td><td><code>_rollback(0)</code> または <code>engine.reset()</code></td><td><code>_LiveState</code> に live span を退避→<code>_sync_history_prefix</code>＋<code>_open_new_turn</code>＋<code>_push_frames</code> で PCM から再構築</td></tr>
-    <tr><td>履歴 trim</td><td>（rollback ではなく履歴削除）</td><td><code>cur_pos &gt; 6400</code> で最古ターンから削除し <code>4800</code> まで一括→resync は 1 回だけ</td></tr>
-    <tr><td>enter_playing</td><td>fast path あり</td><td>制御トークンモードで KV 末尾が <code>TURN_END</code> なら履歴 resync を skip し <code>nl_ids</code> だけ decode</td></tr>
-  </table></div>
-
-  <h3>コストを抑える細工</h3>
-  <ul class="pl">
-    <li><b>無音 span の巻き戻しで prefix を残す</b>：probe ありの場合、<code>prefix_in_kv=True</code> で open prefix（<code>&lt;|turn&gt;user\n&lt;EVT&gt;\n&lt;|audio&gt;</code>）を KV に残したまま <code>open_ids</code> 分だけ戻します。音声 batch の間にテキスト batch を挟むと llama.cpp がグラフを再構築する（1 回約 19ms）ため、無変化の prefix を decode し直すと idle tick ごとに再構築が 2 回走ります。</li>
-    <li><b>隠れ状態回収の batch 形状を一定に</b>：<code>compute_embeddings=True</code> の decode は step を <code>STEP_FRAMES</code> に丸めます。batch 形状が変わるたびにグラフ再構築＋各位置に約 1MiB の logits が出るのを防ぐためです。<code>compute_last_logits</code> が来たら <code>_embeddings_auto</code> で自動 OFF になります。</li>
-    <li><b>trim のヒステリシス</b>：<code>ctx_soft_limit=6400</code> を超えたら <code>ctx_trim_target=4800</code> まで一気に落とします。1 ターンずつ落とすと毎ターン resync の再 decode が走るためです。</li>
-    <li><b>P0-3 の logits 退避</b>：speculative probe の前に <code>get_last_logits()</code> をキャッシュします。<code>llama_memory_seq_rm</code> は KV を消すだけで最後の forward 結果は残るため、巻き戻し後の「最後の logits」は probe span のものに化けます。生成継続時はキャッシュした logits から sampling を続けます。</li>
-  </ul>
-
-  <h3>履歴と KV の役割分担</h3>
-  <ul class="pl">
-    <li>KV 内の生音声は直近 <b>3 ターン</b>まで（<code>max_audio_history_turns=3</code>、CLI 既定）。超過分は <code>_record_evicted_turn</code> で退避し、無音時に memory 要約→system 注入へ回します。生音声を残しすぎると context を食うだけでなく、過去返答のコピーが増えることが v091 までの実験で確認されています（cap=3 でループ 0）。</li>
-    <li><code>_cached_audio</code> が PCM フレーム本体を <code>id(turn)</code> キーで保持します。<code>note_asr_text</code> は表示・memory 用のメモだけを更新して KV の音声は維持し、<code>replace_last_user_audio_with_asr</code> は <code>user_text</code> を入れて次回 sync でそのターンをテキスト化します。</li>
-    <li>escape / 繰り返し判定の返答は <code>_commit_turn</code> せず quarantine します。KV にも履歴にも残さないことで、次の返答がそれを真似るのを防ぎます。</li>
-    <li><code>ListeningGuard.max_listen_seconds=45</code> が開きっぱなしの span の上限です。25 tokens/s で伸び続ける音声 span が <code>n_ctx</code> を食い尽くさないための、session の外側の蓋です。</li>
-  </ul>
-  <p class="src">出典：<code>llama_engine.py</code>、<code>session.py</code>（<code>_rollback</code> / <code>_sync_history_prefix</code> / <code>_drop_idle_span</code> / <code>_run_in_gen_playing_probe</code> / <code>generate_live_backchannel</code> / <code>update_memory_summary</code>）、<code>protocol.py</code>、<code>memory.py</code>、<code>server.py ListeningGuard</code>。</p>
-</section>
-
-<!-- 6 -->
-<section id="latency">
-  <p class="no">06</p>
-  <h2>低遅延応答：TTFA を分解して削る</h2>
-  <p class="lead">v0.9.3 の中心的な変更です。TTFA（time to first audio）は「相手の声が止まってから、最初の返答音声が聞こえるまで」。v0.9.3 はこれを 5 つの足し算として計測し、それぞれ別の手段で削りました。</p>
-  <div class="formula">true_ttfa = eos_ms + llm_c0_ms + tts0_ms + wav_lead_ms + output_block_ms(10)</div>
-  <div class="tw"><table>
-    <tr><th>項</th><th>意味</th><th>中央値（制御 10 ターン）</th></tr>
-    <tr><td><code>eos_ms</code></td><td>ユーザー音声終了から <code>ACT_SPEAK</code> / reply.start まで。負値は話終了より前に踏み込んだこと</td><td class="n">64.3 ms（min -393.1）</td></tr>
-    <tr><td><code>llm_c0_ms</code></td><td>reply.start から最初の句イベント clause0 まで。句が短いほど速い</td><td class="n">155.7 ms</td></tr>
-    <tr><td><code>tts0_ms</code></td><td>クライアントが clause0 を <code>/v1/tts</code> へ投げて WAV を受け取るまで。cache hit なら合成待ちでなく取得待ち</td><td class="n">108.3 ms</td></tr>
-    <tr><td><code>wav_lead_ms</code></td><td>受け取った WAV の先頭に残っていた無音。RMS 閾値で検出し、10ms 量子化</td><td class="n">20 ms</td></tr>
-    <tr><td><code>output_block_ms</code></td><td>クライアント再生スケジューリングの固定見積り。実測ではなく +10ms の仮定</td><td class="n">10 ms</td></tr>
-  </table></div>
-  <p><b>中央値どうしは足しません。</b>各項の中央値を足すと 358.3ms ですが、True TTFA の中央値は 411.4ms です。中央値は別々のターンから来ることがあるためです。正しい読み方は「各ターンで足してから分布を見る」です。</p>
-
-  <figure><div class="fx">
-  <svg viewBox="0 0 780 265" role="img" aria-label="TTFA の分解模式図">
-    <line class="axis" x1="40" x2="740" y1="202" y2="202"/>
-    <text class="t" x="40" y="24">相手の発話終了 → 返答音声の先頭（模式）</text>
-    <rect class="box fz" x="40" y="58" width="80" height="64" rx="7"/><text class="m" x="50" y="82">eos</text><text class="t" x="50" y="103">64ms</text>
-    <rect class="box" x="120" y="58" width="155" height="64" rx="7"/><text class="m" x="130" y="82">llm_c0</text><text class="t" x="130" y="103">156ms</text>
-    <rect class="box fz" x="275" y="58" width="110" height="64" rx="7"/><text class="m" x="285" y="82">tts0</text><text class="t" x="285" y="103">108ms</text>
-    <rect class="box" x="385" y="58" width="42" height="64" rx="7"/><text class="m" x="389" y="82">lead</text><text class="t" x="389" y="103">20</text>
-    <rect class="box fz" x="427" y="58" width="25" height="64" rx="7"/><text class="m" x="427" y="82">+10</text>
-    <path class="ac" d="M40 142H452"/><text class="m" x="185" y="164">TTFA 中央値 411.4ms（図の棒は部品中央値なので長さは模式）</text>
-    <text class="m" x="40" y="230">0ms</text><text class="m" x="706" y="230">+700ms</text>
-    <line class="axis" x1="40" x2="40" y1="196" y2="206"/><line class="axis" x1="740" x2="740" y1="196" y2="206"/>
-    <text class="m" x="500" y="82">同時進行：</text>
-    <text class="m" x="500" y="102">llm_c0 の間にサーバが第 1 句を先行合成</text>
-    <text class="m" x="500" y="122">cache hit なら合成済み/進行中 Future に乗る</text>
-  </svg></div>
-  <figcaption>模式。実際の llm_c0 / tts0 は生成文の長さと GPU 混雑で変わります。負の eos は「応答が速い」というより「相手の語尾を踏んだ可能性」として扱います。</figcaption>
-  </figure>
-
-  <h3>削った場所 1：句を待たずに流す</h3>
-  <p>返答は完成を待たず、token ごとに <code>reply.delta</code> として流れます。サーバの <code>SentenceCutter</code> は <code>。！？!?</code> と改行を文末とし、第 1 句だけはさらに、タグを除いた表示文字が 4 文字以上そろった後の日本語の読点 <code>、</code> でも早く切ります。v0.9.3 初期にあった「自然な文節っぽい語で切る」処理、例えば <code>唐揚げ</code> を <code>から</code>＋<code>揚げ</code> に割る挙動は、単語を破壊するため 11adc89 で削除されました。</p>
-  <ul class="pl">
-    <li>句の始めにタグだけが来ても、それは表示文字数に数えません。タグの途中で音声化しないよう、クライアント側もタグ安全な切り出しをします。</li>
-    <li>読点も文末記号も来ない返答では、第 1 句は文末まで伸びます。これは「文節解析」をしているのではなく、あくまで punctuation-driven だからです。TTFA はモデルの句読点の打ち方に強く依存します。</li>
-    <li>内部生成ループにも 18/30 文字の clause buffer がありますが、ストリーミング経路でクライアントへ出る境界は server 側 <code>SentenceCutter</code> が決めます。2 つの分割器が併存している点は保守上の注意です。</li>
-    <li>motion タグだけの断片は clause として送らず、motions を次の句へ繰り越します（<code>_prepare_clause</code>）。したがって prefetch が「発話可能な最初の句」を選ぶ条件は、emit 前に落ちる形で守られます。</li>
-  </ul>
-
-  <h3>返答をどうサンプリングするか</h3>
-  <div class="tw"><table>
-    <tr><th>項目</th><th class="n">値</th><th>意味</th></tr>
-    <tr><td>temperature / top_p</td><td class="n">0.7 / 0.9</td><td>完全な貪欲ではなく nucleus sampling。会話の硬さを残しつつ暴走を抑える</td></tr>
-    <tr><td>repeat_penalty / repeat_last_n</td><td class="n">1.15 / 64</td><td>直近 64 token と、cross_turn 有効時は KV 末尾のテキスト（主に前回返答、音声トークンは除く）も窓に入れて同語反復を下げる</td></tr>
-    <tr><td>presence_penalty</td><td class="n">0.0</td><td>v0.9.3 の serving 既定では未使用。CLI でだけ変更可能</td></tr>
-    <tr><td>max_voice_tokens</td><td class="n">128</td><td>1 返答の上限。EOG/TURN_END が来なければ <code>stopped_reason="max_tokens"</code></td></tr>
-    <tr><td>forbidden ids</td><td class="n">制御・特殊・placeholder</td><td>BOS・channel/turn 開始・audio 境界や ◯○● を生成禁止にする。EOS/TURN_END は禁止ではなく終了条件</td></tr>
-    <tr><td>高速化</td><td class="n">top 4096 のみ sort</td><td>全語彙 262k を毎 token sort すると約 28ms/token かかるため、nucleus が候補内に収まる時だけ部分 sort する</td></tr>
-    <tr><td>loop guard</td><td class="n">token n-gram / 文反復</td><td>末尾 4〜24 token の同一 n-gram が 3 連続、または 5 文字以上の文が 2 連続・計 3 回で <code>stopped_reason="loop"</code> にして打ち切る</td></tr>
-  </table></div>
-  <p class="src">出典：<code>session.py SessionConfig</code> / <code>_generate_tokens_loop</code> / <code>_sample_reply_token</code>、<code>protocol.py apply_repetition_penalty</code> / <code>sample_next_token</code> / <code>has_*_loop</code>。</p>
-
-  <h3>削った場所 2：第 1 句の TTS を裏で先に作る</h3>
-  <p>サーバは返答生成中に <code>SentenceCutter</code> が最初の発話可能な句を確定した時点で、同じ文言を自分の <code>TtsPipeline</code> へ先行投入します。クライアントへ clause を送る直前にも同じ文言で保険の prefetch を呼び、クライアントがその後 <code>/v1/tts</code> に投げたとき、cache または進行中 Future を共有できます。</p>
-  <div class="tw"><table>
-    <tr><th>要素</th><th>実装</th><th>狙い / 制約</th></tr>
-    <tr><td>cache key</td><td><code>(text, instructions, speed, steps)</code></td><td>text / instructions / speed は一致必須。steps は key に入るが、first clause では同じ text・instructions・speed の inflight/cache を steps 跨ぎで再利用する fallback がある。speed 1.00 と 1.05 は別物</td></tr>
-    <tr><td>TTL</td><td class="n">30 秒</td><td>返答直後の一度きりの利用を想定。古い音声を長く保持しない</td></tr>
-    <tr><td>prefetch 条件</td><td>生成中に最初に確定した発話可能句、または emit 時の <code>index == 0</code></td><td>motion-only 片は <code>_prepare_clause</code> で落ちる。第 2 句以降は先走りすぎない</td></tr>
-    <tr><td>prefetch speed</td><td><code>runtime.tts_default_speed</code>（最終 CLI 既定 1.0）</td><td>クライアントが実際に使う speed をサーバは知らない。ここが後述の不一致になる</td></tr>
-    <tr><td>first-clause steps</td><td>最終 CLI 既定 4</td><td>2 step は 17ms 程度しか速くならないのに硬い語（例「解析学」）で発音が崩れたため 4 に戻した</td></tr>
-    <tr><td>cache 記録</td><td><code>/v1/tts</code> のイベントに <code>cache_hit</code></td><td>検証と実ログで hit 率を観測できる</td></tr>
-  </table></div>
-
-  <h3>削った場所 3：GPU を奪い合わせない</h3>
-  <p>同じ GPU で LLM と TTS が走ります。第 1 句の TTS 合成中、LLM 生成ループは token ごとに <code>on_first_clause_wait()</code> を呼び、最大 <code>gpu_yield_max_ms=160ms</code> だけ待って TTS を優先します。厳密なリアルタイム排他制御ではなく、協調的な「少し道を譲る」仕組みです。LLM を止めすぎると llm_c0 が悪化し、止めないと tts0 が悪化するので、値はトレードオフです。</p>
-  <ul class="pl">
-    <li>TTS 側が完了・失敗・timeout すれば gate は開きます。timeout でも永遠に LLM が止まらないことを単体テストで確認しています。</li>
-    <li>これは第 1 句だけの優先です。会話全体を TTS 優先にすると、返答生成そのものが遅れます。</li>
-  </ul>
-
-  <h3>削った場所 4：WAV の無音を測って切る</h3>
-  <p>TTS は合成モデルの都合で前後に無音を載せます。<code>trim_wav_silence</code> は 10ms 窓の RMS が -45dBFS を超える区間を音声とみなし、必要な息・自然な間を残しながら切ります。最終サーバ設定は次の通りです。</p>
-  <div class="tw"><table>
-    <tr><th>項目</th><th class="n">値</th><th>意味</th></tr>
-    <tr><td>pre_roll</td><td class="n">20 ms</td><td>先頭の息継ぎ・立ち上がりを残す最小量</td></tr>
-    <tr><td>comma post_roll</td><td class="n">100 ms</td><td>句内の読点後。fade-out 10ms を含めると句間は約 120ms</td></tr>
-    <tr><td>sentence-end post_roll</td><td class="n">210 ms</td><td>文末後。fade-out 込みで約 230ms。Helium QA の「詰まりすぎ」指摘への修正</td></tr>
-    <tr><td>threshold</td><td class="n">-45 dBFS</td><td>10ms RMS 窓がこれ以上なら音声区間に含める</td></tr>
-    <tr><td>検出窓 / 解像度</td><td class="n">10 ms / 5 ms</td><td>RMS を 10ms 窓で測り、5ms 刻みで位置を更新する</td></tr>
-    <tr><td>fade-in / fade-out</td><td class="n">4 ms / 10 ms</td><td>切り口のクリック音を防ぐ。語尾に終端記号がなければ単一の「。」を足し、常に fade-out する</td></tr>
-    <tr><td>headroom</td><td class="n">-0.7 dBFS</td><td>語尾のクリップを防ぐため全体をわずかに下げる</td></tr>
-  </table></div>
-  <p>計画上は <code>15/55ms</code> と書かれた時期がありますが、現在の配線は <code>20/100/210ms</code> です。trim のコンストラクタ既定値と <code>create_app</code> の本番配線も一部ずれているため、クラス定義の「デフォルト」だけを見ず、実際の組み立てと起動引数まで見る必要があります。</p>
-
-  <h3>低遅延化の経緯と測定条件</h3>
-  <div class="tw"><table>
-    <tr><th>時点 / artifact</th><th class="n">TTFA 中央値</th><th class="n">sub-1000</th><th>注意</th></tr>
-    <tr><td>v0.9.3 初期統合（e8c3620 報告）</td><td class="n">779 ms</td><td class="n">9/10</td><td>最初の低遅延統合。詳細条件は commit message</td></tr>
-    <tr><td>機械的 hold / SPEAK 負バイアス除去後（e390af4）</td><td class="n">674 ms</td><td class="n">10/10</td><td>240ms 保留を外した効果。誤発火は P0-3 前提</td></tr>
-    <tr><td>memory 主語修正直後（report_memory_subjectfix_run1）</td><td class="n">592.5 ms</td><td class="n">10/10</td><td>並行 tags/probe 変更前。memory latency 1.1〜1.9s は critical path 外</td></tr>
-    <tr><td>tags/probe 統合 rerun（worker report）</td><td class="n">779.3 ms</td><td class="n">8/10</td><td>第 1 句が 56〜67 文字へ伸び llm_c0 悪化。因果確定の ablation なし</td></tr>
-    <tr><td>verify_v093/report.json（19:35）</td><td class="n"><b>411.4 ms</b></td><td class="n">10/10</td><td>cache hit 10/10。ただし 11adc89（20:21）と 2c31abe（20:27）より前</td></tr>
-    <tr><td>helium_qa/qa_meta.json（20:23）</td><td class="n">483.0 ms</td><td class="n">7/7</td><td>独立 7 ターン音質 QA の timings。cache_hit 情報なし</td></tr>
-    <tr><td>実 <code>/talk</code> ログ（22:21、最終修正後）</td><td class="n">719 ms</td><td class="n">15/21</td><td>client metric。cache hit 0/46、cold start や yield 後再生成を含む実使用</td></tr>
-  </table></div>
-  <p>この表は単純な改善曲線ではありません。測定 harness、ターン数、句の長さ、cache hit、コード revision がすべて違います。特に 411.4ms は「prefetch が設計どおり hit した制御条件」の数字であって、現行 <code>/talk</code> で常に出る数字ではありません。</p>
-  <p class="src">出典：<code>tts_pipeline.py</code>、<code>server.py</code>、<code>verify_v093/report*.json</code>、<code>worker_task_report.md</code>、<code>helium_qa/qa_meta.json</code>、<code>talk_logs/20261221_222150/events.jsonl</code>。</p>
-</section>
-
-<!-- 7 -->
 <section id="barge">
-  <p class="no">07</p>
-  <h2>生成中・再生中の割り込み</h2>
-  <p class="lead">低遅延化で ACT_SPEAK を速くすると、今度は「相手がまだ話しているのに返事を始める」リスクが増えます。v0.9.3 はそれを機械的に遅らせるのではなく、<b>始めてしまった後でも止められる</b>方向で解きます。これが P0-3 です。</p>
+  <p class="no">05</p>
+  <h2>割り込み：返答を生成しながら、相手の声を聞き直す（P0-3）</h2>
+  <p>低遅延化で <code>ACT_SPEAK</code> を早めると、第 1 章の Turn 1（<code>eos = -393.1ms</code>）のように語尾を踏むケースが起きます。v0.9.3 は「遅くして安全を取る」のではなく、<b>始めてしまった後でも、相手の声が来たら数トークン単位で即座に引き返せる</b>方向で解きます。ここでも第 3 章の「KV は末尾カットで bit 単位に戻る」性質が土台になります。</p>
 
-  <h3>P0-3：生成しながら、相手の声を聞き直す</h3>
   <ol class="chain">
-    <li><b>生成中も音声を捨てない</b>返答生成中に届いた PCM を <code>_playing_frames</code> へ保持する。</li>
-    <li><b>4 token ごと、または句確定時に検査</b><code>in_gen_probe_token_interval=4</code>。句が確定したタイミングでも割り込み判定する。CLI 既定の <code>in_gen_silence_skip</code> では、全部無音と判定した PCM は probe を省く。</li>
-    <li><b>一時的な EVT_PLAYING span</b>生成中に溜まった入力 PCM を仮想 span として Gemma に通し、playing probe に掛ける。この経路では AI の TTS 音声自体は入力に戻さない。</li>
-    <li><b>必ず rollback</b>生成継続なら KV を検査前へ巻き戻す。probe state も退避復帰し、副作用を残さない。</li>
-    <li><b>YIELD なら生成中止</b>クライアントへ <code>yield</code> を送り、spokenPrefix に基づき聞こえた分だけ履歴へ残す。</li>
-    <li><b>割込音声を次へ</b>onset 直前 480ms の pre-roll を付けて carryover し、次の LISTENING / ACT_SPEAK へ接続する。</li>
+    <li><b>生成中も音声を捨てない</b>届いた入力 PCM を <code>_playing_frames</code> へ溜め続ける。</li>
+    <li><b>4 token ごと・句確定時に検査</b><code>in_gen_probe_token_interval=4</code>。無音と判定された PCM は <code>in_gen_silence_skip</code> で省略。</li>
+    <li><b>一時的な EVT_PLAYING span</b>溜まった PCM を仮想 span として Gemma に通し、<code>playing</code> probe に掛ける（AI 自身の TTS 音声は戻さない）。</li>
+    <li><b>必ず巻き戻す</b>継続なら KV と probe 状態を検査前へ完全復元し、副作用を残さない。</li>
+    <li><b>YIELD なら即中止</b><code>yield(reason="in_gen_barge_in")</code> を送り、<code>spokenPrefix</code>（直前のタグ境界へ丸めた実際に聞こえた範囲）だけを履歴へ残す。</li>
+    <li><b>割込音声を持ち越し</b>onset 直前 480ms の pre-roll を付けて carryover し、次の LISTENING / ACT_SPEAK へそのまま接続する。</li>
   </ol>
-  <p>クライアントは再生位置をサンプル時刻から計算し、<code>spokenPrefix</code> を返します。タグの途中で切ると未発話タグが履歴へ混入するため、直前のタグ境界へ丸めます。ブラウザ UI は最終 post-roll の 80ms 前に listening 表示へ戻り、次の発話を視覚的に受け付けます。</p>
 
-  <h3>実 GPU 検証（3/3 PASS）</h3>
+  <figure class="wg" id="wg-barge">
+    <div class="ctl">
+      <span class="seg" id="bg-mode"><button type="button" data-m="cont" class="on">割込なし（継続）</button><button type="button" data-m="yield">割込あり（YIELD）</button></span>
+      <label>経過 <input type="range" id="bg-t" min="0" max="100" step="1" value="65"><output id="bg-tv">65%</output></label>
+    </div>
+    <svg id="bg-svg" viewBox="0 0 700 185" width="100%"></svg>
+    <div class="rd" id="bg-read"></div>
+    <p class="note">返答生成中に 4 token ごとへ挟まる仮想 <code>EVT_PLAYING</code> プローブの模式図。継続モードでは毎回 KV が末尾カットで戻り、割込モードでは YIELD 確定と同時に生成を打ち切って 480ms pre-roll 付きで次のターンへ渡します。</p>
+  </figure>
+
+  <h3>実 GPU 検証（3/3 PASS）とその読み方</h3>
   <div class="tw"><table>
-    <tr><th>試行</th><th class="n">割込 onset→yield</th><th class="n">yield 前の音声</th><th class="n">followup ACT_SPEAK</th><th>spokenPrefix</th></tr>
+    <tr><th>試行</th><th class="n">割込 onset → yield</th><th class="n">yield 前の音声</th><th class="n">followup ACT_SPEAK</th><th>spokenPrefix</th></tr>
     <tr><td>1</td><td class="n">824.1 ms</td><td class="n">650.9 ms</td><td class="n">+104.2 ms</td><td>ご学友</td></tr>
     <tr><td>2</td><td class="n">749.6 ms</td><td class="n">700.7 ms</td><td class="n">+112.6 ms</td><td>ご学友</td></tr>
     <tr><td>3</td><td class="n">777.2 ms</td><td class="n">625.6 ms</td><td class="n">+105.1 ms</td><td>ご学友</td></tr>
   </table></div>
   <ul class="pl">
-    <li>割込開始は reply.start 後 184.2〜188.4ms。要求範囲 100〜250ms 内。</li>
-    <li>3/3 で <code>yield(reason="in_gen_barge_in")</code>。delta count は 28/36/36 token で、今回はすべて 4 の倍数境界（実装は句確定時にも検査するため、常に 4 の倍数とは限らない）。</li>
-    <li>3/3 で <code>spoken_prefix_has_incomplete_tag=false</code>。追加音声を再送せず、carryover から「正解です。…」など割込内容への応答を得た。</li>
-    <li>最初の ACT_SPEAK 自体は first voice end から 1756.5〜1759.9ms 後でした。この artifact は生成中割込の検証であり、sub-second TTFA の証拠として読んではいけません。</li>
-    <li>worker 中間報告には yield after onset 764.0〜898.9ms の値があるが、最終 <code>verify_v093_barge_in/report.json</code> は上表。シナリオ改訂や実行差をまたぐため、表は artifact 名付きで読む。</li>
-    <li>古い曖昧な割込文（「ごめん、待って。…」）では 1 回 1440.1ms、別の 1 回は audible prefix 空。明示的な「待って、固有値は…」では 3/3。発話内容に依存する。</li>
+    <li>割込開始は <code>reply.start</code> 後 184.2〜188.4ms。3/3 で <code>spoken_prefix_has_incomplete_tag=false</code>、再送なしで carryover から割込内容への応答（例：「正解です。…」）を得ました。</li>
+    <li>delta count は 28 / 36 / 36 token で今回はすべて 4 の倍数境界（句確定時にも検査するため常に 4 の倍数とは限りません）。</li>
+    <li><b>読んでよい範囲</b>：この実行では最初の <code>ACT_SPEAK</code> 自体が first voice end から 1756.5〜1759.9ms 後です。生成中割込の証拠であり、sub-second TTFA の証拠ではありません。また曖昧な割込文（「ごめん、待って。…」）では 1 回 1440.1ms・別の 1 回は audible prefix 空となっており、内容に依存します。</li>
+    <li>ブラウザ UI は最終 post-roll の 80ms 前に listening 表示へ戻り、次の発話を受け付けます。</li>
   </ul>
+  <p>ここまでで「自分の番を始めて返事をする」と「奪われたら止まる」は揃いました。しかし自然な会話では、相手が長く話している最中に<b>奪わずに短い反応だけを返す</b>動きが必要です。次章はこの相槌を掘ります。</p>
   <p class="src">出典：<code>session.py</code>（<code>_run_in_gen_playing_probe</code>）、<code>verify_v093_barge_in/report.json</code>、<code>worker_task_report.md</code>、<code>talk_ui.html</code>。</p>
 </section>
 
-<!-- 8 -->
-<section id="memory">
-  <p class="no">08</p>
-  <h2>3 ターンの生音声と、その先のメモ</h2>
-  <p class="lead">Gemma の KV に音声履歴を全部残すと、context を食うだけでなく、自分の過去返答を真似し始めます。v0.9.3 は生音声を直近 <b>3 ターン</b>に絞り、押し出された古いターンを「ご学友 / トウフ」の主語つき箇条書きへ圧縮します。</p>
-
-  <h3>なぜ生音声は 3 ターンで切るのか</h3>
-  <ul class="pl">
-    <li>音声は 1 秒 25 tokens。10 秒の発話でも 250 tokens で、テキストよりずっと高価です。</li>
-    <li>v091 までの実験では、過去返答を音声履歴に長く残すほど、同じ返答のコピーが増えました。cap=3 で 318 測定 run のループは 0 になったと記録されています。</li>
-    <li>では音声を文字起こしして貼ればよいかというと、そうではありません。音声履歴の横に ASR テキスト履歴を置くと、モデルが生音声ではなく文字だけを根拠に答えるようになったため、<b>混在させない</b>設計です。</li>
-    <li>そこで、KV 内では「生音声の近因性」を保ち、古い内容だけを別形式の要約メモにします。</li>
-  </ul>
-
-  <figure><div class="fx">
-  <svg viewBox="0 0 760 250" role="img" aria-label="memory パイプラインの模式図">
-    <defs><marker id="a7" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--i60)"/></marker></defs>
-    <rect class="box fz" x="0" y="35" width="160" height="72" rx="8"/><text class="t" x="12" y="58">生音声履歴</text><text class="m" x="12" y="76">直近 3 ターンまで</text><text class="m" x="12" y="94">KV 内で音のまま</text>
-    <rect class="box" x="220" y="35" width="160" height="72" rx="8"/><text class="t" x="232" y="58">4 ターン目</text><text class="m" x="232" y="76">evicted turn へ</text><text class="m" x="232" y="94">ASR 文字を利用</text>
-    <rect class="box" x="440" y="35" width="140" height="72" rx="8"/><text class="t" x="452" y="58">静かな隙間</text><text class="m" x="452" y="76">ACT_IDLE</text><text class="m" x="452" y="94">quiet_run ≥ 2 tick</text>
-    <rect class="box fz" x="630" y="35" width="130" height="72" rx="8"/><text class="t" x="642" y="58">Gemma で要約</text><text class="m" x="642" y="76">temp 0.0・貪欲</text><text class="m" x="642" y="94">4 token ごと中断監視</text>
-    <path class="ln" d="M160 71H220" marker-end="url(#a7)"/><path class="ln" d="M380 71H440" marker-end="url(#a7)"/><path class="ln" d="M580 71H630" marker-end="url(#a7)"/>
-    <rect class="box" x="220" y="160" width="320" height="64" rx="8"/><text class="t" x="232" y="183">system prompt の末尾へ注入</text><text class="m" x="232" y="202">[これまでの会話メモ。返答にそのまま読み上げないこと]</text>
-    <path class="ln" d="M695 107V192H540" marker-end="url(#a7)"/>
-  </svg></div>
-  <figcaption>模式。生音声と要約テキストは交互に並べるのではなく、生音声は直近、要約は system 側のメモという役割分離です。</figcaption>
-  </figure>
-
-  <h3>要約はいつ・どう走るか</h3>
-  <div class="tw"><table>
-    <tr><th>条件 / 実装</th><th>正確な内容</th></tr>
-    <tr><td>発火条件</td><td><code>pending_mem &gt; 0</code>、<code>ACT_IDLE</code>、発話未検出、<code>quiet_run &gt;= guard.ticks(2)</code>（通常経路では無音 4 回≒960ms）、active な ASR task がない。返答・再生中は走らない</td></tr>
-    <tr><td>入力</td><td>evicted turn の user 側は Qwen3-ASR 文字、AI 側はタグを除いた実返答。二者を「ご学友が実際に発話」「トウフが実際に発話」に分ける</td></tr>
-    <tr><td>system 指示</td><td>最大 4 行・合計 220 文字以内・各行に主語（ご学友／トウフ）・相手の話を復唱しただけの内容をトウフの記憶にしない・箇条書きだけ</td></tr>
-    <tr><td>生成</td><td><code>temperature=0.0</code>（貪欲）、<code>top_p=1.0</code>、<code>repeat_penalty=1.08</code>、最大 112 token。4 token ごとに音声到来を確認</td></tr>
-    <tr><td>KV の扱い</td><td>現在の会話状態を保存し、KV を一度 0 まで rollback。memory 専用の完全な system/user/model prompt を decode し、終わったら live state を復元する</td></tr>
-    <tr><td>中断</td><td>到着 PCM の RMS が <code>silence_dbfs_min</code>（-48dBFS）以上なら abort。abort 時は要約を採用しない</td></tr>
-    <tr><td>後処理</td><td>fence・前置きを除去し、箇条書きへ正規化。主語のない行は捨てる。最大 4 行</td></tr>
-    <tr><td>注入位置</td><td>system prompt 末尾に <code>[これまでの会話メモ…]</code> ヘッダ付きで足す。直近の声への返事を最優先し、必要なときだけ参照する指示</td></tr>
-  </table></div>
-  <p>ASR 結果は非同期で後から届きます。ターンが先に evict されていても、<code>note_asr_text</code> が evicted queue の中へあとから文字を入れます。ただし ASR 自体の誤認識はそのまま memory に入り得ます。モデル本体は音声を聞いていても、memory だけは文字起こし依存です。</p>
-
-  <h3>制御検証では覚えられたが、完璧ではない</h3>
-  <p>10 ターン検証では Turn 1〜3 に置いた「猫の名前はモカ」「週末に北海道」「解析学の苦戦」を Turn 9/10 で想起しました。最終 memory は例えば次の形です。</p>
-  <pre>- ご学友：大学の解析学と線形代数が難しくて困っている。
-- ご学友：今度の週末に北海道へ旅行に行き、本場の味噌ラーメンを食べたい。
-- ご学友：家でモカという名前の茶トラの猫を飼っている。
-- ご学友：最近寝不足気味で、明日の午後からの講義のため今夜は早めに寝る予定。</pre>
-  <ul class="pl">
-    <li>主語誤り（モカや北海道をトウフの属性にする）は 0 件でした。</li>
-    <li>memory 更新 latency は 1161.6〜1919.0ms。応答 critical path 外とはいえ、KV rollback + 再構築を伴う重い処理です。</li>
-    <li>Turn 10 の要約応答は全事実を列挙せず、圧縮されます。これは 4 行制限ゆえの設計であり、「全部を逐語記憶」ではありません。</li>
-    <li>実 <code>/talk</code> では memory.updated が 2 回出ましたが、最後の総まとめ要求への返答には事実と合わない内容もあり、ユーザーから「ちょっと違う」と評価されています。制御シナリオ成功 ≠ 実運用で正確、です。</li>
-    <li>主語なし bullet を厳密に落とすため、モデルが主語なしで返すと memory が空になります。その場合でも処理済み turn は consume されます。誤記憶より安全側だが、recall を失う edge case です。</li>
-    <li>prompt は 220 文字以内、cleaner の hard cap は 320 文字。食い違いです（残課題に列挙）。</li>
-  </ul>
-  <p class="src">出典：<code>memory.py</code>、<code>session.py update_memory_summary</code>、<code>server.py</code> の発火条件、<code>verify_v093/report.json</code>、実 <code>/talk</code> ログ。</p>
-</section>
-
-<!-- 9 -->
-<section id="audio">
-  <p class="no">09</p>
-  <h2>入力音量・タグ・音声品質</h2>
-  <p class="lead">速さだけでなく、小さい声を聞き取り、出てくる声が破綻しないことが必要です。v0.9.3 では入力側にサーバ共通 AGC、出力側にタグ正規化と音質修正が入りました。</p>
-
-  <h3>サーバ共通入力 AGC</h3>
-  <p><code>StreamingAGC</code> は、小さい音声だけを -24dBFS 付近へ持ち上げ、無音やノイズ床は増幅しません。クライアント側ではなくサーバ側を単一の適用点にしたのは、ブラウザ・Discord・将来の Tofu で処理が二重・三重になるのを防ぐためです。</p>
-  <div class="tw"><table>
-    <tr><th>パラメータ</th><th class="n">値</th><th>意味</th></tr>
-    <tr><td>target_dbfs</td><td class="n">-24 dBFS</td><td>モデルが安定した実測帯</td></tr>
-    <tr><td>min_voice_dbfs</td><td class="n">-66 dBFS</td><td>これ以下は音声とみなさず untouched</td></tr>
-    <tr><td>gain range</td><td class="n">0〜+26 dB</td><td>初期 gain は +12dB。最初の小さい音節を逃さないため</td></tr>
-    <tr><td>attack up / down</td><td class="n">0.35 / 0.70 per frame</td><td>上げは慎重、下げは速め。チャイム等で clipped 音を増やしにくい</td></tr>
-    <tr><td>soft limiter ceiling</td><td class="n">0.92</td><td>大音量の瞬間値を tanh の knee で丸める</td></tr>
-  </table></div>
-  <div class="tw"><table>
-    <tr><th>実録音検証（540〜560 秒、40ms frame）</th><th class="n">入力</th><th class="n">出力</th><th>解釈</th></tr>
-    <tr><td>quiet speech median（86 frames）</td><td class="n">-51.7 dBFS</td><td class="n">-25.9 dBFS</td><td>中央 +25.8dB。69/86 frame が -28〜-20dBFS</td></tr>
-    <tr><td>silence median（332 frames）</td><td class="n">-96.6 dBFS</td><td class="n">-96.6 dBFS</td><td>lifted frames 0。output max -91.3dBFS</td></tr>
-    <tr><td>入力 ≤ -66dBFS</td><td class="n" colspan="2">bit exact（max_abs_diff 0.0）</td><td>ノイズ床を増幅しない</td></tr>
-    <tr><td>区間 peak</td><td class="n" colspan="2">0.3038</td><td>clip なし</td></tr>
-  </table></div>
-  <p>ブラウザ UI では echoCancellation / noiseSuppression / autoGainControl を既定 OFF にし、ブラウザ独自加工とサーバ AGC が競合しないようにしています。Discord bridge の client-side AGC も既定 OFF です。なお <code>verify_v093/input_agc_report.json</code> は v0.9.2 の録音 WAV を 40ms frame ごとオフライン処理したもので、WebSocket・実サーバを通した end-to-end A/B ではありません。</p>
-
-  <h3>タグは「表示」「動作」「声」に分ける</h3>
-  <p>Gemma が返すテキストには、字幕として読む文字以外に、Tofu の体を動かすタグと、TTS の話し方を変えるタグが混ざります。<code>tags.py</code> はその仕分け係です。</p>
-  <div class="tw"><table>
-    <tr><th>種類</th><th>例</th><th>処理</th></tr>
-    <tr><td>motion</td><td><code>[motion:nod]</code></td><td>字幕・TTS 文言から外し、アバター動作リストへ。話し方が決まる motion は末尾から探して TTS instructions に写す</td></tr>
-    <tr><td>skip</td><td><code>[skip]</code></td><td>発話しない合図。クライアントは音声化を始めない</td></tr>
-    <tr><td>voice tag</td><td><code>[cheerful]</code>、<code>[pause]</code></td><td>Irodori には残し、字幕からは除く。<code>&lt;quick gasp&gt;</code> のような angle bracket 記法は <code>[quick gasp]</code> へ正規化</td></tr>
-    <tr><td>scoped voice</td><td><code>&lt;soft&gt;…&lt;/soft&gt;</code></td><td>slow/fast/soft/whisper/emphasis/forceful/stress。文またぎでは ScopeCarrier が開閉を引き継ぐ</td></tr>
-    <tr><td>読み替え</td><td>トウフ・とうふ → 当譜、調咲 → しらさき</td><td>TTS 文言だけに適用。字幕表記は変えない</td></tr>
-  </table></div>
-  <ul class="pl">
-    <li>motion の正準名には Tofu 側由来の綴りミスが残っています。<code>qestion</code>、<code>suprised</code> が正準で、<code>question</code>・<code>surprised</code> は alias です。実ログでも Gemma は <code>[motion:qestion]</code> を出しました。</li>
-    <li>prompt は「最初の 1 文字目から日本語の話し言葉」「冒頭にタグを置かない」「motion と voice 合わせて 0〜1 個」を要求します。実際に違反した場合も、tag parser が落とすか位置を遅らせます。</li>
-    <li>文中の短い省略記号は最初の 1 箇所だけ <code>[pause]</code> へ変換します。絵文字は TTS 文言から除去します。</li>
-    <li>motion に応じて instructions を選びます。例：nod →「納得して落ち着いたトーンで話す」、think →「考え込みながら少しゆっくり話す」。笑い・ため息・焦りの語はテキスト cue からも推定します。</li>
-  </ul>
-
-  <h3>Helium QA で見つかった音質問題と修正</h3>
-  <p>Gemini Helium（High）による独立音声監査で、2 件の問題が指摘されました。2c31abe はその修正です。</p>
-  <div class="tw"><table>
-    <tr><th>指摘</th><th>原因</th><th>修正</th><th>確認値</th></tr>
-    <tr><td>語尾が硬く切れる</td><td>speed 1.05 と、終端記号がない文で fade-out が掛からないこと</td><td>既定 speed 1.0。終端記号がなければ単一の「。」を合成前に付け、常に 10ms fade-out と -0.7dBFS headroom</td><td>tail10 RMS 0.1151 → 0.0005（速度コストなし）</td></tr>
-    <tr><td>読点後の間が詰まる</td><td>post-roll が短すぎた</td><td>comma 100ms / sentence end 210ms。fade を含む感覚上の間は約 120/230ms</td><td>自然な間を犠牲にしすぎない値へ</td></tr>
-    <tr><td>硬い語の滑舌</td><td>first clause steps=2</td><td>4 steps へ。2 steps の 17ms 程度の短縮と引き換えに「解析学」などが崩れるため</td><td>品質優先</td></tr>
-  </table></div>
-  <p>Helium QA 音声は <code>v093/work/helium_qa/</code> に残っています。7 ターンの TTFA 中央値 483.0ms という数字はこの QA の <code>qa_meta.json</code> からで、音質評価と低遅延評価が同じ実行だったことを意味します。ただし cache_hit は記録されていません。</p>
-  <p class="src">出典：<code>audio_dsp.py</code>、<code>tags.py</code>、<code>tts_pipeline.py</code>、commit 2c31abe、<code>helium_qa/qa_meta.json</code>。</p>
-</section>
-
-<!-- 10 -->
+<!-- 6 -->
 <section id="bc">
-  <p class="no">10</p>
-  <h2>相槌：いつ入れ、何を言うか</h2>
-  <p class="lead">ここは v0.9.2 の機構をそのまま継承します。「いつ」は小さな GRU が、「何を」は Gemma 自身が決めます。<b>固定フレーズも、字数制限も、タイマーもありません。</b>ただし以下の評価値は v0.9.2 校正時のもので、v0.9.3 の 120ms peek / bias 変更後に再測定した値ではありません。</p>
+  <p class="no">06</p>
+  <h2>相槌：聞いている最中の KV を「借りて返す」</h2>
+  <p>相槌は v0.9.2 の機構をそのまま継承します。「いつ入れるか」は Option C の <code>backchannel</code> ヘッドが、「何を言うか」は Gemma 自身が、固定フレーズ・字数制限・タイマーなしで決めます。ただし以下に示す評価値はすべて <b>v0.9.2 校正時の実測</b>で、v0.9.3 の 120ms peek / bias 変更後には再測定していません。</p>
 
-  <h3>いつ：確率がしきい値を超えた瞬間だけ</h3>
-  <p>相槌ヘッドは tick ごとに「いま相槌を入れてよい間か」の確率を出します。発火には確率だけでなく、listening 判定が <code>ACT_LISTEN</code> で発話検出済み（<code>speech_seen</code>）であることも必要です。<b>0.90 以上</b>の tick で発火し、確率が <b>0.40 を下回るまで</b>は再発火しません（立ち上がりエッジのみ）。</p>
+  <h3>いつ：ヒステリシス（0.90 発火 / 0.40 再武装）</h3>
+  <p>発火には、<code>listening</code> が <code>ACT_LISTEN</code> で発話検出済み（<code>speech_seen</code>）かつ、相槌確率が <b>0.90 以上</b>になることが必要です。一度発火したら確率が <b>0.40 を下回るまで</b>再発火しません（立ち上がりエッジのみ）。平滑なし（<code>ema_alpha=1.0</code>）、<code>min_speech_ticks=1</code>、<code>cooldown_ticks=1</code>。</p>
   <figure><div class="fx"><svg id="hyst" viewBox="0 0 700 200" role="img" aria-label="しきい値と再武装の模式図"></svg></div>
-  <figcaption>模式（実測ではありません）。山の途中で 0.60 まで下がっても 0.40 を割らないので、同じ山では 1 回だけ鳴ります。</figcaption></figure>
-  <div class="tw"><table>
-    <tr><th>設定</th><th class="n">v0.9.1 採択（Phase 2b）</th><th class="n">v0.9.2 / v0.9.3</th></tr>
-    <tr><td>threshold（発火）</td><td class="n">0.75</td><td class="n">0.90</td></tr>
-    <tr><td>release_threshold（再武装）</td><td class="n">なし</td><td class="n">0.40</td></tr>
-    <tr><td>ema_alpha</td><td class="n">0.85</td><td class="n">1.0（平滑なし）</td></tr>
-    <tr><td>min_speech_ticks / cooldown_ticks</td><td class="n">5 / 12</td><td class="n">1 / 1</td></tr>
-  </table></div>
+  <figcaption>模式図（実測ではありません）。山の途中で 0.60 まで下がっても 0.40 を割らないので、同じ山では 1 回だけ鳴ります。</figcaption></figure>
   <div class="facts">
     <div class="fact"><b>0 / 96</b><span>無音で誤発火</span></div>
     <div class="fact"><b>0 / 24</b><span>雑音で誤発火</span></div>
-    <div class="fact"><b>0 / 124</b><span>相手の発声のまっただ中</span></div>
+    <div class="fact"><b>0 / 124</b><span>発声のまっただ中</span></div>
     <div class="fact"><b>0 / 140</b><span>短い通常発話</span></div>
-    <div class="fact"><b>19 / 25</b><span>20 秒超の語りで発火したクリップ（76.0%）</span></div>
-    <div class="fact"><b>3.42 回/分</b><span>頻度。間隔中央値 4.56 秒</span></div>
+    <div class="fact"><b>19 / 25</b><span>20 秒超の語りで発火（76.0%）</span></div>
+    <div class="fact"><b>3.42 回/分</b><span>頻度（間隔中央 4.56 秒）</span></div>
   </div>
 
-  <h3>何を：聞いている音声から直接作り、元に戻す</h3>
-  <p>文字起こしは使いません。聞き取り中の KV にある<b>生の音声</b>を使って Gemma が 1 フレーズ作り、作った分を巻き戻して（<code>seq_rm</code>）なかったことにします。</p>
+  <h3>何を：ASR を通さず生音声から作り、seq_rm で無かったことにする</h3>
+  <p>第 3 章と同じ「積んで末尾を切る」だけです。文字起こしを待たず、聞き取り中の KV にある生音声から Gemma が 1 フレーズ生成し、生成が終わった瞬間に <code>seq_rm</code> で巻き戻して元の聞き取り状態に戻します。</p>
   <figure>
-    <div class="kvrow"><span>① 発火した</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（まだ続いている）</div></div></div>
-    <div class="kvrow"><span>② 位置を記録</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声　▼ここを保存</div></div></div>
-    <div class="kvrow"><span>③ 生成</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声</div><div class="x">ヒント＋一言（Gemma が作る）</div></div></div>
-    <div class="kvrow"><span>④ 巻き戻す</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（続きから再開）</div><div class="gone">足した分は消えた</div></div></div>
-    <figcaption>③ のヒント文は「相手はまだ話の途中です。話を遮らずに、いま聞き取った相手の言葉や話題を自然に拾って、理解していることが伝わる軽い一言の相槌を返してください。」＋直前 3 件と同じ表現を避ける指示。</figcaption>
+    <div class="kvrow"><span>① 発火</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（まだ続いている）</div></div></div>
+    <div class="kvrow"><span>② 位置記録</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声　▼ここを保存</div></div></div>
+    <div class="kvrow"><span>③ 生成</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声</div><div class="x">ヒント＋一言（貪欲 temp=0）</div></div></div>
+    <div class="kvrow"><span>④ 巻き戻し</span><div class="kvbar"><div class="s">システム・履歴</div><div class="a">聞き取り中の音声（続きから再開）</div><div class="gone">足した分は消えた</div></div></div>
+    <figcaption>③ のヒント文は「相手はまだ話の途中です。話を遮らずに、いま聞き取った相手の言葉や話題を自然に拾って…」＋直前 3 件と同じ表現を避ける指示。空・疑問終止・直前との近い繰り返しは棄却し、固定フレーズへ逃げず無音スキップします。</figcaption>
   </figure>
-  <ul class="pl">
-    <li><b>戻し方が完全</b>：24 クリップ・40 回の相槌のあと、続く 663 tick で判定の不一致 0、ロジット差の最大 0.0（ビット完全一致）。</li>
-    <li><b>棄却したら黙る</b>：空・疑問の終わり方・直前との近い繰り返しは捨て、固定フレーズには逃げず無音でスキップします。</li>
-    <li>貪欲デコード（温度 0）。短文化の指示と、直前に使った語への反復ペナルティで繰り返しを抑えます。</li>
-  </ul>
 
-  <h3>生成方式の比較（24 クリップ・1,197 tick・40 回）</h3>
   <div class="tw"><table>
-    <tr><th>方式</th><th class="n">不一致</th><th class="n">疑問形漏れ</th><th class="n">クリップ内反復</th><th class="n">ユニーク率</th><th class="n">中央値遅延</th></tr>
+    <tr><th>方式（24 クリップ・1,197 tick・40 回）</th><th class="n">不一致</th><th class="n">疑問形漏れ</th><th class="n">クリップ内反復</th><th class="n">ユニーク率</th><th class="n">中央値遅延</th></tr>
     <tr><td>A concise_greedy</td><td class="n">0/663</td><td class="n">0</td><td class="n">20.0%</td><td class="n">70.0%</td><td class="n">174.0 ms</td></tr>
     <tr><td>B tofu_persona_greedy</td><td class="n">0/663</td><td class="n">1</td><td class="n">40.0%</td><td class="n">47.5%</td><td class="n">215.9 ms</td></tr>
     <tr><td>C tofu_persona_temp03</td><td class="n">0/663</td><td class="n">1</td><td class="n">37.5%</td><td class="n">50.0%</td><td class="n">227.8 ms</td></tr>
     <tr><td>v0.9.2 統合版</td><td class="n">0/663</td><td class="n">0</td><td class="n">0.0%（0/34）</td><td class="n">97.1%</td><td class="n">228.2 ms</td></tr>
   </table></div>
-  <p class="src">統合版は 40 回中 34 回が有効で、残り 6 回（疑問終止 5・長文 1）は棄却。この検証時点では固定フレーズへ戻す設計で、最終仕様は「無音スキップ」です。</p>
+  <p class="src">24 クリップ・40 回の相槌後、続く 663 tick で判定の不一致 0、ロジット差の最大 0.0（ビット完全一致）。統合版の 40 回中 6 回（疑問終止 5・長文 1）は棄却（最終仕様は無音スキップ）。</p>
 
-  <h3>実例：相手の発話と、生成された相槌（ASR・テキスト入力なし）</h3>
+  <h3>実例（ASR・テキスト入力なし）と v0.9.2 通し再生（141 秒）</h3>
   <div class="tw"><table>
-    <tr><th>相手が言っていたこと（参照）</th><th>生成された相槌</th><th class="n">遅延</th></tr>
+    <tr><th>相手の発話（参照）</th><th>生成された相槌</th><th class="n">遅延</th></tr>
     <tr><td>古い鉢から株を抜こうとしたら根がびっしり…</td><td class="nw">なるほど、鉢のことですね。</td><td class="n">220.6 ms</td></tr>
-    <tr><td>作品パネルの搬入は業者さんにお願いしてあるんだけど</td><td class="nw">なるほど、パネルの件ですね。</td><td class="n">237.7 ms</td></tr>
     <tr><td>みんなで協力して脱出を目指すカードゲームと</td><td class="nw">協力ゲームですね。</td><td class="n">155.4 ms</td></tr>
     <tr><td>三十キロ地点を過ぎたあたりから太ももが鉛のように…</td><td class="nw">えっ、足が重くなったんですね。</td><td class="n">287.3 ms</td></tr>
     <tr><td>自転車をひっくり返してタイヤレバーで外してみたら小さなガラス片が</td><td class="nw">パンクしたんですね。</td><td class="n">203.8 ms</td></tr>
     <tr><td>アウトドアショップの傾斜ボードで下り坂の感覚まで…</td><td class="nw">なるほど、登山靴ですね。</td><td class="n">217.9 ms</td></tr>
   </table></div>
-  <p class="src">最後の行は話題を取り違えた例（傾斜ボード → 登山靴）です。適切さの自動評価はなく、こうした外れは試聴でしか見つかりません。</p>
+  <p class="src">最後の行は話題の取り違え（傾斜ボード → 登山靴）。適切さの自動評価はなく、こうした外れは試聴でしか見つかりません。</p>
 
-  <h3>実サーバでの通し再生（v0.9.2 デモ・朗読 3 本・141 秒）</h3>
   <figure><div class="fx"><svg id="tl" viewBox="0 0 700 90" role="img" aria-label="通し再生の時系列"></svg></div></figure>
   <div class="tw"><table id="tltable"><tr><th class="n">秒</th><th>種類</th><th>内容</th><th class="n">確率 / 生成 ms</th></tr></table></div>
-  <p class="src">出典：<code>v092/work/v092_demo/v092_demo_long_backchannel.json</code>。入力は eval_v2 の朗読（マラソン → 保護猫 → 自転車パンク）をフェイクマイクで流したもので、実際の会話相手はいません。v0.9.3 で同じデモを再実行したわけではありません。</p>
+  <p>ここまでで「1 回のやり取り」と「聞いている最中」は閉じています。残る問いは 2 つ、<b>① 3 ターンを超えた古い会話をどう覚えるか</b>、<b>② 相手が沈黙したまま返事がないとき、どう振る舞うか</b>です。次章はこの「記憶と自発」を掘ります。</p>
+  <p class="src">出典：<code>v092/work/v092_demo/v092_demo_long_backchannel.json</code>（朗読 3 本をフェイクマイク再生）。v0.9.3 での同デモ再実行ではありません。</p>
 </section>
 
-<!-- 11 -->
-<section id="pro">
-  <p class="no">11</p>
-  <h2>自発：沈黙のあと、話すか黙るか</h2>
-  <p class="lead">追加の学習はありません。沈黙が続いたときだけ、Gemma に YES/NO のどちらが自然かを 1 回の採点で出させ、YES 側の確率が <b>0.05 以上</b>なら発火します（ログ上は約 100ms）。この機構も v0.9.2 からの継承です。</p>
+<!-- 7 -->
+<section id="mem">
+  <p class="no">07</p>
+  <h2>記憶と自発：3 ターンを超えた会話と、長い沈黙の扱い</h2>
+  <p class="lead">音声は 1 秒 25 位置と高価です。さらに v0.9.1 までの実験で、過去の返答を音声履歴に長く残すほどモデルが<b>自分の過去返答をコピーしてループする</b>ことが分かりました（cap=3 で 318 run 中ループ 0）。しかも音声履歴の横に ASR テキスト履歴を置くと、モデルが生音声ではなく文字だけを根拠に答え始めます。そこで v0.9.3 は「直近 3 ターンの生音声」と「system prompt 末尾の主語つきメモ」を完全に分離します。</p>
+
+  <h3>memory 要約：いつ・どう走り、なぜ 1.2〜1.9 秒かかるか</h3>
+  <p>4 ターン目以降は古いターンが evict され、Qwen3-ASR が非同期で書き起こした user 側テキストと、タグを除いた AI 側の実返答が「ご学友／トウフ」の 2 主語で整理されます。要約の実行は第 3 章で見た通り<b>KV を一度 0 まで rollback して専用プロンプトを decode し、終わったら live state を復元する</b>重い操作（実測 1,161.6〜1,919.0ms）です。</p>
+  <div class="tw"><table>
+    <tr><th>項目</th><th>正確な実装</th></tr>
+    <tr><td>発火条件</td><td><code>pending_mem &gt; 0</code>、<code>ACT_IDLE</code>、発話未検出、<code>quiet_run &gt;= guard.ticks(2)</code>（通常は無音 4 回≒960ms）、active な ASR task なし</td></tr>
+    <tr><td>生成設定</td><td><code>temperature=0.0</code>（貪欲）、<code>top_p=1.0</code>、<code>repeat_penalty=1.08</code>、最大 112 token。4 token ごとに到着 PCM を監視</td></tr>
+    <tr><td>中断</td><td>到着 PCM の RMS が <code>silence_dbfs_min</code>（-48dBFS）以上なら即 abort し、要約は採用しない</td></tr>
+    <tr><td>後処理・制約</td><td>最大 4 行・主語（ご学友／トウフ）のない行は破棄。prompt は 220 文字以内、<code>clean_memory_summary</code> の hard cap は 320 文字（食い違い）</td></tr>
+    <tr><td>注入位置</td><td>system prompt 末尾に <code>[これまでの会話メモ。返答にそのまま読み上げないこと]</code> ヘッダ付きで配置</td></tr>
+  </table></div>
+  <p>制御 10 ターン検証では Turn 1〜3 の「猫の名前はモカ」「週末に北海道」「解析学の苦戦」を Turn 9/10 で想起し、主語誤りも 0 件でした。一方、実 <code>/talk</code> ログでは <code>memory.updated</code> が 2 回走ったものの、最後の総まとめ要求への返答に事実とのズレがあり、ユーザーから「ちょっと違う」と評価されています。ASR 誤認識がそのまま混入する経路や、主語なし行の破棄で recall が落ちる edge case も残っています。また <code>MEMORY_SUMMARY_SYSTEM</code> の日本語文中に簡体字 <code>复述</code> が残存しています。</p>
+
+  <h3>自発（proactive）：沈黙が続いたときに 1 回だけ YES/NO を問う</h3>
+  <p>追加学習はありません。沈黙が続いたときだけ、Gemma に YES/NO のどちらが自然かを 1 回の採点（約 100ms）で出させ、YES 側確率が <b>0.05 以上</b>なら発火します。この機構も v0.9.2 からの継承です。</p>
   <div class="tw"><table>
     <tr><th></th><th>続き（continuation）</th><th>自分から（initiative）</th></tr>
-    <tr><td>いつ判定するか</td><td>沈黙 2.4 秒（10 tick）</td><td>沈黙 約 7.0 秒（29 tick≒6.96 秒）</td></tr>
-    <tr><td>Gemma への問い</td><td>直前の AI の発話は、話し途中で切れていて続けるのが自然か</td><td>沈黙は、困っている／問いに答えがない状況か。思い出している・作業中なら黙る</td></tr>
-    <tr><td>成績</td><td><b>AUC</b><span class="g">（2 つを見分ける力。0.5 はあてずっぽう、1.0 は完璧）</span> 1.0（実音声 16 件）、台本 60 件で正答 96.7%、誤発火 0</td><td>台本 60 件の AUC 0.881 → <b>0.926</b>。実音声の負例で誤発火 1/8 → <b>0/8</b></td></tr>
-    <tr><td>発火後</td><td>中断した説明の続きを 1〜2 文</td><td>直前の問い・未解決の話題を拾って 1 文。汎用の呼びかけ・言い換え・新事実の創作は避ける</td></tr>
+    <tr><td>発火時刻</td><td>沈黙 <b>2.4 秒</b>（10 tick、yield・中断直後のみ）</td><td>沈黙 <b>約 7.0 秒</b>（29 tick≒6.96 秒、通常終了後のみ）</td></tr>
+    <tr><td>Gemma への問い</td><td>直前の AI 発話は途中で切れていて続けるのが自然か</td><td>沈黙は困っている／問いに答えがない状況か。考え中なら黙る</td></tr>
+    <tr><td>v0.9.2 成績</td><td>AUC 1.0（実音声 16 件）、台本 60 件で正答 96.7%、誤発火 0</td><td>台本 60 件 AUC 0.881 → <b>0.926</b>、実音声負例誤発火 1/8 → <b>0/8</b></td></tr>
+    <tr><td>歯止め</td><td colspan="2">履歴が空なら不発火／1 沈黙につき最大 1 回／発話開始で即キャンセル／連続自発 1 回まで（CLI 既定 <code>max_consecutive_initiatives=1</code>、dataclass 既定は 0）／発火後 125 tick（30 秒）待機</td></tr>
   </table></div>
-  <h3>歯止め</h3>
-  <ul class="pl">
-    <li>履歴が空なら一度も発火しない。一つの沈黙につき最大 1 回。相手が話し始めたら即キャンセル。</li>
-    <li>continuation は yield・中断で止まった直後だけ、initiative は通常の再生終了後の沈黙でだけ pending になります。両方とも沈黙 tick を数えてから YES/NO 判定へ進みます。</li>
-    <li><b>連続の自発は 1 回まで</b>（<code>max_consecutive_initiatives=1</code>）。相手の発話か通常の返答でリセット。</li>
-    <li>自発のあとは 125 tick（30 秒）空けてから次を判定。</li>
-    <li>proactive の時間は 240ms tick 基準で数えます。120ms substep は早期 ACT_SPEAK のためのもので、proactive そのものを 2 倍速くするわけではありません。</li>
-    <li>memory 更新と proactive は同じ「静かな隙間」を使いますが、memory 条件が先に評価されます。GPU を同時に使わない設計です。</li>
-  </ul>
-  <h3>生成の改善例（メタ指示の漏れ 0%）</h3>
-  <div class="tw"><table>
-    <tr><th>旧</th><th>改</th></tr>
-    <tr><td style="font-weight:400">えっ、まだ話してくれないんですか？</td><td style="color:var(--ink)">猫ちゃんがどんないたずらをしたのか詳しく教えてほしいです。</td></tr>
-    <tr><td style="font-weight:400">何かいいアイデア浮かんだ？</td><td style="color:var(--ink)">結論から先に書くか、それとも背景から順に説明するかどっちがいいかな。</td></tr>
-    <tr><td style="font-weight:400">考え込んでるんですか。少しヒントをあげましょうか。</td><td style="color:var(--ink)">考え込んでるみたいですけど、食べ物に関するものですよ。</td></tr>
-  </table></div>
-  <p class="src">出典：<code>proactive.py</code>（<code>ProactiveConfig</code> と CLI 既定値）、v092 log 08 §3。成績も v0.9.2 時点の評価です。</p>
+  <p>時間計測は 240ms tick 基準です（120ms substep は早期 <code>ACT_SPEAK</code> 用で proactive を倍速にはしません）。同じ「静かな隙間」を取り合いますが、<b>memory 条件が proactive より先に評価</b>されるため GPU を同時に奪いません。</p>
+
+  <figure class="wg" id="wg-sil">
+    <div class="ctl">
+      <label>沈黙の経過 <input type="range" id="sil-t" min="0" max="10" step="0.24" value="7.2"><output id="sil-tv">7.20 s</output></label>
+      <span class="seg" id="sil-src"><button type="button" data-s="normal" class="on">通常の返答終了後</button><button type="button" data-s="yield">yield 中断直後</button></span>
+    </div>
+    <svg id="sil-svg" viewBox="0 0 700 135" width="100%"></svg>
+    <div class="rd" id="sil-read"></div>
+    <p class="note">無音 tick（240ms 刻み）の経過とともに、memory 要約・continuation・initiative の判定点がどこに来るかを示します。相手の声が 1 フレームでも入るとすべて即キャンセルされます。</p>
+  </figure>
+
+  <p>ここまでで、v0.9.3 の全機構を「TTFA の 5 項」から「終端検出 → KV キャッシュ → 生成と TTS → 割り込み → 相槌 → 記憶と自発」まで 1 本の鎖として追いました。次章は、これらの主張を支える<b>実測データとテストの全体像</b>を、測定条件ごとに切り分けて並べます。</p>
+  <p class="src">出典：<code>memory.py</code>、<code>proactive.py</code>、<code>session.py</code>、<code>verify_v093/report.json</code>、実 <code>/talk</code> ログ、v092 log 08 §3。</p>
 </section>
 
-<!-- 12 -->
+<!-- 8 -->
 <section id="verify">
-  <p class="no">12</p>
+  <p class="no">08</p>
   <h2>検証：何が、どの条件で測られたか</h2>
-  <p class="lead">v0.9.3 の検証は 1 本の数字では読めません。<b>制御 10 ターン</b>、<b>Helium QA 7 ターン</b>、<b>実 <code>/talk</code> 21 ターン</b>、<b>barge-in 3 試行</b>、<b>unit test 47 件</b>、そして v0.9.2 から継承した<b>盲検 872 件</b>を分けて見ます。</p>
+  <p class="lead">v0.9.3 の検証は 1 本の数字では読めません。<b>制御 10 ターン</b>、<b>Helium QA 7 ターン</b>、<b>実 <code>/talk</code> 21 ターン</b>、<b>決定論テスト 47 件</b>、<b>v0.9.2 継承の盲検 872 件</b>は、それぞれコード revision・入力・cache hit 条件が異なります。</p>
 
-  <h3>A. 制御 10 ターン実 GPU 検証（report.json、2026-12-21 19:35）</h3>
-  <p>方法は <code>verify_v093_latency_and_memory.py</code> です。10 件のユーザー発話を Irodori-TTS で合成し、-24dBFS に正規化して 16kHz PCM として 120ms 間隔で送信します。Gemma・probe・TTS・ASR は実プロセス・実 GPU/CPU です。返答音声そのものはスピーカーで鳴らさず、clause0 の WAV 取得までを測ります。</p>
-  <ul class="pl">
-    <li>ユーザー音声は<b>同じ TTS 音声で作られた理想的な入力</b>です。人間の声、マイク噪声、Discord 圧縮ではありません。合成条件は speed 1.0、steps 4、seed 100+turn番号で、前後無音を切って -24dBFS へ正規化しています。</li>
-    <li>この実行時の server / client 速度はどちらも 1.05 系で、prefetch key が一致しました。これが cache hit 10/10 の前提です。</li>
-    <li>測定は 11adc89・2c31abe より前です。Turn 5 の clause0 が <code>コンビニのおにぎりとから</code> なのは、後に削除された mid-word cut をそのまま写し取ったものです。</li>
-    <li><code>voice_end</code> は送信スケジュールから計算した理想的な終端です。実ブラウザの VAD とは違います。</li>
-  </ul>
+  <h3>A. 制御 10 ターン実 GPU 検証（<code>report.json</code>、2026-12-21 19:35）</h3>
+  <p><code>verify_v093_latency_and_memory.py</code> で Irodori-TTS 合成の理想音声（speed 1.0、steps 4、-24dBFS 正規化）を 120ms 間隔で送信。Gemma・probe・TTS・ASR は実プロセス。測定は commit <code>11adc89</code>（20:21）・<code>2c31abe</code>（20:27）より前で、server/client とも speed 1.05 だったため <b>cache hit 10/10</b> です。</p>
   <div class="tw"><table>
     <tr><th class="n">turn</th><th>clause0</th><th class="n">eos</th><th class="n">llm_c0</th><th class="n">tts0</th><th class="n">lead</th><th class="n">TTFA</th></tr>
     <tr><td class="n">1</td><td>最新の論文を読み漁っているトウフでも、</td><td class="n ng">-393.1</td><td class="n">234.9</td><td class="n">127.6</td><td class="n">30</td><td class="n">9.4</td></tr>
@@ -894,104 +547,92 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
     <tr><td class="n">9</td><td>猫の名前はモカですし、</td><td class="n ng">-25.8</td><td class="n">168.2</td><td class="n">92.8</td><td class="n">20</td><td class="n">265.2</td></tr>
     <tr><td class="n">10</td><td>ええと、解析学と線形代数が難しくて困っていることや、</td><td class="n">14.6</td><td class="n">315.9</td><td class="n">157.7</td><td class="n">20</td><td class="n">518.2</td></tr>
   </table></div>
-  <p>集計：min 9.4 / median <b>411.4</b> / max 726.6ms。&lt;1000ms は 10/10、&lt;500ms は 7/10。cache_hit は 10/10。server 側 TTS elapsed 中央値は 89ms。Turn 1/9 の負 eos は、返事が速いというより相手の語尾を踏んだ可能性を示します。Turn 8 は句読点が来ず clause0 が長文になり、llm_c0 と tts0 の両方が伸びた例です。</p>
+  <p>集計：min 9.4 / median <b>411.4</b> / max 726.6ms（&lt;1000ms 10/10、&lt;500ms 7/10、server TTS elapsed 中央 89ms）。Turn 5 の <code>コンビニのおにぎりとから</code> は削除済みの mid-word cut が写り込んだものです。</p>
 
   <h3>B. Helium QA 7 ターン（20:23、11adc89 後・2c31abe 前）</h3>
-  <p><code>helium_qa/qa_meta.json</code> は独立音声 QA のタイミング記録です。7 ターンの True TTFA は min 325.9 / median <b>483.0</b> / max 554.6ms、7/7 が 1 秒未満、4/7 が 500ms 未満。eos 中央値 124.6ms、llm_c0 中央値 145.3ms、tts0 中央値 135.3ms でした。cache_hit は記録されていないため、prefetch の寄与は分離できません。</p>
+  <p>独立音声 QA（<code>helium_qa/qa_meta.json</code>）：min 325.9 / median <b>483.0</b> / max 554.6ms（7/7 が 1 秒未満、4/7 が 500ms 未満）。eos 中央 124.6ms / llm_c0 145.3ms / tts0 135.3ms。<code>cache_hit</code> は記録なし。</p>
 
   <h3>C. 最終修正後の実 <code>/talk</code> ログ（22:21、21 ターン）</h3>
-  <p>実ブラウザ・実マイク・実生成のログです。client TTFA は min 232 / median <b>719</b> / max 3846ms。&lt;500ms は 7/21、&lt;1000ms は 15/21。882 decisions、21 replies、12 yields、2 memory.updated でした。</p>
+  <p>実ブラウザ・実マイク・実生成。client TTFA は min 232 / median <b>719</b> / max 3846ms（&lt;500ms 7/21、&lt;1000ms 15/21）。882 decisions、21 replies、12 yields、2 <code>memory.updated</code>。</p>
   <div class="tw"><table>
     <tr><th>観測</th><th class="n">件数 / 値</th><th>解釈</th></tr>
-    <tr><td>ACT_SPEAK が probe 自然判定</td><td class="n">17/21</td><td>この subset の TTFA 中央値は 613ms。制御 411ms に近いが、cache miss と実マイク分だけ悪い</td></tr>
-    <tr><td>ACT_SPEAK が guard <code>silence</code></td><td class="n">4/21</td><td>Turn 1/15/17/21。TTFA は 3435 / 3846 / 3309 / 3633ms。大きな外れ値の主因</td></tr>
-    <tr><td>TTS cache hit</td><td class="n">0/46</td><td>UI は speed 1.05、server prefetch は既定 1.0。key が一致しない</td></tr>
-    <tr><td>cold start Turn 1</td><td class="n">3435ms</td><td>初期 floor 学習・短い挨拶・guard fallback が重なった</td></tr>
-    <tr><td>yield</td><td class="n">12</td><td>再生中/生成中の割込や誤yieldを含む。reply 数ほど単純ではない</td></tr>
+    <tr><td>probe 自然判定の <code>ACT_SPEAK</code></td><td class="n">17/21</td><td>TTFA 中央値 <b>613ms</b>。cache miss と実マイク分だけ制御より遅い</td></tr>
+    <tr><td>guard <code>silence</code> の fallback</td><td class="n">4/21</td><td>Turn 1/15/17/21（3435 / 3846 / 3309 / 3633ms）。外れ値の主因</td></tr>
+    <tr><td>TTS cache hit</td><td class="n">0/46</td><td>UI は speed 1.05、server prefetch は既定 1.0 で key 不一致</td></tr>
   </table></div>
-  <p>重要なのは、外れ値が llm や TTS ではなく <b>voice end → ACT_SPEAK</b> に集中していることです。例えば Turn 17 は reply.start から clause0 まで 108ms、clause0 から client first audio まで約 96msですが、全体では 3309ms かかっています。つまり応答生成は速いのに、話終了判定が遅いのです。</p>
-  <p>ログ上、guard <code>silence</code> が効いた箇所では <code>silent_ticks</code> が 12 に達して ACT_SPEAK になっています。現在の wire は 120ms ですが guard のカウンタは 240ms の full step でしか進まず、さらに <code>tick_scale=2</code> が掛かるため、CLI help の「6 = 1.44s」という説明とは実効値がずれている可能性があります。少なくとも実ログの 4 件は、1.44s ではなく約 3 秒級の待ちと整合します。ここはコード修正前の観察事実として残します。</p>
+  <p>外れ値は LLM や TTS ではなく <b>voice end → <code>ACT_SPEAK</code></b> に集中しています。Turn 17 は reply.start→clause0 が 108ms、clause0→first audio が約 96ms なのに全体 3309ms です。</p>
 
-  <h3>D. 決定論的テスト（47/47 PASS と届かない所）</h3>
+  <h3>D. 決定論的テスト（47/47 PASS）と E. 継承した盲検 Gate 2.5（872 件）</h3>
   <div class="tw"><table>
-    <tr><th>ファイル</th><th class="n">件数</th><th>主な内容</th></tr>
+    <tr><th>テストファイル</th><th class="n">件数</th><th>検証内容</th></tr>
     <tr><td><code>test_v093_runtime_units.py</code></td><td class="n">15</td><td>AGC、memory prompt/cleaner、trim、voice tag、spokenPrefix、AST 防火壁、talk_ui parse</td></tr>
     <tr><td><code>test_v093_tts_pipeline.py</code></td><td class="n">14</td><td>backend 正規化、cache key/TTL/inflight、prefetch hit、GPU gate timeout、trim 値</td></tr>
-    <tr><td><code>test_v093_probe_peek_and_tags.py</code></td><td class="n">11</td><td>実 v093 bundle での peek 非破壊、240ms 境界 bit match、早期 ACT_SPEAK、タグ正規化</td></tr>
-    <tr><td><code>test_v093_integration_low_latency.py</code></td><td class="n">7</td><td>結合経路の low latency 不変条件</td></tr>
+    <tr><td><code>test_v093_probe_peek_and_tags.py</code></td><td class="n">11</td><td>実 v093 bundle での peek 非破壊（240ms 境界 bit match 0.0）、早期 ACT_SPEAK、タグ正規化</td></tr>
+    <tr><td><code>test_v093_integration_low_latency.py</code></td><td class="n">7</td><td>結合経路の低遅延不変条件</td></tr>
   </table></div>
-  <ul class="pl">
-    <li>peek テストは単に fake を見るのではなく、実 v093 bundle を読み、240ms 境界の <code>max_abs_diff == 0.0</code> を確認します。</li>
-    <li>AST 防火壁は server/proactive から private FSM 状態を直接書き換える迂回が 0 件であることを確認します。</li>
-    <li><code>.venv</code> に pytest がないため stdlib unittest で実行されます。v092 以前の pytest-oriented legacy tests は未実行です。</li>
-    <li>テストは仕組みの不変条件を示しますが、最終コードでの end-to-end TTFA 分布を示すものではありません。</li>
-  </ul>
-
-  <h3>E. v0.9.2 から継承した盲検 Gate 2.5（872 件）</h3>
-  <p>未知の 17 話者の音声を、当時の本物の <code>DuplexSession</code> に流して測った値です。v0.9.3 は同じ重みを使いますが、<b>同じ実行系ではありません</b>。したがってこの表は「プローブ重みの素性」としては有効でも、「v0.9.3 最終形の性能証明」ではありません。</p>
+  <p class="src"><code>.venv</code> に pytest がないため stdlib unittest で実行。v0.9.2 以前の pytest-oriented legacy tests は未実行。</p>
+  <p>下表は未知 17 話者の音声を <b>v0.9.2 の実行系</b>で測った盲検 Gate 2.5 です。重みの素性としては有効ですが、v0.9.3 最終形（120ms peek・bias 変更・AGC 後）の性能証明ではありません。</p>
   <div class="tw"><table id="gtable">
     <tr><th>指標と、何を測っているか</th><th>測定値（●）と基準（赤線）</th><th class="n">95% 区間</th><th class="n">余裕</th></tr>
   </table></div>
-  <p class="src">定義は v092 <code>eval_candidate.py</code> から。遅延は「出せたクリップだけ」の中央値で、当時の判定は 240ms 刻みです。図の赤線が基準値、● が測定値、横線が 95% 区間、淡い面が合格側。余裕は |測定値 − 基準| ÷ 基準。</p>
   <div class="facts">
-    <div class="fact"><b>83.18%</b><span>speak_recall（参考）。話し終わりに返事を始められた割合。区間 78.77〜87.62</span></div>
+    <div class="fact"><b>83.18%</b><span>speak_recall（参考、区間 78.77〜87.62）</span></div>
     <div class="fact"><b>0.9106</b><span>macro_f1（参考）</span></div>
     <div class="fact"><b>0.00%</b><span>idle_false_speak（参考）</span></div>
   </div>
 </section>
 
-<!-- 13 -->
+<!-- 9 -->
 <section id="todo">
-  <p class="no">13</p>
+  <p class="no">09</p>
   <h2>残課題と、文書・コード・測定の食い違い</h2>
-  <p class="lead">ここが最重要です。v0.9.3 は「411ms」とだけ言うと誤解を生む状態です。未解消の問題を隠さずに列挙します。</p>
+  <p class="lead">v0.9.3 を「411ms」の一言で語ると誤解を生みます。未解消の課題と、文書・コード・測定値の食い違いをすべて列挙します。</p>
 
   <h3>性能・運用の残課題</h3>
   <div class="tw"><table>
     <tr><th>項目</th><th>内容</th></tr>
-    <tr><td><b>prefetch speed 不一致</b></td><td>最終コードの server 既定 speed は 1.0、ブラウザ UI slider 既定は 1.05。cache key は speed 完全一致なので、実 <code>/talk</code> では prefetch がほぼ機能せず cache hit 0/46。UI 既定を 1.0 に変えても、ユーザーが slider を動かせば再発する。speed を session 開始時にサーバへ送る、prefetch を speedless にする、または client first request から学ぶ等の構造修正が必要。</td></tr>
-    <tr><td><b>silence guard の実効時間</b></td><td>CLI help は <code>6 = 1.44s</code> と説明するが、実ログでは fallback が 12 個の full-step counter で発火し、約 2.88s 待ちと整合する。120ms substep 化時の <code>tick_scale=2</code> と、11adc89 で full step にしか進めなくなったカウンタの意味が衝突している可能性がある。少なくとも実測と help が合っていない。</td></tr>
-    <tr><td><b>411ms は最終修正前</b></td><td>report.json は 19:35。11adc89 は 20:21、2c31abe は 20:27。同じ harness で最終コードを再測定していない。</td></tr>
-    <tr><td><b>負の eos</b></td><td>Turn 1 -393.1ms、Turn 9 -25.8ms。TTFA 9.4ms は技術的には計算できるが、相手の語尾を踏んだ可能性が高く、性能改善として素直に数えられない。</td></tr>
-    <tr><td><b>punctuation 依存</b></td><td>句読点がないと clause0 が文末まで伸び、llm_c0/tts0 が悪化する。Turn 8 726.6ms が典型。自然文節を切る NLP は入っていない。</td></tr>
-    <tr><td><b>盲検未再評価</b></td><td>SPEAK bias、hold 削除、120ms peek、AGC、タグ変更後に eval_v2 872件を流していない。Gate 2.5 は v0.9.2 実行系の証拠。</td></tr>
-    <tr><td><b>memory の実用品質</b></td><td>制御では想起成功だが、実ログの総まとめは不正確とユーザー評価。ASR 誤認識・4行制限・主語フィルタで recall を失う余地がある。</td></tr>
-    <tr><td><b>memory prompt の簡体字混入</b></td><td><code>MEMORY_SUMMARY_SYSTEM</code> の日本語文中に簡体字 <code>复述</code> が残っている。意味は通じるが表記揺れであり、要約品質への影響を切り分ける価値がある。</td></tr>
-    <tr><td><b>barge-in は内容依存</b></td><td>明示的な「待って」では 3/3 だが、曖昧な割込では遅延・空 prefix の例があった。playing probe の blind latency も v093 runtime で未再測定。</td></tr>
-    <tr><td><b>Discord 実測なし</b></td><td>v0.9.3 最終形の Discord 経路の実 TTFA は未取得。Discord bridge は speed 1.0 を server/client 双方へ渡すため prefetch 条件は browser より良い可能性があるが未確認。</td></tr>
-    <tr><td><b>Tofu 統合</b></td><td>Phase 4。Tofu 本体との音声入出力、motion 反映、運用ログ、配信時の負荷評価はこれから。</td></tr>
-    <tr><td><b>相槌の適切さ</b></td><td>自動評価がない。話題取り違えは残る。頻度も 20秒超語りで 76%のクリップにとどまる。</td></tr>
-    <tr><td><b>pytest legacy</b></td><td>.venv に pytest なし。v092 以前の pytest-oriented test 群は未実行。</td></tr>
+    <tr><td>prefetch speed 不一致</td><td>CLI 既定 1.0、UI slider 既定 1.05。<code>speed</code> 完全一致のため実 <code>/talk</code> で 0/46 hit。session 開始時の speed 同期や speedless prefetch 等の構造修正が必要。</td></tr>
+    <tr><td>silence guard の実効時間</td><td>CLI help は <code>6 = 1.44s</code> だが、実ログでは 12 full-step count で約 2.88s 待ちと整合。<code>tick_scale=2</code> との意味衝突を要確認。</td></tr>
+    <tr><td>411ms は最終修正前</td><td><code>report.json</code> は 19:35。<code>11adc89</code>（20:21）・<code>2c31abe</code>（20:27）後に同一 harness で未再測定。</td></tr>
+    <tr><td>負の eos</td><td>Turn 1 -393.1ms、Turn 9 -25.8ms。語尾踏み込みの疑いがあり、純粋な高速化とは分けて扱うべき。</td></tr>
+    <tr><td>punctuation 依存</td><td>句読点が来ないと clause0 が伸びる（Turn 8 726.6ms）。自然文節を切る NLP は未導入。</td></tr>
+    <tr><td>盲検未再評価</td><td>SPEAK bias、hold 削除、120ms peek、AGC、タグ変更後に <code>eval_v2</code> 872 件を再実行していない。</td></tr>
+    <tr><td>memory の実用品質</td><td>実ログの総まとめは不正確とユーザー評価。ASR 誤認識・4 行制限・主語フィルタによる recall 喪失の余地。</td></tr>
+    <tr><td>memory prompt の簡体字</td><td><code>MEMORY_SUMMARY_SYSTEM</code> の日本語文中に <code>复述</code> が残存。</td></tr>
+    <tr><td>barge-in は内容依存</td><td>明示的な「待って」では 3/3、曖昧な割込では遅延・空 prefix の例あり。</td></tr>
+    <tr><td>Discord 実測なし</td><td>v0.9.3 最終形の Discord 経路の実 TTFA は未取得（双方 speed 1.0 のため prefetch 条件は良い可能性）。</td></tr>
+    <tr><td>Tofu 統合</td><td>Phase 4。音声入出力・motion 反映・運用ログ・配信負荷評価はこれから。</td></tr>
+    <tr><td>相槌の適切さ</td><td>自動評価がなく話題取り違えが残る。20 秒超語りで 76% のクリップに留まる。</td></tr>
+    <tr><td>pytest legacy</td><td><code>.venv</code> に pytest がないため v0.9.2 以前の legacy test 群は未実行。</td></tr>
   </table></div>
 
   <h3>文書・コード・測定の食い違い一覧</h3>
   <div class="tw"><table>
     <tr><th>食い違い</th><th>確認済みの事実</th></tr>
-    <tr><td>v0.9.2 baseline の TTFA</td><td>plan.md は実コール 2,400〜6,000ms と書く。実際の v092 Discord log 20261221_151759 の client metric は n=17、min 993 / median 1952 / max 8358ms。plan の幅は中央傾向を表していない。本ページでは実ログ値を優先。</td></tr>
-    <tr><td>probe bundle の metadata</td><td>v093 bundle の <code>model_name</code> は <code>v092_duplex_12b</code>、<code>model_version</code> は <code>v0.9.2</code> のまま。重み継承の事実としては正しいが、v093 生成物とだけ見ると誤読する。</td></tr>
-    <tr><td>trim の既定値</td><td><code>TtsPipeline</code> コンストラクタ既定は pre 15 / post 55ms だが、server の本番配線は 20 / 100 / 210ms。plan には 15/55ms の記述が残る。実行系は server 側が優先。</td></tr>
-    <tr><td>TTS speed の既定値</td><td><code>create_app</code> 既定は 1.05、CLI 既定は 1.0、talk_ui slider 既定は 1.05。起動経路とクライアントで「既定」が違う。</td></tr>
-    <tr><td>silence guard の説明</td><td>class 既定 10、CLI 既定 6、CLI help は 1.44s。実ログの fallback は 12 full-step count で約 2.88s と整合。どれを「仕様」とみなすか未定。</td></tr>
-    <tr><td>memory 文字数</td><td>prompt は 220文字以内、<code>clean_memory_summary</code> は 320文字まで許す。実測は 220以内に収まったが、強制値は一致していない。</td></tr>
-    <tr><td>report.json の時代</td><td>19:35 の report は 20:21/20:27 の修正前。Turn 5 の <code>コンビニのおにぎりとから</code> は削除済みの mid-word cut を示す。</td></tr>
-    <tr><td>plan の eos 記述</td><td>plan 的には eos が正の待ち時間として書かれがちだが、report には -393.1ms と -25.8ms が含まれる。速さと早期割込を分けて読む必要がある。</td></tr>
-    <tr><td>worker report の artifact 対応</td><td>worker report は <code>report_integrated_tags_run2.json</code> と <code>report.json</code> が同一内容の copy と書くが、現在の両ファイルは後続 run で上書き・分岐しており同一ではない。</td></tr>
-    <tr><td>first-clause steps の default</td><td>TtsPipeline 側や create_app 側には 2 の既定が残る経路があるが、CLI / start script は 4。実運用は後者。ライブラリ利用時と CLI で違う。</td></tr>
-    <tr><td>ProactiveConfig の既定</td><td>dataclass 既定は <code>max_consecutive_initiatives=0</code>（無制限）だが、CLI 既定は 1。<code>create_app</code> を proactive_cfg なしで直接呼ぶ経路では無制限になり、CLI / start script 経由では 1 が効く。沈黙秒数・閾値・cooldown は両経路で一致。</td></tr>
-    <tr><td>motion typo</td><td><code>qestion</code>・<code>suprised</code> は typo だが Tofu 側正準名。モデル出力も typo に依存し、alias で救っている。語彙を直すには Tofu 側と同時移行が必要。</td></tr>
-    <tr><td>Talk UI の速度表示</td><td>server が 1.0 を既定化した後も UI は 1.05 を表示する。単なる表示問題ではなく cache key を変える実害がある。</td></tr>
+    <tr><td>v0.9.2 baseline TTFA</td><td><code>plan.md</code> は 2,400〜6,000ms。実 Discord log（20261221_151759、n=17）は min 993 / median 1952 / max 8358ms。</td></tr>
+    <tr><td>probe bundle metadata</td><td>v093 bundle は <code>model_name=v092_duplex_12b</code>、<code>model_version=v0.9.2</code> のまま（重み継承）。</td></tr>
+    <tr><td>trim の既定値</td><td><code>TtsPipeline</code> 既定は pre 15 / post 55ms、本番 server 配線は 20 / 100 / 210ms。<code>plan.md</code> には 15/55ms が残存。</td></tr>
+    <tr><td>TTS speed の既定値</td><td><code>create_app</code> 既定 1.05、CLI 既定 1.0、<code>talk_ui</code> slider 既定 1.05。</td></tr>
+    <tr><td>silence guard の説明</td><td>class 既定 10、CLI 既定 6、CLI help 1.44s、実ログは 12 full-step count で約 2.88s。</td></tr>
+    <tr><td>memory 文字数上限</td><td>prompt は 220 文字以内、<code>clean_memory_summary</code> は 320 文字まで許容。</td></tr>
+    <tr><td><code>report.json</code> の時代</td><td>19:35 実行で 20:21/20:27 修正前。Turn 5 の mid-word cut が残存。</td></tr>
+    <tr><td>plan の eos 記述</td><td>正の待ち時間として書かれがちだが、report には -393.1ms / -25.8ms を含む。</td></tr>
+    <tr><td>worker report の対応</td><td><code>report_integrated_tags_run2.json</code> と <code>report.json</code> が同一 copy と書くが、現在は上書き分岐済み。</td></tr>
+    <tr><td>first-clause steps 既定</td><td>ライブラリ経路に 2 が残るが、CLI / start script は 4。</td></tr>
+    <tr><td><code>ProactiveConfig</code> 既定</td><td>dataclass 既定は <code>max_consecutive_initiatives=0</code>（無制限）、CLI 既定は 1。</td></tr>
+    <tr><td>motion typo</td><td><code>qestion</code>・<code>suprised</code> は Tofu 正準名の typo。モデル出力も依存し alias で吸収。</td></tr>
+    <tr><td>Talk UI の速度表示</td><td>server 既定 1.0 化後も UI は 1.05 表示。cache key を壊す実害あり。</td></tr>
   </table></div>
 
   <h3>このページ自体の前提</h3>
   <ul class="pl">
-    <li>v092 以下は凍結なので、v0.9.3 版として <code>v093/docs/model-explainer.html</code> を新規作成した。v092 ページは構造・文体の雛形としてのみ参照した。</li>
-    <li>このページ作成では GPU benchmark を再実行していない。数値は artifact 転記であり、コードと矛盾する場合はコード優先で注記した。</li>
-    <li>「実ログの guard は約 2.88s」は直接の仕様値ではなく、decision interval・counter・ACT_SPEAK 時刻からの推定を含む観察である。確定には instrumented rerun が必要。</li>
-    <li>実 <code>/talk</code> の client TTFA はサーバ時計ではなくブラウザの mic level heuristic と performance.now に基づく。音声出力デバイス遅延までは含まない。</li>
+    <li>v092 以下は凍結のため、<code>v093/docs/model-explainer.html</code> を 9 章一本道の深掘り構成として再構築した。</li>
+    <li>GPU benchmark は再実行せず、既存 artifact と commit <code>2c31abe</code> 時点のソースから転記した。</li>
+    <li>実 <code>/talk</code> の client TTFA はブラウザの mic level heuristic と <code>performance.now</code> に基づき、音声出力デバイス遅延までは含まない。</li>
   </ul>
 </section>
 
-<footer>tofu-duplex v0.9.3 · v093/docs/model-explainer.html · 2026-12-21 · 数値は上記 artifact と commit 2c31abe 時点のコードから転記。模式図は実測ではありません。</footer>
+<footer>tofu-duplex v0.9.3 · v093/docs/model-explainer.html · 2026-12-22 · 数値は上記 artifact と commit 2c31abe 時点のコードから転記。模式図は実測ではありません。</footer>
 </main>
 
 <script>
@@ -999,8 +640,288 @@ footer{margin-top:5rem;padding-top:1.5rem;border-top:1px solid var(--i10);font-s
 const $=(s,r=document)=>r.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
-/* しきい値の模式図 */
+/* Ch 01: TTFA per-turn interactive breakdown (verify_v093/report.json) */
 (function(){
+  const btnWrap=$("#ttfa-turns"),svg=$("#ttfa-svg"),rd=$("#ttfa-read");
+  if(!svg||!btnWrap)return;
+  const TURNS=[
+    {t:1,eos:-393.1,llm:234.9,tts:127.6,lead:30,out:10,ttfa:9.4,c0:"最新の論文を読み漁っているトウフでも、"},
+    {t:2,eos:156.6,llm:141.0,tts:108.6,lead:20,out:10,ttfa:436.2,c0:"北海道への旅行なんて素敵ですね"},
+    {t:3,eos:149.7,llm:143.2,tts:107.9,lead:20,out:10,ttfa:430.7,c0:"モカって可愛い名前の猫ちゃんですね"},
+    {t:4,eos:9.0,llm:324.3,tts:173.8,lead:20,out:10,ttfa:537.0,c0:"雨の日は外に出るのが億劫になっちゃいますよね [motion:think]。"},
+    {t:5,eos:137.7,llm:142.9,tts:81.5,lead:20,out:10,ttfa:392.1,c0:"コンビニのおにぎりとから"},
+    {t:6,eos:40.4,llm:142.8,tts:76.5,lead:20,out:10,ttfa:289.6,c0:"コーヒーを飲みすぎると、"},
+    {t:7,eos:88.2,llm:121.5,tts:66.0,lead:20,out:10,ttfa:305.7,c0:"講義があるなら、"},
+    {t:8,eos:106.3,llm:369.1,tts:221.2,lead:20,out:10,ttfa:726.6,c0:"最近は機械学習の分野で新しいアルゴリズムに関する論文をいくつか読んでいます [motion:think]。"},
+    {t:9,eos:-25.8,llm:168.2,tts:92.8,lead:20,out:10,ttfa:265.2,c0:"猫の名前はモカですし、"},
+    {t:10,eos:14.6,llm:315.9,tts:157.7,lead:20,out:10,ttfa:518.2,c0:"ええと、解析学と線形代数が難しくて困っていることや、"}
+  ];
+  let sel=7; // Turn 8 default to show punctuation impact clearly
+  btnWrap.innerHTML=TURNS.map((d,i)=>`<button type="button" data-i="${i}" class="${i===sel?"on":""}">T${d.t}</button>`).join("");
+  function draw(){
+    const d=TURNS[sel];
+    const W=700,L=260,R=30,X=v=>L+(v/800)*(W-L-R);
+    const x0=X(0);
+    let s="";
+    [-400,-200,0,200,400,600,800].forEach(v=>{
+      const xv=X(v);
+      if(xv<12||xv>W-12)return;
+      s+=`<line class="axis" x1="${xv}" x2="${xv}" y1="24" y2="176" ${v===0?'stroke="var(--ink)" stroke-width="1.2"':'stroke-dasharray="2 4"'}/>`;
+      s+=`<text class="mh" x="${xv}" y="192" text-anchor="middle">${v}ms</text>`;
+    });
+    const y=56,h=38;
+    const drawSeg=(from,dur,col,op,label,textCol)=>{
+      const a=Math.min(X(from),X(from+dur)),w=Math.max(2,Math.abs(X(from+dur)-X(from)));
+      let r=`<rect x="${a}" y="${y}" width="${w}" height="${h}" rx="3" fill="${col}" opacity="${op}"/>`;
+      if(w>42)r+=`<text x="${a+w/2}" y="${y+23}" text-anchor="middle" style="fill:${textCol};font-size:10.5px;font-weight:700">${label}</text>`;
+      return r;
+    };
+    const neg=d.eos<0;
+    s+=drawSeg(0,d.eos,neg?"var(--i30)":"var(--i45)",neg?.75:.85,neg?`${d.eos}`:`eos`,neg?"var(--ink)":"var(--paper)");
+    let cur=d.eos;
+    s+=drawSeg(cur,d.llm,"var(--ink)",.92,`llm ${d.llm.toFixed(0)}`,"var(--paper)");cur+=d.llm;
+    s+=drawSeg(cur,d.tts,"var(--accent)",.88,`tts ${d.tts.toFixed(0)}`,"var(--paper)");cur+=d.tts;
+    s+=drawSeg(cur,d.lead,"var(--i60)",.85,"","var(--paper)");cur+=d.lead;
+    s+=drawSeg(cur,d.out,"var(--i30)",.9,"","var(--ink)");cur+=d.out;
+    s+=`<text class="m" x="16" y="20">0ms = ユーザー音声終了（理想終端）</text>`;
+    s+=`<text class="t" x="16" y="136">Turn ${d.t} 合計 TTFA = ${d.ttfa.toFixed(1)} ms${neg?"　※ eos が負（語尾踏み込みの疑い）":""}</text>`;
+    s+=`<text class="m" x="16" y="156">clause0: ${esc(d.c0.slice(0,48))}${d.c0.length>48?"…":""}</text>`;
+    const parts=`eos ${d.eos.toFixed(1)} + llm_c0 ${d.llm.toFixed(1)} + tts0 ${d.tts.toFixed(1)} + lead ${d.lead} + out ${d.out} = ${(d.eos+d.llm+d.tts+d.lead+d.out).toFixed(1)} ms`;
+    rd.textContent=parts;
+    svg.innerHTML=s;
+    btnWrap.querySelectorAll("button").forEach(b=>b.classList.toggle("on",+b.dataset.i===sel));
+  }
+  btnWrap.querySelectorAll("button").forEach(b=>{
+    b.addEventListener("click",()=>{sel=+b.dataset.i;draw();});
+  });
+  draw();
+})();
+
+/* Ch 02: 120ms substep peek vs 240ms full step simulator */
+(function(){
+  const svg=$("#pb-svg"),rng=$("#pb-t"),out=$("#pb-out"),btnPlay=$("#pb-play"),btnPeek=$("#pb-peek");
+  if(!svg||!rng)return;
+  let peek=true,timer=null;
+  const END=1520,MAX=2400;
+  // Illustrative monotonic rise after speech end
+  const prob=t=>{
+    if(t<END-80)return 0.05;
+    if(t<END+80)return 0.08+(t-(END-80))/160*0.30;
+    return Math.min(0.96,0.38+(1-Math.exp(-(t-(END+80))/150))*0.62);
+  };
+  function detectTime(usePeek){
+    const step=usePeek?120:240;
+    for(let t=step;t<=MAX;t+=step){
+      if(prob(t)>=0.5)return t;
+    }
+    return MAX;
+  }
+  function draw(){
+    const now=+rng.value;
+    out.textContent=now+" ms";
+    const W=700,L=52,R=20,X=t=>L+(t/MAX)*(W-L-R);
+    const det=detectTime(peek),detOther=detectTime(!peek);
+    let s="";
+    // Band 1: audio envelope
+    s+=`<text class="mh" x="${L-8}" y="38" text-anchor="end">音声</text>`;
+    let env=`M${X(0)} 52 `;
+    for(let t=0;t<=MAX;t+=20){
+      const amp=t<END?18+10*Math.sin(t/55)*Math.sin(t/130):1.5;
+      env+=`L${X(t).toFixed(1)} ${(52-Math.abs(amp)).toFixed(1)} `;
+    }
+    env+=`L${X(MAX)} 52 Z`;
+    s+=`<path d="${env}" fill="var(--i15)" stroke="var(--i45)" stroke-width="1"/>`;
+    s+=`<line x1="${X(END)}" x2="${X(END)}" y1="20" y2="232" stroke="var(--ink)" stroke-dasharray="3 3" opacity=".6"/>`;
+    s+=`<text class="mh" x="${X(END)+4}" y="28">発話終端 ${END}ms</text>`;
+    // Band 2: decision grid
+    s+=`<text class="mh" x="${L-8}" y="96" text-anchor="end">格子</text>`;
+    s+=`<line class="axis" x1="${X(0)}" x2="${X(MAX)}" y1="92" y2="92"/>`;
+    for(let t=0;t<=MAX;t+=120){
+      const full=t%240===0;
+      if(!full&&!peek)continue;
+      const col=t<=now?(full?"var(--ink)":"var(--accent)"):"var(--i15)";
+      const h=full?14:9;
+      s+=`<line x1="${X(t)}" x2="${X(t)}" y1="${92-h}" y2="${92+h}" stroke="${col}" stroke-width="${full?2:1.3}"/>`;
+    }
+    // Band 3: probability curve
+    const Y=p=>220-p*96;
+    s+=`<text class="mh" x="${L-8}" y="${Y(0.5)+3}" text-anchor="end">0.5</text>`;
+    s+=`<line class="axis" x1="${X(0)}" x2="${X(MAX)}" y1="${Y(0)}" y2="${Y(0)}"/>`;
+    s+=`<line x1="${X(0)}" x2="${X(MAX)}" y1="${Y(0.5)}" y2="${Y(0.5)}" stroke="var(--accent)" stroke-dasharray="4 3" opacity=".7"/>`;
+    let pth="";
+    for(let t=0;t<=now;t+=40)pth+=(t?"L":"M")+X(t).toFixed(1)+" "+Y(prob(t)).toFixed(1)+" ";
+    if(pth)s+=`<path d="${pth}" fill="none" stroke="var(--ink)" stroke-width="2"/>`;
+    // Detection marker
+    if(now>=det){
+      s+=`<circle cx="${X(det)}" cy="${Y(prob(det))}" r="5" fill="var(--accent)"/>`;
+      s+=`<text x="${X(det)}" y="${Y(prob(det))-10}" text-anchor="middle" style="fill:var(--accent);font-size:11px;font-weight:700">SPEAK ${det}ms (+${det-END})</text>`;
+    }
+    // Now playhead
+    s+=`<line x1="${X(now)}" x2="${X(now)}" y1="20" y2="232" stroke="var(--accent)" stroke-width="1.5" opacity=".7"/>`;
+    [0,480,960,1440,1920,2400].forEach(t=>{
+      s+=`<text class="mh" x="${X(t)}" y="248" text-anchor="middle">${t}</text>`;
+    });
+    const diff=Math.abs(det-detOther);
+    s+=`<text class="m" x="${L}" y="268">${peek?"120ms peek 有効":"240ms full step のみ"}：検出 ${det}ms（遅延 +${det-END}ms）　|　比較：もう一方は ${detOther}ms（差 ${diff}ms）</text>`;
+    svg.innerHTML=s;
+    btnPeek.classList.toggle("on",peek);
+    btnPeek.textContent=peek?"120ms peek あり":"240ms のみ";
+  }
+  rng.addEventListener("input",draw);
+  btnPeek.addEventListener("click",()=>{peek=!peek;draw();});
+  btnPlay.addEventListener("click",()=>{
+    if(timer){clearInterval(timer);timer=null;btnPlay.textContent="▶ 再生";return;}
+    if(+rng.value>=MAX)rng.value=0;
+    btnPlay.textContent="■ 停止";
+    timer=setInterval(()=>{
+      const n=+rng.value+40;
+      if(n>MAX){clearInterval(timer);timer=null;btnPlay.textContent="▶ 再生";return;}
+      rng.value=n;draw();
+    },60);
+  });
+  draw();
+})();
+
+/* Ch 04: LLM + TTS prefetch overlap simulator */
+(function(){
+  const svg=$("#pipe-svg"),rd=$("#pipe-read"),cWrap=$("#pipe-cache"),lWrap=$("#pipe-len");
+  if(!svg)return;
+  let cache="hit",len="short";
+  function draw(){
+    const llm=len==="short"?143:369;
+    const synth=len==="short"?77:221;
+    const eos=len==="short"?40:106;
+    const lead=20,out=10;
+    const ttsStart=cache==="hit"?eos+llm*0.85:eos+llm;
+    const ttsWait=cache==="hit"?Math.max(18,ttsStart+synth-(eos+llm)):synth;
+    const total=eos+llm+ttsWait+lead+out;
+    const W=700,L=96,R=24,X=v=>L+(v/800)*(W-L-R);
+    let s="";
+    [0,200,400,600,800].forEach(v=>{
+      s+=`<line class="axis" x1="${X(v)}" x2="${X(v)}" y1="18" y2="138" stroke-dasharray="2 4"/>`;
+      s+=`<text class="mh" x="${X(v)}" y="152" text-anchor="middle">${v}ms</text>`;
+    });
+    const bar=(y,lab,a,dur,col,op,tx)=>{
+      const x1=X(a),w=Math.max(3,X(a+dur)-x1);
+      return `<text class="mh" x="${L-8}" y="${y+18}" text-anchor="end">${lab}</text>`+
+        `<rect x="${x1}" y="${y}" width="${w}" height="24" rx="3" fill="${col}" opacity="${op}"/>`+
+        (w>46?`<text x="${x1+w/2}" y="${y+16}" text-anchor="middle" style="fill:var(--paper);font-size:10.5px">${tx}</text>`:"");
+    };
+    s+=bar(26,"eos 判定",0,eos,"var(--i45)",.85,`${eos}`);
+    s+=bar(60,"LLM 生成",eos,llm,"var(--ink)",.92,`clause0 ${llm}ms`);
+    s+=bar(94,cache==="hit"?"TTS prefetch":"TTS 直列",ttsStart,synth,"var(--accent)",.86,`合成 ${synth}ms`);
+    s+=`<line x1="${X(eos+llm+ttsWait)}" x2="${X(eos+llm+ttsWait)}" y1="18" y2="138" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="3 2"/>`;
+    s+=`<text class="m" x="${L}" y="170" style="fill:var(--ink)">合計 TTFA ≈ ${Math.round(total)}ms（内訳: eos ${eos} + llm_c0 ${llm} + 実質 tts0 待ち ${Math.round(ttsWait)} + lead 20 + out 10）</text>`;
+    svg.innerHTML=s;
+    rd.textContent=cache==="hit"
+      ?"cache hit：client が clause0 を受け取った時点で先行合成が進んでおり、実質待ちを短縮。"
+      :"cache miss：speed 不一致などで先行合成に乗れず、clause0 確定後に直列合成へ。";
+    cWrap.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b.dataset.c===cache));
+    lWrap.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b.dataset.l===len));
+  }
+  cWrap.querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{cache=b.dataset.c;draw();}));
+  lWrap.querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{len=b.dataset.l;draw();}));
+  draw();
+})();
+
+/* Ch 05: P0-3 in-generation barge-in probe simulator */
+(function(){
+  const svg=$("#bg-svg"),rng=$("#bg-t"),out=$("#bg-tv"),rd=$("#bg-read"),mWrap=$("#bg-mode");
+  if(!svg)return;
+  let mode="cont";
+  function draw(){
+    const pct=+rng.value;
+    out.textContent=pct+"%";
+    const W=700,L=90,R=20,TW=W-L-R,X=p=>L+(p/100)*TW;
+    let s="";
+    // Tracks
+    s+=`<text class="mh" x="${L-8}" y="42" text-anchor="end">LLM 生成</text>`;
+    s+=`<text class="mh" x="${L-8}" y="88" text-anchor="end">相手音声</text>`;
+    s+=`<text class="mh" x="${L-8}" y="132" text-anchor="end">KV 操作</text>`;
+    const stopP=mode==="yield"?56:100;
+    const genEnd=Math.min(pct,stopP);
+    if(genEnd>0){
+      s+=`<rect x="${X(0)}" y="24" width="${X(genEnd)-X(0)}" height="28" rx="3" fill="var(--ink)" opacity=".88"/>`;
+      if(genEnd>15)s+=`<text x="${(X(0)+X(genEnd))/2}" y="42" text-anchor="middle" style="fill:var(--paper);font-size:10.5px">${mode==="yield"&&pct>=stopP?"生成中止 (YIELD)":"token 生成中"}</text>`;
+    }
+    if(mode==="yield"){
+      const uStart=24;
+      if(pct>uStart){
+        s+=`<rect x="${X(uStart)}" y="70" width="${X(pct)-X(uStart)}" height="28" rx="3" fill="var(--accent)" opacity=".45"/>`;
+        if(pct>uStart+12)s+=`<text x="${X(uStart)+6}" y="88" style="fill:var(--ink);font-size:10.5px">割込音声（_playing_frames）</text>`;
+      }
+      if(pct>=56){
+        s+=`<rect x="${X(56)}" y="114" width="${X(Math.min(pct,100))-X(56)}" height="28" rx="3" fill="var(--i10)" stroke="var(--accent)" stroke-dasharray="3 2"/>`;
+        s+=`<text x="${X(58)}" y="132" style="fill:var(--accent);font-size:10.5px">rollback ＋ 480ms pre-roll carryover</text>`;
+      }
+    }else{
+      s+=`<rect x="${X(0)}" y="70" width="${TW}" height="28" rx="3" fill="var(--i05)"/>`;
+      s+=`<text class="mh" x="${X(4)}" y="88">無音（in_gen_silence_skip で probe 省略可）</text>`;
+    }
+    // Probe ticks every 14%
+    [14,28,42,56,70,84].forEach(p=>{
+      if(mode==="yield"&&p>56)return;
+      if(pct<p)return;
+      const hit=mode==="yield"&&p===56;
+      s+=`<line x1="${X(p)}" x2="${X(p)}" y1="20" y2="146" stroke="${hit?"var(--accent)":"var(--i45)"}" stroke-width="${hit?2:1}" stroke-dasharray="${hit?"":"2 3"}"/>`;
+      s+=`<circle cx="${X(p)}" cy="128" r="${hit?5:3.5}" fill="${hit?"var(--accent)":"var(--i60)"}"/>`;
+      s+=`<text class="mh" x="${X(p)}" y="160" text-anchor="middle" ${hit?'style="fill:var(--accent);font-weight:700"':""}>${hit?"YIELD":"4tok"}</text>`;
+    });
+    s+=`<line x1="${X(pct)}" x2="${X(pct)}" y1="16" y2="148" stroke="var(--accent)" stroke-width="1.3" opacity=".5"/>`;
+    svg.innerHTML=s;
+    rd.textContent=mode==="cont"
+      ?"割込なし：各 4 token 境界で仮想 EVT_PLAYING を試し、KV を検査前へ末尾カットして生成を継続。"
+      :(pct<56?"割込音声が _playing_frames に蓄積中。次の 4 token 境界で playing probe が発火。":"YIELD 確定：spokenPrefix だけ履歴に残し、onset 前 480ms pre-roll を付けて次ターンへ接続。");
+    mWrap.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b.dataset.m===mode));
+  }
+  rng.addEventListener("input",draw);
+  mWrap.querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.m;draw();}));
+  draw();
+})();
+
+/* Ch 07: Silence timeline for memory / continuation / initiative */
+(function(){
+  const svg=$("#sil-svg"),rng=$("#sil-t"),out=$("#sil-tv"),rd=$("#sil-read"),sWrap=$("#sil-src");
+  if(!svg)return;
+  let src="normal";
+  function draw(){
+    const t=+rng.value;
+    out.textContent=t.toFixed(2)+" s";
+    const W=700,L=24,R=24,X=v=>L+(v/10)*(W-L-R);
+    let s=`<line class="axis" x1="${X(0)}" x2="${X(10)}" y1="68" y2="68"/>`;
+    [0,2,4,6,8,10].forEach(v=>{
+      s+=`<line class="axis" x1="${X(v)}" x2="${X(v)}" y1="62" y2="74"/>`;
+      s+=`<text class="mh" x="${X(v)}" y="90" text-anchor="middle">${v}秒</text>`;
+    });
+    const evs=[
+      {at:0.96,lab:"memory 要約",sub:"quiet_run≥4tick",col:"var(--ink)",show:true},
+      {at:2.4,lab:"continuation 判定",sub:"10 tick / 2.4s",col:"var(--accent)",show:src==="yield"},
+      {at:6.96,lab:"initiative 判定",sub:"29 tick / 6.96s",col:"var(--accent)",show:src==="normal"}
+    ];
+    evs.forEach(e=>{
+      if(!e.show)return;
+      const done=t>=e.at;
+      s+=`<circle cx="${X(e.at)}" cy="68" r="${done?6:4.5}" fill="${done?e.col:"var(--paper)"}" stroke="${e.col}" stroke-width="2"/>`;
+      s+=`<text x="${X(e.at)}" y="34" text-anchor="middle" style="font-size:11px;font-weight:700;fill:${done?e.col:"var(--i45)"}">${e.lab}</text>`;
+      s+=`<text class="mh" x="${X(e.at)}" y="50" text-anchor="middle">${e.sub}</text>`;
+    });
+    s+=`<line x1="${X(t)}" x2="${X(t)}" y1="16" y2="104" stroke="var(--accent)" stroke-width="1.5" opacity=".75"/>`;
+    s+=`<text class="m" x="${L}" y="118">※ 発話が 1 フレームでも入ると進行中の要約は 4 token 以内に中断、自発判定は即キャンセル</text>`;
+    svg.innerHTML=s;
+    if(t<0.96)rd.textContent="静かな隙間をカウント中。まだ memory / 自発ともに発火しない。";
+    else if(src==="yield"&&t>=2.4)rd.textContent="continuation 判定点を通過（YES 確率 ≥ 0.05 なら中断した説明の続きを 1〜2 文）。";
+    else if(src==="normal"&&t>=6.96)rd.textContent="initiative 判定点を通過（YES 確率 ≥ 0.05 なら未解決の問いを拾って 1 文）。";
+    else rd.textContent="pending_mem > 0 なら memory 要約が最優先で発火（1.2〜1.9s）。完了後に自発判定へ。";
+    sWrap.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b.dataset.s===src));
+  }
+  rng.addEventListener("input",draw);
+  sWrap.querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{src=b.dataset.s;draw();}));
+  draw();
+})();
+
+/* Ch 06: しきい値の模式図 */
+(function(){
+  const svg=$("#hyst");if(!svg)return;
   const bumps=[[12,.93,2.2],[30,.84,2.5],[46,.92,1.8],[50,.94,1.8],[68,.88,2.2]];
   const P=Array.from({length:80},(_,t)=>Math.min(.98,.04+bumps.reduce((s,[c,a,w])=>s+a*Math.exp(-(((t-c)/w)**2)),0)));
   const thr=.9,rel=.4,L=34,R=8,T=14,B=26,W=700,H=200,pw=W-L-R,ph=H-T-B;
@@ -1015,29 +936,30 @@ const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",
   s+=`<line class="ac" x1="${L}" x2="${W-R}" y1="${Y(thr)}" y2="${Y(thr)}"/><text class="m" x="${L+4}" y="${Y(thr)-6}" style="fill:var(--accent)">発火 0.90</text>`;
   fires.forEach(t=>s+=`<circle class="acf" cx="${X(t)}" cy="${Y(P[t])}" r="4.5"/><text x="${X(t)}" y="${Y(P[t])-10}" text-anchor="middle" style="fill:var(--accent);font-weight:700">相槌</text>`);
   s+=`<text class="m" x="${X(30)+16}" y="${Y(.62)}">0.84 止まり → 鳴らない</text>`;
-  $("#hyst").innerHTML=s;
+  svg.innerHTML=s;
 })();
 
-/* v0.9.2 の相槌通し再生（継承機構の例） */
-const EV=[
- [14.4,"相槌","すごいですね。","p 0.943 / 78"],
- [22.8,"相槌","えっ、30キロ地点ですか。","p 0.911 / 159"],
- [31.92,"相槌","わあ。","p 0.936 / 81"],
- [36.24,"返答","すごいです、本当におめでとうございます。ご学友、最後まで走り切ったのは本当に素晴らしいことですよ。","355"],
- [55.2,"返答","わあ、保護猫シェルターの件ですね。素敵な活動だと思いますよ。","244"],
- [56.88,"割り込み","声を止めた。相手に届いたのは「わあ、保護猫」まで","—"],
- [63.12,"相槌","ええ、詳しく教えてくださるんですね。","p 0.936 / 156"],
- [67.2,"相槌","あ、猫ちゃんですね。","p 0.912 / 121"],
- [76.8,"相槌","そっとしてくれたのですね。","p 0.933 / 135"],
- [83.28,"返答","それは運命的な出会いですね。その子との生活が始まるのが楽しみですね。","293"],
- [100.56,"相槌","あ、何かが飛んできたんですね。","p 0.906 / 159"],
- [105.12,"相槌","えっ、自転車から何か飛び出してきたんですか。","p 0.944 / 200"],
- [110.16,"相槌","うわぁ、びっくりしましたね。","p 0.909 / 156"],
- [123.12,"相槌","パンクって大変ですよね。","p 0.915 / 131"],
- [125.28,"返答","自転車のパンクは大変でしたね。でも自力で直せたのはすごいです。","335"],
- [139.92,"自発判定","initiative → NO（確率 0.0 ＜ 0.05）。何も言わない","—"]
-];
+/* Ch 06: v0.9.2 の相槌通し再生（継承機構の例） */
 (function(){
+  const tl=$("#tl"),tb=$("#tltable");if(!tl||!tb)return;
+  const EV=[
+   [14.4,"相槌","すごいですね。","p 0.943 / 78"],
+   [22.8,"相槌","えっ、30キロ地点ですか。","p 0.911 / 159"],
+   [31.92,"相槌","わあ。","p 0.936 / 81"],
+   [36.24,"返答","すごいです、本当におめでとうございます。ご学友、最後まで走り切ったのは本当に素晴らしいことですよ。","355"],
+   [55.2,"返答","わあ、保護猫シェルターの件ですね。素敵な活動だと思いますよ。","244"],
+   [56.88,"割り込み","声を止めた。相手に届いたのは「わあ、保護猫」まで","—"],
+   [63.12,"相槌","ええ、詳しく教えてくださるんですね。","p 0.936 / 156"],
+   [67.2,"相槌","あ、猫ちゃんですね。","p 0.912 / 121"],
+   [76.8,"相槌","そっとしてくれたのですね。","p 0.933 / 135"],
+   [83.28,"返答","それは運命的な出会いですね。その子との生活が始まるのが楽しみですね。","293"],
+   [100.56,"相槌","あ、何かが飛んできたんですね。","p 0.906 / 159"],
+   [105.12,"相槌","えっ、自転車から何か飛び出してきたんですか。","p 0.944 / 200"],
+   [110.16,"相槌","うわぁ、びっくりしましたね。","p 0.909 / 156"],
+   [123.12,"相槌","パンクって大変ですよね。","p 0.915 / 131"],
+   [125.28,"返答","自転車のパンクは大変でしたね。でも自力で直せたのはすごいです。","335"],
+   [139.92,"自発判定","initiative → NO（確率 0.0 ＜ 0.05）。何も言わない","—"]
+  ];
   const W=700,L=8,R=8,TOT=140.88,X=t=>L+t/TOT*(W-L-R);
   let s=`<line class="axis" x1="${L}" x2="${W-R}" y1="66" y2="66"/>`;
   [0,30,60,90,120].forEach(t=>s+=`<text class="m" x="${X(t)}" y="84" text-anchor="middle">${t}秒</text>`);
@@ -1049,12 +971,13 @@ const EV=[
     else s+=`<circle cx="${X(t)}" cy="58" r="4" fill="none" stroke="var(--i60)" stroke-width="1.5"/>`;
   });
   s+=`<text class="m" x="${L}" y="9">● 相槌　▬ 返答（長さ＝再生時間）　✕ 割り込み　○ 自発判定</text>`;
-  $("#tl").innerHTML=s;
-  $("#tltable").insertAdjacentHTML("beforeend",EV.map(([t,k,x,m])=>`<tr><td class="n">${t.toFixed(1)}</td><td class="nw ${k==="割り込み"?"ng":""}" style="${k==="割り込み"?"":"font-weight:400;color:var(--i60)"}">${k}</td><td>${esc(x)}</td><td class="n">${m}</td></tr>`).join(""));
+  tl.innerHTML=s;
+  tb.insertAdjacentHTML("beforeend",EV.map(([t,k,x,m])=>`<tr><td class="n">${t.toFixed(1)}</td><td class="nw ${k==="割り込み"?"ng":""}" style="${k==="割り込み"?"":"font-weight:400;color:var(--i60)"}">${k}</td><td>${esc(x)}</td><td class="n">${m}</td></tr>`).join(""));
 })();
 
-/* v0.9.2 校正時のゲート表 */
+/* Ch 08: v0.9.2 校正時のゲート表 */
 (function(){
+  const tb=$("#gtable");if(!tb)return;
   const G=[
    {n:"ambient_5min",d:"環境音だけの 5 分間で、勝手に反応した回数（/分）",v:0,t:.2,dir:"le",lo:0,hi:.3,u:"/分",ci:"0 回 / 300 秒",txt:"0.0"},
    {n:"mid_speech_interrupt",d:"相手がまだ話している途中のクリップ（209 件）で、AI が返事を始めてしまった割合",v:6.22,t:10,dir:"le",lo:0,hi:15,u:"%",ci:[2.93,9.72]},
@@ -1074,7 +997,366 @@ const EV=[
     const val=g.txt||`${g.v}${g.u}`;
     return `<tr><td style="min-width:15rem">${g.n}<br><span class="g" style="font-weight:400">${g.d}</span></td><td class="nw">${svg}<span class="g">${val} ${g.dir==="le"?"≤":"≥"} ${g.t}${g.u}　<b class="ok">PASS</b></span></td><td class="n ${cross?"ng":""}">${isCI?g.ci[0]+" 〜 "+g.ci[1]+(cross?"<br>基準をまたぐ":""):g.ci}</td><td class="n ${margin<6?"ng":""}">${g.n==="ambient_5min"?"—":margin.toFixed(1)+"%"}</td></tr>`;
   }).join("");
-  $("#gtable").insertAdjacentHTML("beforeend",rows);
+  tb.insertAdjacentHTML("beforeend",rows);
+})();
+
+/* ===== Ch 03: KV widgets ===== */
+
+/* Widget 1: cost of prediction with/without cache */
+(function(){
+  const svg=$("#cost-svg"),rng=$("#cost-n"),out=$("#cost-nv");
+  if(!svg)return;
+  const W=700,L=150,R=20,T=30,ROW=44,G0=24;
+  const attn=N=>{
+    const swa=16*4*Math.min(N,1024)*256*40/1e9;
+    const gl=16*4*N*512*8/1e9;
+    return swa+gl;
+  };
+  function fmt(g){
+    if(g>=1000)return (g/1000).toFixed(1)+" TFLOP";
+    return g.toFixed(1)+" GFLOP";
+  }
+  function draw(){
+    const N=+rng.value;
+    out.textContent=N;
+    const nc=N*G0, ca=G0+attn(N);
+    const lo=Math.log10(10),hi=Math.log10(3e5);
+    const X=v=>L+(Math.log10(v)-lo)/(hi-lo)*(W-L-R);
+    let s="";
+    [30,100,1000,10000,100000].forEach(v=>{
+      s+=`<line class="axis" x1="${X(v)}" x2="${X(v)}" y1="${T-8}" y2="${T+2*ROW+10}" stroke-dasharray="2 4"/>`;
+      s+=`<text class="mh" x="${X(v)}" y="${T+2*ROW+24}" text-anchor="middle">${v>=1000?(v/1000)+"T":v+"G"}</text>`;
+    });
+    const bar=(y,label,v,col)=>{
+      let r=`<text class="m" x="${L-8}" y="${y+13}" text-anchor="end">${label}</text>`;
+      r+=`<rect x="${L}" y="${y}" width="${Math.max(2,X(v)-L)}" height="20" rx="2" fill="${col}"/>`;
+      r+=`<text class="m" x="${X(v)+6}" y="${y+14}" style="fill:var(--ink);font-weight:700">${fmt(v)}</text>`;
+      return r;
+    };
+    s+=bar(T,"キャッシュなし",nc,"var(--accent)");
+    s+=bar(T+ROW,"キャッシュあり",ca,"var(--ink)");
+    const ratio=Math.round(nc/ca);
+    s+=`<text class="m" x="${L}" y="${T+2*ROW+44}" style="fill:var(--ink)">N=${N} で ${ratio.toLocaleString()} 倍差（キャッシュありの内訳: 重み 24 GFLOP + attention ${attn(N).toFixed(1)} GFLOP）</text>`;
+    s+=`<text class="mh" x="${L}" y="${T+2*ROW+60}">横軸は log スケール。attention 分は SWA 層が min(N,1024) 位置・global 層が N 位置を読む計算</text>`;
+    svg.innerHTML=s;
+  }
+  rng.addEventListener("input",draw);
+  draw();
+})();
+
+/* Widget 2: causal attention matrix */
+(function(){
+  const svg=$("#attn-svg"),rng=$("#attn-n"),out=$("#attn-nv");
+  if(!svg)return;
+  let hov=-1;
+  function draw(){
+    const N=+rng.value;
+    out.textContent=N;
+    const L=60,T=34,S=Math.min(20,(620)/N);
+    let s="";
+    s+=`<text class="mh" x="${L-8}" y="${T-14}">読む側 i ↓</text><text class="mh" x="${L+N*S+8}" y="${T-14}">← 読まれる側 j</text>`;
+    for(let i=0;i<N;i++){
+      for(let j=0;j<N;j++){
+        const ok=j<=i;
+        const x=L+j*S,y=T+i*S;
+        let fill="none",op=1;
+        if(ok){
+          if(hov===i)fill="var(--accent)",op=.92;
+          else fill="var(--ink)",op=.28;
+        }else{
+          fill="var(--i05)";op=.5;
+        }
+        s+=`<rect data-i="${i}" x="${x+1}" y="${y+1}" width="${S-2}" height="${S-2}" rx="2" fill="${fill}" opacity="${op}"/>`;
+      }
+      s+=`<text class="mh" x="${L-8}" y="${T+i*S+S/2+3}" text-anchor="end" ${hov===i?'style="fill:var(--accent);font-weight:700"':""}>${i}</text>`;
+    }
+    for(let j=0;j<N;j++)s+=`<text class="mh" x="${L+j*S+S/2}" y="${T+N*S+14}" text-anchor="middle">${j}</text>`;
+    if(hov>=0){
+      s+=`<text class="m" x="${L}" y="${T+N*S+34}" style="fill:var(--accent);font-weight:700">位置 ${hov} は位置 0〜${hov} の key/value だけを読む（未来はゼロ）</text>`;
+    }else{
+      s+=`<text class="m" x="${L}" y="${T+N*S+34}">対角より右上は全部ゼロ：未来を読むマスは存在しない</text>`;
+    }
+    svg.innerHTML=s;
+    svg.querySelectorAll("rect[data-i]").forEach(r=>{
+      r.addEventListener("mouseenter",()=>{hov=+r.dataset.i;draw();});
+      r.addEventListener("mouseleave",()=>{hov=-1;draw();});
+    });
+  }
+  rng.addEventListener("input",draw);
+  draw();
+})();
+
+/* Widget 3: rollback tail-cut vs head-shift */
+(function(){
+  const svg=$("#rb-svg"),rng=$("#rb-pos"),out=$("#rb-posv"),chk=$("#rb-head");
+  if(!svg)return;
+  function arrow(cx,cy,ang,col,dash){
+    const a=ang*Math.PI/180,x2=cx+9*Math.cos(a),y2=cy-9*Math.sin(a);
+    return `<line x1="${cx}" y1="${cy}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="1.6" ${dash?'stroke-dasharray="2 2"':""} marker-end="url(#rbh)"/>`;
+  }
+  function draw(){
+    const P=+rng.value,head=chk.checked;
+    out.textContent=P;
+    const N=40,L=30,T=30,S=(640)/N;
+    let s=`<defs><marker id="rbh" markerWidth="5" markerHeight="5" refX="3" refY="2" orient="auto"><path d="M0 0L4 2L0 4z" fill="var(--i60)"/></marker></defs>`;
+    if(!head){
+      s+=`<text class="m" x="${L}" y="${T-8}">末尾カット：位置 ${P} 以降を消す</text>`;
+      for(let i=0;i<N;i++){
+        const gone=i>=P,x=L+i*S,y=T+8;
+        s+=`<rect x="${x+1}" y="${y}" width="${S-2}" height="22" rx="2" fill="${gone?"none":"var(--ink)"}" opacity="${gone?1:.3}" ${gone?'stroke="var(--i15)" stroke-dasharray="3 2"':""}/>`;
+        s+=`<text class="mh" x="${x+S/2}" y="${y+15}" text-anchor="middle" ${gone?'style="fill:var(--i45)"':""}>${i}</text>`;
+      }
+      s+=`<text class="m" x="${L}" y="${T+60}">残った 0〜${P-1} の key/value は消す前と bit 単位で同じ（未来に依存しないから）</text>`;
+      s+=`<text class="mh" x="${L}" y="${T+80}">点線 = 消えた位置。参照関係は prefix 側から見て何も変わらない</text>`;
+      const y2=T+120;
+      for(let i=0;i<8;i++){
+        const x=L+i*S*2.2;
+        s+=arrow(x,y2+10,i*30,"var(--i60)",false);
+        s+=`<text class="mh" x="${x}" y="${y2+34}" text-anchor="middle">${i}</text>`;
+      }
+      s+=`<text class="mh" x="${L+8*S*2.2+14}" y="${y2+16}">各 key の向き = 絶対位置に比例した RoPE 回転（変わらない）</text>`;
+    }else{
+      const K=N-P;
+      s+=`<text class="m" x="${L}" y="${T-8}">もし先頭 ${K} 個を削って詰めたら（＝実際にはできない操作）</text>`;
+      for(let i=0;i<N-K;i++){
+        const x=L+i*S,y=T+8,orig=i+K;
+        s+=`<rect x="${x+1}" y="${y}" width="${S-2}" height="22" rx="2" fill="var(--ink)" opacity=".3"/>`;
+        s+=`<text class="mh" x="${x+S/2}" y="${y+15}" text-anchor="middle">${orig}</text>`;
+        s+=`<text x="${x+S/2}" y="${y+36}" text-anchor="middle" style="fill:var(--accent);font-size:10px">✕${i}</text>`;
+      }
+      s+=`<text class="m" x="${L}" y="${T+66}" style="fill:var(--accent)">中身は元の位置番号（${K}〜）の key のままなのに、参照側は 0〜 として読む → 全てずれる</text>`;
+      const y2=T+96;
+      for(let i=0;i<8;i++){
+        const x=L+i*S*2.2;
+        s+=arrow(x,y2+10,(i+K)*30,"var(--i60)",false);
+        s+=arrow(x,y2+10,i*30,"var(--accent)",true);
+      }
+      s+=`<text class="mh" x="${L+8*S*2.2+14}" y="${y2+6}">実線 = key が持つ回転（元の位置のまま）</text>`;
+      s+=`<text class="mh" x="${L+8*S*2.2+14}" y="${y2+22}" style="fill:var(--accent)">点線 = 新しい位置なら必要な回転 → 一致しない</text>`;
+    }
+    svg.innerHTML=s;
+  }
+  rng.addEventListener("input",draw);
+  chk.addEventListener("change",draw);
+  draw();
+})();
+
+/* Widget 4: 240ms tick lifecycle simulation */
+(function(){
+  const svg=$("#tick-svg"),rng=$("#tick-t"),out=$("#tick-tv"),rd=$("#tick-read"),modeEl=$("#tick-mode");
+  if(!svg)return;
+  let mode="ctl";
+  const PRE=1200,OPEN=6;
+  const SPEECH0=72,SPEECH1=143,SPEAK_AT=161,NF=216;
+  function simulate(){
+    const states=[];
+    let kv_audio=0,pcm=0,speech_seen=false,gen=0,sealed=false,dropped=false;
+    for(let f=0;f<NF;f++){
+      let note="",tail=0,ev="";
+      const speaking=f>=SPEECH0&&f<=SPEECH1;
+      if(!sealed){
+        pcm++;
+        kv_audio++;
+        if(speaking&&!speech_seen)speech_seen=true;
+        if(f%6===5){
+          if(mode==="ctl"){tail=10;ev="probe tail を decode → ACT_* を読む";}
+          else ev="隠れ状態をプローブが読む（KV は触らない）";
+          if(!speech_seen){
+            const keep=Math.min(pcm,12);
+            if(kv_audio>keep){
+              kv_audio=keep;
+              ev+=(mode==="ctl"?"→ 消して ":"→ ")+"ACT_IDLE：span ごと巻き戻し、直近 480ms だけ残す";
+              dropped=true;
+            }else{
+              ev+="→ ACT_IDLE（まだ短いので残す）";
+            }
+          }else if(f<=SPEECH1){
+            ev+="→ 発話中：巻き戻さない";
+          }else{
+            ev+="→ 発話後の無音：SPEAK 判定を待つ";
+          }
+        }
+        if(f>=SPEAK_AT){
+          sealed=true;
+          if(mode==="opt"){tail=10;ev="ACT_SPEAK 確定：ここで初めて tail を残して span を閉じる";}
+          else{tail=10;ev="ACT_SPEAK 確定：probe tail を残したまま生成へ";}
+        }
+      }else{
+        tail=10;
+        if(f%2===0)gen++;
+        ev="返答を 1 トークンずつ生成（KV に積まれる）";
+      }
+      states.push({kv_audio,tail,gen,ev,sealed,speech_seen});
+    }
+    return states;
+  }
+  let states=simulate();
+  function draw(){
+    const f=+rng.value;
+    out.textContent=(f*0.04).toFixed(2)+"s";
+    const st=states[f];
+    const W=700,L=16,BW=640,y=40,h=34;
+    const fixedW=92,pxPos=3.4;
+    let s="";
+    const x0=L+fixedW+14;
+    s+=`<rect x="${L}" y="${y}" width="${fixedW}" height="${h}" rx="3" fill="var(--i05)"/>`;
+    s+=`<text class="mh" x="${L+fixedW/2}" y="${y+15}" text-anchor="middle">system+memory+履歴</text>`;
+    s+=`<text class="mh" x="${L+fixedW/2}" y="${y+28}" text-anchor="middle">≈${PRE} 位置（圧縮表示）</text>`;
+    let x=x0;
+    s+=`<rect x="${x}" y="${y}" width="${OPEN*pxPos}" height="${h}" fill="var(--i60)"/>`;
+    x+=OPEN*pxPos;
+    if(st.kv_audio>0){
+      const w=st.kv_audio*pxPos;
+      s+=`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="var(--accent)" opacity=".45"/>`;
+      if(w>40)s+=`<text x="${x+w/2}" y="${y+21}" text-anchor="middle" style="fill:var(--ink);font-size:11px">音声 ${st.kv_audio} フレーム</text>`;
+      x+=w;
+    }
+    if(st.tail>0){
+      const w=st.tail*pxPos;
+      s+=`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="var(--accent)" stroke="var(--accent)"/>`;
+      s+=`<text x="${x+w/2}" y="${y-6}" text-anchor="middle" style="fill:var(--accent);font-size:10px;font-weight:700">tail</text>`;
+      x+=w;
+    }
+    if(st.gen>0){
+      const w=st.gen*pxPos;
+      s+=`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="var(--ink)"/>`;
+      if(w>34)s+=`<text x="${x+w/2}" y="${y+21}" text-anchor="middle" style="fill:var(--paper);font-size:11px">返答 ${st.gen}</text>`;
+      x+=w;
+    }
+    const cur=PRE+OPEN+st.kv_audio+st.tail+st.gen;
+    s+=`<text class="m" x="${L}" y="${y+h+24}">cur_pos = <tspan style="font-weight:700;fill:var(--ink)">${cur}</tspan> / 8192　（音声部は 1 フレーム = 1 位置 = 3.4px 相当で実寸）</text>`;
+    const tl=T=>L+16+T/NF*608;
+    const ty=y+h+52;
+    s+=`<line class="axis" x1="${tl(0)}" x2="${tl(NF)}" y1="${ty}" y2="${ty}"/>`;
+    [[0,"無音"],[SPEECH0,"発話"],[SPEECH1+1,"無音"],[SPEAK_AT,"SPEAK"],[NF,""]].forEach(([t,lab],i,arr)=>{
+      s+=`<line x1="${tl(t)}" x2="${tl(t)}" y1="${ty-4}" y2="${ty+4}" stroke="var(--i15)"/>`;
+      if(lab)s+=`<text class="mh" x="${tl(t)+3}" y="${ty+18}">${lab}</text>`;
+    });
+    const cf=tl(f);
+    s+=`<line x1="${cf}" x2="${cf}" y1="${ty-10}" y2="${ty+6}" stroke="var(--accent)" stroke-width="2"/>`;
+    svg.innerHTML=s;
+    const phase=f<SPEECH0?"無音":f<=SPEECH1?"発話中":f<SPEAK_AT?"発話後の無音":"返答生成";
+    rd.textContent=`${phase}　|　${st.ev||"フレームを積み込み中"}`;
+  }
+  rng.addEventListener("input",draw);
+  modeEl.querySelectorAll("button").forEach(b=>{
+    b.addEventListener("click",()=>{
+      mode=b.dataset.m;
+      modeEl.querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b));
+      states=simulate();
+      draw();
+    });
+  });
+  states=simulate();
+  draw();
+})();
+
+/* Widget 5: 8192-position budget */
+(function(){
+  const svg=$("#bd-svg"),rs=$("#bd-sec"),rt=$("#bd-turns"),os=$("#bd-secsv"),ot=$("#bd-turnsv"),rd=$("#bd-read");
+  if(!svg)return;
+  function draw(){
+    const sec=+rs.value,nt=+rt.value;
+    os.textContent=sec+" 秒";
+    ot.textContent=nt;
+    const SYSM=450,REPLY=100,MARK=12;
+    const audioCost=Math.min(sec,20)*25+MARK;
+    let turns=[];
+    for(let i=0;i<nt;i++)turns.push({audio:audioCost,reply:REPLY});
+    let evicted=0,mem=0;
+    while(turns.length>3){const t=turns.shift();evicted++;mem+=30;}
+    let live={audio:Math.min(sec,20)*25+MARK};
+    let trimmed=0;
+    const total=()=>SYSM+mem+turns.reduce((a,t)=>a+t.audio+t.reply,0)+live.audio;
+    while(total()>6400&&turns.length>2){
+      const t=turns.shift();evicted++;mem+=30;trimmed++;
+    }
+    const T=total();
+    const W=700,L=16,BW=640,y=34,h=40,sc=BW/8192;
+    let s="";
+    s+=`<rect x="${L}" y="${y}" width="${BW}" height="${h}" rx="3" fill="none" stroke="var(--i15)"/>`;
+    const x6400=L+6400*sc,x4800=L+4800*sc;
+    let x=L;
+    const seg=(w,col,lab,sub)=>{
+      if(w<1)return "";
+      let r=`<rect x="${x}" y="${y}" width="${w*sc}" height="${h}" fill="${col}"/>`;
+      if(w*sc>52)r+=`<text x="${x+w*sc/2}" y="${y+17}" text-anchor="middle" style="fill:var(--paper);font-size:10px">${lab}</text>`;
+      if(w*sc>52)r+=`<text x="${x+w*sc/2}" y="${y+31}" text-anchor="middle" style="fill:var(--paper);font-size:9px;opacity:.8">${sub}</text>`;
+      x+=w*sc;
+      return r;
+    };
+    s+=seg(SYSM,"var(--i60)","system","450");
+    if(mem>0)s+=seg(mem,"var(--i45)","memory","+"+mem);
+    turns.forEach((t,i)=>{
+      s+=seg(t.audio,"var(--accent)","音声"+(i+1),t.audio+"");
+      s+=seg(t.reply,"var(--ink)","返答","");
+    });
+    x+=0;
+    s+=((w)=>{if(w<1)return "";const r=`<rect x="${x}" y="${y}" width="${w*sc}" height="${h}" fill="var(--accent)" opacity=".45"/><text x="${x+w*sc/2}" y="${y+17}" text-anchor="middle" style="fill:var(--ink);font-size:10px">${w*sc>46?"live":""}</text>`;x+=w*sc;return r;})(live.audio);
+    const xend=x;
+    s+=`<line x1="${x6400}" x2="${x6400}" y1="${y-8}" y2="${y+h+8}" stroke="var(--accent)" stroke-dasharray="4 3"/>`;
+    s+=`<text class="mh" x="${x6400}" y="${y-12}" text-anchor="middle" style="fill:var(--accent)">soft limit 6400</text>`;
+    s+=`<line x1="${x4800}" x2="${x4800}" y1="${y-4}" y2="${y+h+4}" stroke="var(--i60)" stroke-dasharray="2 3"/>`;
+    s+=`<text class="mh" x="${x4800}" y="${y+h+22}" text-anchor="middle">trim 先 4800</text>`;
+    s+=`<text class="mh" x="${L+BW}" y="${y+h+22}" text-anchor="end">8192</text>`;
+    s+=`<text class="m" x="${L}" y="${y+h+44}">cur_pos = <tspan style="font-weight:700;fill:${T>6400?"var(--accent)":"var(--ink)"}">${T}</tspan> 位置　memory は追放 ${evicted} ターン分で +${mem}</text>`;
+    svg.innerHTML=s;
+    rd.textContent=(trimmed>0?`trim 発動：さらに ${trimmed} ターンを追放して 4800 付近まで落とした。`:"")+
+      `生音声は直近 ${Math.min(turns.length,3)} ターンだけ。音声 1 ターン = ${audioCost} 位置（${sec} 秒 × 25 + マーカー）。`;
+  }
+  rs.addEventListener("input",draw);
+  rt.addEventListener("input",draw);
+  draw();
+})();
+
+/* Widget 6: LCP resync */
+(function(){
+  const svg=$("#lcp-svg"),rng=$("#lcp-pos"),out=$("#lcp-posv");
+  if(!svg)return;
+  const CH=[
+    ["system+memory",150,"var(--i60)"],["T1音声",130,"var(--accent)"],["T1返答",80,"var(--ink)"],
+    ["T2音声",110,"var(--accent)"],["T2返答",70,"var(--ink)"],["T3音声",140,"var(--accent)"],
+    ["T3返答",85,"var(--ink)"],["T4音声",120,"var(--accent)"],["T4返答",75,"var(--ink)"],["live",60,"var(--i45)"]
+  ];
+  const NAMES=["system の直後","ターン 1 の音声","ターン 1 の返答","ターン 2 の音声","ターン 2 の返答","ターン 3 の音声","ターン 3 の返答","ターン 4 の音声","ターン 4 の返答","live span の手前"];
+  function draw(){
+    const cp=+rng.value;
+    out.textContent=NAMES[cp];
+    const W=700,L=16,BW=660;
+    const tot=CH.reduce((a,c)=>a+c[1],0),sc=BW/tot;
+    const y1=30,y2=110,h=30;
+    let s="";
+    const row=(y,kept)=>{
+      let x=L,r="";
+      CH.forEach((c,i)=>{
+        const w=c[1]*sc;
+        let fill=c[2],op=.75,dash=false;
+        if(kept==="target"){
+          if(i<cp)op=.75;
+          else{op=.95;}
+        }else{
+          if(i<cp)op=.75;
+          else{op=.12;dash=true;}
+        }
+        r+=`<rect x="${x+1}" y="${y}" width="${Math.max(2,w-2)}" height="${h}" rx="2" fill="${fill}" opacity="${op}" ${dash?'stroke="var(--i15)" stroke-dasharray="3 2"':""}/>`;
+        if(w>44)r+=`<text x="${x+w/2}" y="${y+19}" text-anchor="middle" style="font-size:10px;fill:${op<.3?"var(--i45)":"var(--paper)"}">${c[0]}</text>`;
+        x+=w;
+      });
+      return r;
+    };
+    s+=`<text class="m" x="${L}" y="${y1-8}">あるべき列（history から構築）</text>`;
+    s+=row(y1,"target");
+    s+=`<text class="m" x="${L}" y="${y2-8}">いまの KV</text>`;
+    s+=row(y2,"kv");
+    let xc=L;
+    for(let i=0;i<cp;i++)xc+=CH[i][1]*sc;
+    s+=`<line x1="${xc}" x2="${xc}" y1="${y1-4}" y2="${y2+h+6}" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/>`;
+    s+=`<text x="${xc+6}" y="${(y1+y2)/2+18}" style="fill:var(--accent);font-size:11px;font-weight:700">分岐点：ここで rollback</text>`;
+    s+=`<text class="m" x="${L}" y="${y2+h+30}">← 共通 prefix は残る（key/value は不変）　|　右側だけ再 decode →</text>`;
+    svg.innerHTML=s;
+  }
+  rng.addEventListener("input",draw);
+  draw();
 })();
 </script>
 </body>
