@@ -87,6 +87,9 @@ def _fast_cfg(**overrides) -> ProactiveConfig:
         "initiative_threshold": 0.5,
         "initiative_cooldown_ticks": 5,
         "max_history_turns": 3,
+        # Why 0 (unlimited): these tests drive repeated initiatives and cooldown expiry
+        # without user speech; the production cap of 1 would mask what they verify.
+        "max_consecutive_initiatives": 0,
     }
     values.update(overrides)
     return ProactiveConfig(**values)

@@ -430,8 +430,8 @@ def _fire_one(c: ProactiveController, max_ticks: int = 50) -> bool:
     return False
 
 
-def test_proactive_config_default_is_unlimited_and_cli_default_is_one() -> None:
-    assert ProactiveConfig().max_consecutive_initiatives == 0
+def test_proactive_config_default_is_one_matching_cli() -> None:
+    assert ProactiveConfig().max_consecutive_initiatives == 1
     args = parse_args(["--model", "m.gguf", "--mmproj", "p.gguf"])
     assert args.max_consecutive_initiatives == 1
     assert build_proactive_config(args).max_consecutive_initiatives == 1

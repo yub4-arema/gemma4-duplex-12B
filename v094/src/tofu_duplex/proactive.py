@@ -140,7 +140,7 @@ class ProactiveConfig:
     initiative_threshold: float = 0.05
     initiative_cooldown_ticks: int = 125
     max_history_turns: int = 3
-    max_consecutive_initiatives: int = 0
+    max_consecutive_initiatives: int = 1
 
 
 def format_dialogue_turns(turns: Sequence[HistoryTurn]) -> str:
