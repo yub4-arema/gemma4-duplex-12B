@@ -409,7 +409,7 @@ class ListeningGuard:
     def is_silent_peek(self, chunk: np.ndarray) -> bool:
         """Check whether `chunk` is below the current silence threshold without mutating guard counters."""
         level = 20.0 * float(np.log10(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))) + 1e-12))
-        if len(self._levels) < self.cfg.noise_floor_min_ticks:
+        if len(self._levels) < self.ticks(self.cfg.noise_floor_min_ticks):
             threshold = self.cfg.silence_dbfs_min
         else:
             threshold = float(np.percentile(self._levels, self.cfg.noise_floor_percentile)) + self.cfg.silence_margin_db
@@ -690,7 +690,7 @@ class DuplexRuntime:
         input_agc_enabled: bool = False,
         tts_pipeline: TtsPipeline | None = None,
         substep_peek: bool = False,
-        tts_default_speed: float = 1.05,
+        tts_default_speed: float = 1.0,
     ) -> None:
         if backchannel_mode not in ("dynamic", "static"):
             raise ValueError(f"backchannel_mode must be 'dynamic' or 'static', got {backchannel_mode!r}")
@@ -753,7 +753,7 @@ class DuplexRuntime:
         return {
             "status": "ok",
             "ready": True,
-            "version": "0.9.3",
+            "version": "0.9.4",
             "mode": "option_c" if self.probe is not None else "control_token",
             "model": str(getattr(cfg, "model_path", "unknown")),
             "n_ctx": int(getattr(cfg, "n_ctx", 0)),
@@ -858,9 +858,9 @@ def create_app(
     tts_model: str = "tts-1",
     tts_speaker: int = 1,
     tts_steps: int = 4,
-    tts_first_clause_steps: int = 2,
+    tts_first_clause_steps: int = 4,
     tts_shares_gpu: bool = True,
-    tts_default_speed: float = 1.05,
+    tts_default_speed: float = 1.0,
 ) -> FastAPI:
     """Create the clean-room FastAPI application for `tofu-duplex` (`:8083`).
 
@@ -886,13 +886,16 @@ def create_app(
             tts_backend,
             trim_silence=trim_tts_silence,
             pre_roll_ms=20.0,
-            post_roll_ms=100.0,
+            post_roll_ms=210.0,
             comma_post_roll_ms=100.0,
             sentence_post_roll_ms=210.0,
             fade_in_ms=4.0,
             fade_out_ms=10.0,
             shares_gpu=tts_shares_gpu,
         )
+    if proactive_cfg is None:
+        # Why explicit: the serving default must stay capped at one initiative like the CLI.
+        proactive_cfg = ProactiveConfig(max_consecutive_initiatives=1)
     runtime = DuplexRuntime(
         engine_factory_or_engine,
         asr_fn=asr_fn,
@@ -925,7 +928,7 @@ def create_app(
             if recorder:
                 recorder.close()
 
-    app = FastAPI(title="tofu-duplex", version="0.9.3", lifespan=lifespan)
+    app = FastAPI(title="tofu-duplex", version="0.9.4", lifespan=lifespan)
     app.state.runtime = runtime
 
     @app.get("/health")
@@ -1029,8 +1032,11 @@ def create_app(
         playback_id: str | None = None  # what the client is playing while the session is `playing`
         cut_off_id: str | None = None  # a streamed reply P0-3 stopped, waiting for what was heard of it
         utterance_ids = itertools.count(1)
-        guard = ListeningGuard(runtime.guard_cfg, tick_scale=2 if runtime.substep_peek else 1)
+        # Why not tick_scale=2 with substep_peek: `guard.decide` still runs once per 240 ms full step,
+        # so scaling ticks doubled every wall-clock threshold (silence 1.44 s became 2.88 s).
+        guard = ListeningGuard(runtime.guard_cfg, tick_scale=1)
         wire_samples = SUBSTEP_SAMPLES if runtime.substep_peek else STEP_SAMPLES
+        client_tts_speed = float(runtime.tts_default_speed)
         input_agc_proc = StreamingAGC(enabled=input_agc)
         conn = recorder.new_connection() if recorder else 0
         wav_files = runtime.backchannel_wav_names()
@@ -1056,6 +1062,21 @@ def create_app(
 
         def _client_metric(data: dict[str, Any]) -> None:
             _log("client.metric", **{k: v for k, v in data.items() if k not in ("type", "conn")})
+
+        def _client_config(data: dict[str, Any]) -> None:
+            nonlocal client_tts_speed
+            value = data.get("tts_speed")
+            speed = None
+            if not isinstance(value, bool) and isinstance(value, (int, float)):
+                try:
+                    speed = float(value)
+                except (OverflowError, ValueError):
+                    speed = None
+            if speed is None or not np.isfinite(speed):
+                _log("client.config", accepted=False, tts_speed=client_tts_speed, requested_tts_speed=value)
+                return
+            client_tts_speed = min(2.0, max(0.5, speed))
+            _log("client.config", accepted=True, tts_speed=client_tts_speed, requested_tts_speed=value)
 
         async def _send_json(payload: dict[str, Any]) -> None:
             # Why before the send: the record must survive a client that is already gone.
@@ -1166,12 +1187,20 @@ def create_app(
                     with in_gen_pcm_lock:
                         in_gen_pcm_queue.append(samples)
                     continue
-                # Why not defer a metric: a waiting control message holds back the audio P0-3 needs.
-                if '"client.metric"' in (msg.get("text") or ""):
-                    data = json.loads(msg["text"])
-                    if data.get("type") == "client.metric":
-                        _client_metric(data)
-                        continue
+                # Why not defer config/metric: a waiting control message holds back the audio P0-3 needs.
+                text = msg.get("text")
+                if isinstance(text, str) and ('"client.metric"' in text or '"client.config"' in text):
+                    try:
+                        data = json.loads(text)
+                    except json.JSONDecodeError:
+                        data = None
+                    if isinstance(data, dict):
+                        if data.get("type") == "client.metric":
+                            _client_metric(data)
+                            continue
+                        if data.get("type") == "client.config":
+                            _client_config(data)
+                            continue
                 deferred.append(msg)
                 if msg.get("type") == "websocket.disconnect":
                     break
@@ -1205,7 +1234,7 @@ def create_app(
             if index == 0 and runtime.tts_pipeline is not None:
                 runtime.tts_pipeline.prefetch_first_clause(
                     carried,
-                    speed=runtime.tts_default_speed,
+                    speed=client_tts_speed,
                     motions=tuple(motions),
                 )
             payload: dict[str, Any] = {"type": "clause", "index": index, "text": carried, **extra}
@@ -1274,7 +1303,7 @@ def create_app(
                     carried, motions = prepared
                     runtime.tts_pipeline.prefetch_first_clause(
                         carried,
-                        speed=runtime.tts_default_speed,
+                        speed=client_tts_speed,
                         motions=tuple(motions),
                     )
                     prefetch_done = True
@@ -1436,6 +1465,9 @@ def create_app(
                     mtype = str(data.get("type") or "")
                     if mtype == "client.metric":
                         _client_metric(data)
+                        continue
+                    if mtype == "client.config":
+                        _client_config(data)
                         continue
                     if mtype in ("session.start", "session.config"):
                         pcm_format = str(data.get("pcm_format") or pcm_format)
@@ -1995,7 +2027,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--hold-speak-on-voice",
         action=flag,
         default=False,
-        help="Hold a probe ACT_SPEAK on a tick that holds sound for one tick (off by default in v0.9.3: trust the probe + continuous P0-3).",
+        help="Hold a probe ACT_SPEAK on a tick that holds sound for one tick (off by default in v0.9.4: trust the probe + continuous P0-3).",
     )
     p.add_argument("--in-gen-silence-skip", action=flag, default=True, help="No P0-3 probe on silent PCM.")
     p.add_argument(
